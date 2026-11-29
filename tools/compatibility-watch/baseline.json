@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "409fdea6b55f38554dc439501d6a7fb86ce72708",
+        "commit": "87468cd6386406aa51c12a00a7cc0be9cae7efaa",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "d82a769207502afbf00d54f995d5c88514b665c378a47df8a626f53e808bfb80"
+          "src/content/compatibility-flags": "2addd4ea5562242e7e0cb5b781f35f76bd0a0a95ab809a0a277d85335dd9354c"
         },
-        "sha256": "c0260e2e73296eebadf5a91b8e03715cd0fe5babf111d722ee8227adc1cc505c"
+        "sha256": "1688495c1bff502ebaeac4e34254a51972e7892cf5fdcc4a747ffba0891dfc9b"
       },
       "pins": {},
-      "reviewedAt": "2026-11-25T03:16:16.916Z",
-      "reviewNote": "Reviewed0d1b7bb..409fdea exact three watched paths: both date/flag overviews and136 prior directory entries unchanged; only python-dedicated-snapshot-keep-import-caches added. Explicit enable_date2026-12-10 schedules Python snapshot import-cache retention; default_date is absent and sort_date is listing metadata, not standalone activation evidence. FortiPi remains TypeScript/date2026-11-10 with nodejs_compat/enable_request_signal/request_signal_passthrough; no new flag or date selected. External Python interoperability client is not a Python Worker. Individual documentation acknowledgment only; no binary/library adoption, hosted activation or runtime/deployed qualification. Preserve other15 snapshots and unresolved installed lookahead. Evidence: https://github.com/cloudflare/cloudflare-docs/blob/409fdea6b55f38554dc439501d6a7fb86ce72708/src/content/compatibility-flags/python-dedicated-snapshot-keep-import-caches.md"
+      "reviewedAt": "2026-11-29T23:10:19.280Z",
+      "reviewNote": "Reviewed409fdea..87468cd:two overviews+137 prior flag entries exact;only fetch-redirect-error.md added. Docs schedule fetch_redirect_error for2026-12-22(earlier opt-in/no_fetch_redirect_error opt-out). redirect:error SENDS initial request,then TypeError for301/302/303/307/308 even without Location;300/304 resolve. Disabled mode rejects before IO; RPC Request deserialization requires receiver flag. FortiPi/date2026-11-10 keeps nodejs_compat/enable_request_signal/request_signal_passthrough; no flag/date migration. Current OAuth uses redirect:manual and rejects3xx. Header/SSRF,RPC/hosted activation and security behavior remain unqualified. Prior future Python snapshot-cache caveat retained; Python client is not Python Worker. Individual docs ACK only; no library/binary adoption or runtime/native/Paid/deployed/legal/provenance clearance. Other15/cohort8813/facts/pins/image121(false,true)+08/four SDK lookaheads unchanged."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
