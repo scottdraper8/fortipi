@@ -15,6 +15,7 @@ import {
 } from "../../operator-free-plan.ts";
 import {
   assertEvidenceReceipt,
+  childEnvironment,
   evidenceProducer,
   execute,
   loadCandidate,
@@ -410,6 +411,36 @@ test("workflow operations refuse a missing artifact reference before opening can
   });
   assert.equal(result.code, 0, result.stdout);
   assert.equal(result.stdout.trim(), "reference-required-before-file-read");
+  const directory = await temporary("fortipi-target-descriptor-");
+  try {
+    const operator = await readJson(
+      resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+    );
+    const target = {
+      schemaVersion: 1,
+      accountBindingSha256: "a".repeat(64),
+      slot: "production",
+      backend: "free",
+      operator,
+    };
+    for (const kind of ["target", "targets"] as const) {
+      const value = kind === "target" ? target : [{ target }];
+      const path = resolve(directory, `${kind}.json`);
+      const descriptor = await execute(
+        process.execPath,
+        ["scripts/prepare-release.ts", "descriptor", "--out", path, "--kind", kind],
+        repository,
+        childEnvironment({
+          [kind === "target" ? "TARGET_REFERENCE" : "TARGETS_REFERENCE"]: JSON.stringify(value),
+        }),
+      );
+      assert.equal(descriptor.timedOut, false);
+      assert.equal(descriptor.code, 0, `${kind} descriptor CLI must finish validation`);
+      assert.deepEqual(await readJson(path), value);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("real HTTP GitHub verification binds current attempt, paginated jobs, workflow bytes and independent archive digest", async () => {
