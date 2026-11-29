@@ -250,6 +250,13 @@ export function string(value: unknown, maximum = 1024): string {
   );
   return value;
 }
+export function parseJsonObject(value: unknown): Record<string, unknown> {
+  assert.ok(
+    typeof value === "string" && value.length > 0 && value.length <= 1024,
+    "Invalid JSON object text",
+  );
+  return object(JSON.parse(value));
+}
 export function integer(value: unknown): number {
   assert.ok(Number.isSafeInteger(value) && Number(value) > 0, "Invalid positive identity");
   return Number(value);
@@ -1826,13 +1833,13 @@ if (import.meta.main) {
   else if (process.argv[2] === "assemble")
     await assembleProofs(
       resolve(string(args.root)),
-      object(JSON.parse(string(process.env.CANDIDATE_REFERENCE))) as unknown as ArtifactReference,
+      parseJsonObject(process.env.CANDIDATE_REFERENCE) as unknown as ArtifactReference,
       resolve(string(args.out)),
     );
   else if (process.argv[2] === "transfer") {
     const c = await readJson(resolve(string(args.candidate)));
     assertCandidate(c);
-    const reference = object(JSON.parse(string(process.env.PROOF_REFERENCE)));
+    const reference = parseJsonObject(process.env.PROOF_REFERENCE);
     const receipt = await readJson(resolve(string(args.directory), "gate.json"));
     assertGate(receipt);
     assert.equal(receipt.kind, reference.kind);

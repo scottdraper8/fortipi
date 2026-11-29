@@ -38,6 +38,7 @@ import {
   liveClaims,
   object,
   type ProofInput,
+  parseJsonObject,
   REPOSITORY,
   REPOSITORY_ID,
   readJson,
@@ -45,6 +46,7 @@ import {
   SYNTHETIC_SCOPE,
   saveJson,
   sha256,
+  string,
   trustedMain,
   verifyCurrentReadiness,
   verifyDeploymentGates,
@@ -353,6 +355,50 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
 });
 
 test("workflow operations refuse a missing artifact reference before opening candidate payloads", async () => {
+  // GitHub toJSON formats descriptor objects; this checks JSON text, not producer authority.
+  const reference = {
+    kind: "native",
+    artifact: {
+      runId: 20,
+      runAttempt: 3,
+      artifactId: 40,
+      artifactName: "native-" + source + "-release-fixture-20-3",
+      artifactDigest: "sha256:" + "d".repeat(64),
+      candidateSha256: "c".repeat(64),
+    },
+  };
+  const formatted = JSON.stringify(reference, null, 2);
+  for (const text of [
+    JSON.stringify(reference),
+    formatted,
+    formatted.replaceAll("\n", "\r\n"),
+    JSON.stringify(reference, null, "\t"),
+  ]) {
+    assert.deepEqual(parseJsonObject(text), reference);
+  }
+  assert.deepEqual(parseJsonObject(" ".repeat(1022) + "{}"), {});
+  for (const value of [
+    undefined,
+    null,
+    {},
+    [],
+    42,
+    "",
+    " \r\n\t",
+    "null",
+    "[]",
+    "true",
+    '"text"',
+    "{",
+    "{} trailing",
+    "{}\n{}",
+    "prefix\n{}",
+    '{"kind":"unescaped\nnewline"}',
+    " ".repeat(1023) + "{}",
+  ]) {
+    assert.throws(() => parseJsonObject(value));
+  }
+  assert.throws(() => string("scalar\nline"), /Invalid string/);
   const code = `
     const {loadWorkflowCandidate}=await import(${JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href)});
     try { await loadWorkflowCandidate('deliberately-absent-candidate.json'); process.exitCode=2; }
