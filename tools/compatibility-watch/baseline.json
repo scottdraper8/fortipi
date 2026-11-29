@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "25f2fe7ebd379c7ed13c12b29063855e88bf1f48",
-        "version": "v1.20261128.1",
-        "sha256": "35fb09e42c861a9cec09e164a7437f175802649a4fdeb5ae7ec9148f1c65e221",
+        "commit": "3f342899a405764e1ed4b504412aab06dc08f001",
+        "version": "v1.20261129.1",
+        "sha256": "f633dd6149e2167af2d82de75174765ce402f3b2db1653a7dd594734796ef733",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-11-28T01:52:31.645Z",
-      "reviewNote": "Reviewed 9eeb52b0..25f2fe7e / v1.20261128.1: 11 commits/42 API paths (<300 ceiling), targeted patches. TS-stream socket detach cancels abandoned reads; collect/pull/pump waits omit pending events so in-isolate deadlocks can be detected. Buffer.alloc fill offsets and Zstd extra-final-frame handling change. Rust AnalyticsEngine is autogated with C++ fallback; source documents reentrant getter/array conversion differences. Output-lock forwarding/limit hooks touch IoContext. Hosted gates, persisted/wire compatibility and migration safety remain unproven; no current required migration identified. Prior27 security-labelled changes/unknown installed exposure remain bound, not an installed23 all-clear/remediation claim. workerd1.20261123.1/types5.20261124.2, date11-10/flags/image121+08 unchanged. Pointer only: no binary/package adoption or native/hosted/deployed/provenance qualification; other15/facts/pins/cohort/four lookaheads unchanged."
+      "reviewedAt": "2026-11-29T06:07:10.093Z",
+      "reviewNote": "Reviewed25f2..3f342/v1.20261129.1:18 commits/30 API paths(<300),targeted patches. RpcWorkerInterface HTTP/CONNECT uses pipeline-only getHttpService. zlib growth respects maxOutputLength; ERR_BUFFER_TOO_LARGE stays but text changes. MIMEType.parse returns null for invalid input; Symbol/throwing ToString still throws. Rust capnp/rand/notify/SWC,JSG parameter/build changes are upstream-only. Maximum date12-06; current11-10/flags unchanged. No mandatory current migration identified; hosted gates,RPC,persisted/wire/error compatibility/security unproven. Prior27 security-labelled/28 stream/output-lock/UDP cautions remain bound; installed23 exposure/remediation unknown. Pointer only: workerd1.20261123.1/types5.20261124.2,pins/facts/cohort8813/image121(false,true)+08 unchanged. No package/binary adoption or native/hosted/Paid/deployed/legal/provenance clearance. Other15/four lookaheads unchanged."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
