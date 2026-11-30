@@ -9,6 +9,12 @@ import { compatibilityDetail } from "../../../tools/compatibility-watch/release.
 import { repository } from "../../build-workspaces.ts";
 import { cloudflareAccessChecks, npmAccessChecks } from "../../check-access.ts";
 import {
+  deploymentEndpointObservation,
+  deploymentFailureLine,
+  deploymentProviderObservations,
+  inspectDeployment,
+} from "../../deployment-observation.ts";
+import {
   operatorConfirmedFreePlan,
   operatorFreeDecision,
   operatorFreeStatement,
@@ -1489,6 +1495,243 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
 });
 
 test("receipt hashes and fixed freshness reject changed results, unavailable claims and split rollout", async () => {
+  const span = { startedAt: "2026-11-30T01:50:22Z", completedAt: "2026-11-30T01:55:47Z" };
+  const privateValue = "PRIVATE_SENTINEL";
+  const child = { code: 1, timedOut: true, firstLimit: "deadline", stdout: privateValue };
+  assert.deepEqual(JSON.parse(deploymentFailureLine("cli", child) ?? "null"), {
+    diagnostic: "deployment-operation-failure",
+    phase: "cli",
+    code: 1,
+    timedOut: true,
+    firstLimit: "deadline",
+  });
+  assert.equal(deploymentFailureLine("unknown", child), null);
+  for (const phase of ["load", "cli-receipt", "provider-observation", "identity-save"]) {
+    const record = JSON.parse(deploymentFailureLine(phase, child) ?? "null");
+    assert.equal(record.code, null);
+    assert.equal(record.timedOut, null);
+    assert.equal(record.firstLimit, null);
+  }
+  let accessed = 0;
+  const accessor = Object.defineProperty({}, "code", {
+    get() {
+      accessed++;
+      throw new Error(privateValue);
+    },
+  });
+  const proxy = new Proxy(
+    {},
+    {
+      ownKeys() {
+        accessed++;
+        throw new Error(privateValue);
+      },
+      getPrototypeOf() {
+        accessed++;
+        throw new Error(privateValue);
+      },
+    },
+  );
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  for (const input of [
+    accessor,
+    proxy,
+    revoked.proxy,
+    null,
+    new Error(privateValue),
+    { code: "1", timedOut: privateValue, firstLimit: privateValue },
+    { code: Infinity },
+    { code: -1 },
+    { code: 256 },
+    Object.fromEntries(Array.from({ length: 129 }, (_, i) => [String(i), privateValue])),
+  ]) {
+    const line = deploymentFailureLine("gate", input);
+    assert.ok(line && !line.includes(privateValue));
+    assert.equal(JSON.parse(line).code, null);
+    const observed = deploymentEndpointObservation("version", 200, input, accessor);
+    assert.ok(!JSON.stringify(observed).includes(privateValue));
+    assert.equal(observed.createdDuringReferenceWindow, null);
+  }
+  assert.equal(accessed, 0, "Diagnostic projection must not invoke user code");
+  const versionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const envelope = (result: unknown) => ({ success: true, errors: [], result });
+  const subdomain = envelope({ enabled: true, private: privateValue });
+  const deployments = envelope({
+    deployments: [
+      { strategy: "percentage", versions: [{ version_id: versionId, percentage: 100 }] },
+    ],
+  });
+  const version = envelope({
+    id: versionId,
+    metadata: { created_on: "2026-11-30T01:53:56Z" },
+    resources: {
+      bindings: [
+        { name: "AI", type: "ai", value: privateValue },
+        { name: "FORTIPI_CONFIG", type: "json", json: privateValue },
+      ],
+    },
+  });
+  const observedVersion = deploymentEndpointObservation("version", 200, version, span);
+  assert.ok(observedVersion.bindings);
+  assert.equal(observedVersion.bindings.AI?.present, true);
+  assert.equal(observedVersion.bindings.AI?.shapeKnown, true);
+  assert.equal(observedVersion.createdDuringReferenceWindow, true);
+  assert.ok(!JSON.stringify(observedVersion).includes(privateValue));
+  assert.deepEqual(
+    deploymentEndpointObservation(
+      "subdomain",
+      403,
+      { success: false, errors: [{ code: 10000, message: privateValue }] },
+      span,
+    ).errorCodes,
+    [10000],
+  );
+  assert.equal(deploymentEndpointObservation("subdomain", 600, proxy, span).status, null);
+  assert.equal(
+    deploymentEndpointObservation(
+      "deployments",
+      200,
+      envelope({ deployments: Array(1001).fill(null) }),
+      span,
+    ).returnedCount,
+    null,
+  );
+  const account = "a".repeat(32),
+    cfRoot = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/fortipi`;
+  const urls: string[] = [];
+  const recording =
+    (bodies: unknown[], status = 200): typeof fetch =>
+    async (url, options) => {
+      assert.equal(options?.method, "GET");
+      assert.equal(options.redirect, "error");
+      assert.ok(options.signal instanceof AbortSignal);
+      const text = String(url);
+      urls.push(text);
+      assert.ok(text.startsWith(`${cfRoot}/`), "No public health or other API endpoint");
+      assert.ok(urls.length <= 3, "No retries or extra provider calls");
+      return new Response(JSON.stringify(bodies.shift()), { status });
+    };
+  const observed = await deploymentProviderObservations(
+    account,
+    "synthetic-token",
+    span,
+    recording([subdomain, deployments, version]),
+  );
+  assert.deepEqual(urls, [
+    `${cfRoot}/subdomain`,
+    `${cfRoot}/deployments`,
+    `${cfRoot}/versions/${versionId}`,
+  ]);
+  assert.equal(observed.length, 3);
+  assert.ok(!JSON.stringify(observed).includes(versionId));
+  for (const status of [401, 403]) {
+    urls.length = 0;
+    await deploymentProviderObservations(
+      account,
+      "synthetic-token",
+      span,
+      recording([{ success: false }], status),
+    );
+    assert.equal(urls.length, 1, "Authorization refusal cannot trigger fallback or retry");
+  }
+  for (const versions of [
+    [],
+    [
+      { version_id: versionId, percentage: 50 },
+      { version_id: versionId, percentage: 50 },
+    ],
+    [{ version_id: "../private", percentage: 100 }],
+  ]) {
+    urls.length = 0;
+    const unknownRollout = await deploymentProviderObservations(
+      account,
+      "synthetic-token",
+      span,
+      recording([subdomain, envelope({ deployments: [{ strategy: "percentage", versions }] })]),
+    );
+    assert.equal(urls.length, 2, "Ambiguous rollout cannot select a version");
+    assert.equal(unknownRollout[1]?.single100Percent, versions.length === 2 ? false : null);
+  }
+  urls.length = 0;
+  const oversized: typeof fetch = async (url, options) => {
+    assert.equal(options?.method, "GET");
+    assert.equal(options.redirect, "error");
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({ success: true, result: { enabled: true }, padding: " ".repeat(1048576) }),
+    );
+  };
+  const capped = await deploymentProviderObservations(account, "synthetic-token", span, oversized);
+  assert.equal(urls.length, 1);
+  assert.equal(capped[0]?.envelopeKnown, false);
+  let requests = 0;
+  await assert.rejects(
+    inspectDeployment({ GITHUB_TOKEN: "synthetic" }, "22", "1", async () => {
+      requests++;
+      throw new Error("Unexpected request");
+    }),
+  );
+  assert.equal(requests, 0, "No request before evaluator context validation");
+  const evaluatorSource = "a".repeat(40),
+    repo = { id: 1453249080, full_name: "scottdraper8/fortipi" };
+  const context = {
+    GITHUB_TOKEN: "synthetic",
+    CLOUDFLARE_API_TOKEN: "synthetic",
+    CLOUDFLARE_ACCOUNT_ID: account,
+    GITHUB_ACTIONS: "true",
+    GITHUB_REPOSITORY: repo.full_name,
+    GITHUB_REPOSITORY_ID: String(repo.id),
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: evaluatorSource,
+    GITHUB_WORKFLOW_SHA: evaluatorSource,
+    GITHUB_WORKFLOW_REF: `${repo.full_name}/.github/workflows/deployment-diagnostic.yml@refs/heads/main`,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_JOB: "diagnostic",
+    GITHUB_RUN_ID: "11",
+    GITHUB_RUN_ATTEMPT: "1",
+  };
+  const metadata: typeof fetch = async (url, options) => {
+    assert.equal(options?.method, "GET");
+    assert.equal(options.redirect, "error");
+    const parsed = new URL(String(url));
+    assert.equal(parsed.hostname, "api.github.com", "Account validation must precede Cloudflare");
+    const path = parsed.pathname;
+    let body: unknown;
+    if (path.endsWith("/git/ref/heads/main")) body = { object: { sha: evaluatorSource } };
+    else if (path.includes("/actions/workflows/"))
+      body = {
+        id: path.endsWith("/deploy.yml") ? 2 : 1,
+        path: `.github/workflows/${path.split("/").at(-1)}`,
+        state: "active",
+      };
+    else if (path.includes("/actions/runs/")) {
+      const ref = path.includes("/runs/22");
+      body = {
+        id: ref ? 22 : 11,
+        run_attempt: 1,
+        workflow_id: ref ? 2 : 1,
+        path: `.github/workflows/${ref ? "deploy.yml" : "deployment-diagnostic.yml"}`,
+        repository: repo,
+        head_repository: repo,
+        event: "workflow_dispatch",
+        head_branch: "main",
+        head_sha: evaluatorSource,
+        status: ref ? "completed" : "in_progress",
+        conclusion: ref ? "failure" : null,
+        run_started_at: span.startedAt,
+        updated_at: span.completedAt,
+      };
+    } else if (path.includes("/compare/"))
+      body = {
+        status: "identical",
+        base_commit: { sha: evaluatorSource },
+        merge_base_commit: { sha: evaluatorSource },
+      };
+    else body = repo;
+    return new Response(JSON.stringify(body));
+  };
+  await assert.rejects(inspectDeployment(context, "22", "1", metadata), /trusted operator account/);
   const root = await temporary("fortipi-gates-");
   try {
     await writeFile(resolve(root, "result.json"), "{}", { mode: 0o600 });

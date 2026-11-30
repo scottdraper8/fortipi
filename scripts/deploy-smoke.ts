@@ -3,6 +3,7 @@ import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { validateRecoveryRetention } from "./application-recovery-retention.ts";
 import { repository } from "./build-workspaces.ts";
+import { type DeploymentPhase, deploymentFailureLine } from "./deployment-observation.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 import {
   childEnvironment,
@@ -355,129 +356,155 @@ export async function operateDeployment(
   proofsPath: string,
   previous?: string,
 ): Promise<void> {
-  const installed = object(await readJson(installationPath));
-  const candidatePath = string(installed.candidatePath);
-  const { candidate, hash } = await loadWorkflowCandidate(candidatePath);
-  assert.equal(hash, installed.candidateSha256);
-  await privilegedCheckout(candidate);
-  await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
-  const target = installed.target;
-  assertTarget(target);
-  const gate = await execute(
-    process.execPath,
-    [
-      "scripts/verify-release-gates.ts",
-      "deployment",
-      "--candidate",
-      candidatePath,
-      "--proofs",
-      proofsPath,
-      "--account-binding-sha256",
-      target.accountBindingSha256,
-    ],
-    repository,
-    childEnvironment({ GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
-    300000,
-  );
-  assert.equal(gate.code, 0, "Deployment prerequisites unavailable");
-  assertTarget(target);
-  const _deployment = object(object(target.operator).deployment);
-  assert.equal(
-    confirmation,
-    `${operation} ${candidate.tag} ${candidate.sourceCommit} ${candidate.scope}`,
-  );
-  const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  assert.ok(
-    typeof account === "string" && sha256(account) === target.accountBindingSha256,
-    "Production account hash binding mismatch",
-  );
-  assert.ok(!(await realpath(string(installed.consumer))).startsWith(`${repository}${sep}`));
-  let cli: unknown;
-  if (operation === "deploy") {
+  let phase: DeploymentPhase = "load";
+  let processResult: unknown = null;
+  try {
+    const installed = object(await readJson(installationPath));
+    const candidatePath = string(installed.candidatePath);
+    const { candidate, hash } = await loadWorkflowCandidate(candidatePath);
+    assert.equal(hash, installed.candidateSha256);
+    await privilegedCheckout(candidate);
     await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
-    const result = await execute(
+    const target = installed.target;
+    assertTarget(target);
+    phase = "gate";
+    const gate = await execute(
       process.execPath,
       [
-        string(installed.cliBin),
-        "deploy",
-        "--directory",
-        string(installed.prepared),
-        "--bootstrap",
-        "existing",
-        "--non-interactive",
-        "--json",
+        "scripts/verify-release-gates.ts",
+        "deployment",
+        "--candidate",
+        candidatePath,
+        "--proofs",
+        proofsPath,
+        "--account-binding-sha256",
+        target.accountBindingSha256,
       ],
-      string(installed.consumer),
-      childEnvironment({
-        CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
-        CLOUDFLARE_ACCOUNT_ID: account,
-        FORTIPI_ADMIN_TOKEN: process.env.FORTIPI_ADMIN_TOKEN,
-      }),
-      180000,
+      repository,
+      childEnvironment({ GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
+      300000,
     );
-    assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
-    cli = JSON.parse(result.stdout);
-    assert.deepEqual(
-      Object.keys(object(cli)).sort(),
-      [
-        "workerName",
-        "origin",
-        "targets",
-        "workerVersionId",
-        "sourceCommit",
-        "packageVersion",
-        "assetManifestSha256",
-        "configSha256",
-      ].sort(),
-      "Unexpected CLI receipt fields; nothing persisted",
+    processResult = gate;
+    assert.equal(gate.code, 0, "Deployment prerequisites unavailable");
+    phase = "load";
+    processResult = null;
+    assertTarget(target);
+    const _deployment = object(object(target.operator).deployment);
+    assert.equal(
+      confirmation,
+      `${operation} ${candidate.tag} ${candidate.sourceCommit} ${candidate.scope}`,
     );
-    await saveJson(`${out}.cli.json`, cli);
-  } else {
-    assert.ok(previous, "Verification requires the prior exact retained version receipt");
-    cli = await readJson(previous);
-    const bytes = await regularBytes(previous);
-    const bundle = object(await readJson(proofsPath));
-    assert.ok(Array.isArray(bundle.proofs));
-    let matched = false;
-    for (const raw of bundle.proofs) {
-      const proof = object(raw);
-      const directory = string(proof.directory);
-      const receipt = await readJson(resolve(directory, "gate.json"));
-      assertGate(receipt);
-      if (
-        receipt.kind !== "live" ||
-        !receipt.files.some((file) => file.sha256 === sha256(bytes) && file.size === bytes.length)
-      )
-        continue;
-      assert.equal(receipt.candidateSha256, hash);
-      assert.equal(receipt.sourceCommit, candidate.sourceCommit);
-      await verifyProducer(
-        candidate,
-        "live",
-        receipt.producer,
-        object(proof.artifact) as unknown as ArtifactReference,
-        githubRequest(process.env.GITHUB_TOKEN),
-        Date.now(),
-        sha256(await regularBytes(resolve(directory, "gate.json"))),
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+    assert.ok(
+      typeof account === "string" && sha256(account) === target.accountBindingSha256,
+      "Production account hash binding mismatch",
+    );
+    assert.ok(!(await realpath(string(installed.consumer))).startsWith(`${repository}${sep}`));
+    let cli: unknown;
+    if (operation === "deploy") {
+      await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
+      phase = "cli";
+      const result = await execute(
+        process.execPath,
+        [
+          string(installed.cliBin),
+          "deploy",
+          "--directory",
+          string(installed.prepared),
+          "--bootstrap",
+          "existing",
+          "--non-interactive",
+          "--json",
+        ],
+        string(installed.consumer),
+        childEnvironment({
+          CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+          CLOUDFLARE_ACCOUNT_ID: account,
+          FORTIPI_ADMIN_TOKEN: process.env.FORTIPI_ADMIN_TOKEN,
+        }),
+        180000,
       );
-      await verifyPayload(directory, receipt.files, ["gate.json"]);
-      matched = true;
+      processResult = result;
+      assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
+      phase = "cli-receipt";
+      processResult = null;
+      cli = JSON.parse(result.stdout);
+      assert.deepEqual(
+        Object.keys(object(cli)).sort(),
+        [
+          "workerName",
+          "origin",
+          "targets",
+          "workerVersionId",
+          "sourceCommit",
+          "packageVersion",
+          "assetManifestSha256",
+          "configSha256",
+        ].sort(),
+        "Unexpected CLI receipt fields; nothing persisted",
+      );
+      phase = "identity-save";
+      processResult = null;
+      await saveJson(`${out}.cli.json`, cli);
+    } else {
+      phase = "cli-receipt";
+      processResult = null;
+      assert.ok(previous, "Verification requires the prior exact retained version receipt");
+      cli = await readJson(previous);
+      const bytes = await regularBytes(previous);
+      const bundle = object(await readJson(proofsPath));
+      assert.ok(Array.isArray(bundle.proofs));
+      let matched = false;
+      for (const raw of bundle.proofs) {
+        const proof = object(raw);
+        const directory = string(proof.directory);
+        const receipt = await readJson(resolve(directory, "gate.json"));
+        assertGate(receipt);
+        if (
+          receipt.kind !== "live" ||
+          !receipt.files.some((file) => file.sha256 === sha256(bytes) && file.size === bytes.length)
+        )
+          continue;
+        assert.equal(receipt.candidateSha256, hash);
+        assert.equal(receipt.sourceCommit, candidate.sourceCommit);
+        await verifyProducer(
+          candidate,
+          "live",
+          receipt.producer,
+          object(proof.artifact) as unknown as ArtifactReference,
+          githubRequest(process.env.GITHUB_TOKEN),
+          Date.now(),
+          sha256(await regularBytes(resolve(directory, "gate.json"))),
+        );
+        await verifyPayload(directory, receipt.files, ["gate.json"]);
+        matched = true;
+      }
+      assert.ok(matched, "Prior version receipt is not retained in a trusted live producer");
     }
-    assert.ok(matched, "Prior version receipt is not retained in a trusted live producer");
+    phase = "provider-observation";
+    processResult = null;
+    const token = process.env.CLOUDFLARE_API_TOKEN;
+    assert.ok(token);
+    const identity = await observeDeployment(
+      candidate,
+      hash,
+      target,
+      string(installed.prepared),
+      cli,
+      cloudflareRequest(process.env.CLOUDFLARE_ACCOUNT_ID, target.accountBindingSha256, token),
+      fetch,
+      process.env.FORTIPI_ADMIN_TOKEN,
+    );
+    phase = "identity-save";
+    processResult = null;
+    await saveJson(out, identity);
+  } catch (error) {
+    try {
+      const line = deploymentFailureLine(phase, processResult);
+      if (line !== null) process.stderr.write(`${line}\n`);
+    } catch {}
+    throw error;
   }
-  const token = process.env.CLOUDFLARE_API_TOKEN;
-  assert.ok(token);
-  const identity = await observeDeployment(
-    candidate,
-    hash,
-    target,
-    string(installed.prepared),
-    cli,
-    cloudflareRequest(process.env.CLOUDFLARE_ACCOUNT_ID, target.accountBindingSha256, token),
-    fetch,
-    process.env.FORTIPI_ADMIN_TOKEN,
-  );
-  await saveJson(out, identity);
 }
 /** A fresh observation may refresh time, never silently replace the target on
  * which application claims were observed. Recovery needs its explicit lineage. */
