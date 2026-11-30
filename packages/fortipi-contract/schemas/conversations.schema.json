@@ -106,6 +106,11 @@
         },
         "expectedConversationRevision": {
           "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Revision"
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": ["clientRequestId", "content"],

@@ -1619,6 +1619,242 @@
             "payload"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "1.0"
+            },
+            "schemaVersion": {
+              "const": "1.0.0"
+            },
+            "deploymentId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "conversationId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "eventId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "timestamp": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp"
+            },
+            "taskId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "toolCallId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "jobId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "durability": {
+              "const": "durable"
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "const": "tree.node.changed"
+            },
+            "payload": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "1.0"
+            },
+            "schemaVersion": {
+              "const": "1.0.0"
+            },
+            "deploymentId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "conversationId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "eventId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "timestamp": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp"
+            },
+            "taskId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "toolCallId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "jobId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "durability": {
+              "const": "durable"
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "const": "tree.feedback"
+            },
+            "payload": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeFeedback"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "1.0"
+            },
+            "schemaVersion": {
+              "const": "1.0.0"
+            },
+            "deploymentId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "conversationId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "eventId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "timestamp": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp"
+            },
+            "taskId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "toolCallId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "jobId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "durability": {
+              "const": "durable"
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "const": "tree.request"
+            },
+            "payload": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreePendingRequest"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "1.0"
+            },
+            "schemaVersion": {
+              "const": "1.0.0"
+            },
+            "deploymentId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "conversationId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "eventId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "timestamp": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp"
+            },
+            "taskId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "toolCallId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "jobId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "durability": {
+              "const": "durable"
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "const": "tree.request.resolved"
+            },
+            "payload": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeRequestResolution"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1898,7 +2134,11 @@
               "task.cancellation.requested",
               "message.delta",
               "tool.execution.output",
-              "heartbeat"
+              "heartbeat",
+              "tree.node.changed",
+              "tree.feedback",
+              "tree.request",
+              "tree.request.resolved"
             ]
           }
         },
@@ -1988,7 +2228,11 @@
               "task.cancellation.requested",
               "message.delta",
               "tool.execution.output",
-              "heartbeat"
+              "heartbeat",
+              "tree.node.changed",
+              "tree.feedback",
+              "tree.request",
+              "tree.request.resolved"
             ]
           }
         },

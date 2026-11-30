@@ -11,8 +11,11 @@ export async function joinOwnedProcessGroup(pgid: number): Promise<void> {
     try {
       process.kill(-pgid, 0);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-      throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return;
+      // Permission uncertainty can occur while an exited group is being reaped.
+      // Keep observing within the same budget; it never establishes absence.
+      if (code !== "EPERM") throw error;
     }
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new Error("Owned process group exit unconfirmed after 5000ms");

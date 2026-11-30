@@ -92,6 +92,10 @@ export class Recovery {
       "fresh-job",
       "terminal-notification",
       "job-cleanup",
+      "tree-intent",
+      "tree-close",
+      "tree-feedback",
+      "tree-observe",
     ];
     let pending = !!state;
     for (const kind of kinds)

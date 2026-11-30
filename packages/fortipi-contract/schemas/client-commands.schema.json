@@ -306,6 +306,198 @@
           },
           "required": ["type", "requestId"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree.launch"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "const": "launchSubagent"
+                },
+                "path": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+                    }
+                  },
+                  "required": ["id"],
+                  "additionalProperties": false
+                },
+                "query": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty"
+                },
+                "body": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeLaunch"
+                }
+              },
+              "required": ["operationId", "path", "query", "body"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "requestId", "input"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree.input"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "const": "inputSubagent"
+                },
+                "path": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+                    }
+                  },
+                  "required": ["id"],
+                  "additionalProperties": false
+                },
+                "query": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty"
+                },
+                "body": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeInput"
+                }
+              },
+              "required": ["operationId", "path", "query", "body"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "requestId", "input"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree.control"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "const": "controlSubagent"
+                },
+                "path": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+                    }
+                  },
+                  "required": ["id"],
+                  "additionalProperties": false
+                },
+                "query": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty"
+                },
+                "body": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeControl"
+                }
+              },
+              "required": ["operationId", "path", "query", "body"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "requestId", "input"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree.reply"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "const": "replySubagent"
+                },
+                "path": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+                    }
+                  },
+                  "required": ["id"],
+                  "additionalProperties": false
+                },
+                "query": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty"
+                },
+                "body": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReply"
+                }
+              },
+              "required": ["operationId", "path", "query", "body"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "requestId", "input"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree.snapshot"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "const": "snapshotSubagents"
+                },
+                "path": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+                    }
+                  },
+                  "required": ["id"],
+                  "additionalProperties": false
+                },
+                "query": {
+                  "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/PageQuery"
+                }
+              },
+              "required": ["operationId", "path", "query"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "requestId", "input"],
+          "additionalProperties": false
         }
       ]
     },
@@ -421,6 +613,101 @@
             }
           },
           "required": ["type", "requestId", "operationId"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "operationId": {
+              "const": "launchSubagent"
+            },
+            "receipt": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt"
+            }
+          },
+          "required": ["type", "requestId", "operationId", "receipt"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "operationId": {
+              "const": "inputSubagent"
+            },
+            "receipt": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt"
+            }
+          },
+          "required": ["type", "requestId", "operationId", "receipt"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "operationId": {
+              "const": "controlSubagent"
+            },
+            "receipt": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt"
+            }
+          },
+          "required": ["type", "requestId", "operationId", "receipt"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "operationId": {
+              "const": "replySubagent"
+            },
+            "receipt": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt"
+            }
+          },
+          "required": ["type", "requestId", "operationId", "receipt"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "requestId": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            "operationId": {
+              "const": "snapshotSubagents"
+            },
+            "receipt": {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeSnapshot"
+            }
+          },
+          "required": ["type", "requestId", "operationId", "receipt"],
           "additionalProperties": false
         }
       ]

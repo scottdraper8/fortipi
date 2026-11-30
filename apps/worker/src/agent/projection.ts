@@ -75,6 +75,7 @@ export class Projection {
     }
   }
   async admission(admission: Admission): Promise<boolean> {
+    if (admission.cancelledBeforeSubmit || admission.treeClosed) return false;
     const { store, pi } = this.conversations.host;
     if (admission.state === "pending" || admission.state === "rejection_pending")
       await this.conversations.finishAdmission(admission);
@@ -207,7 +208,10 @@ export class Projection {
     });
     if (admission.state === "settlement_pending") {
       const settled = await this.conversations.host.authority.control.settleCapacity(
-        { ...(admission.continuation?.auth ?? admission.auth), deadline: Date.now() + 30000 },
+        {
+          ...(admission.settlementAuth ?? admission.continuation?.auth ?? admission.auth),
+          deadline: Date.now() + 30000,
+        },
         {
           reservationId: (admission.continuation?.capacity ?? admission.capacity).reservationId,
           disposition: "consumed",
@@ -233,6 +237,7 @@ export class Projection {
       }
     }
     await this.conversations.host.notify(admission.conversationId);
+    await this.conversations.host.treeProgress?.(admission.conversationId);
     return admission.state !== "settled" || more;
   }
   async drain(budget: D.DrainBudget): Promise<D.DrainProgress> {

@@ -6,6 +6,7 @@ import {
   type Cursor,
   defineDoc,
   type EntryId,
+  LiveDoc,
   ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import type { PiHarness } from "agents/harness/pi";
@@ -24,6 +25,8 @@ import type { Authority } from "./authority.js";
 import { type EntryMessages, entryMessages, messageParts } from "./message-projection.js";
 import { repairRetryAt } from "./repair-retry.js";
 import type { ConversationRow, GrowthClaim, Store } from "./store.js";
+import type { TreeRecord } from "./tree-state.js";
+import { assertTreeOpen, treeOpen } from "./tree-state.js";
 
 export const CreationDoc = defineDoc({
   kind: "fortipi.creation",
@@ -40,7 +43,10 @@ export interface CreationIntent {
   conversationId: string;
   title: string;
   auth: D.AuthContext;
-  state: "pending" | "allocated" | "complete";
+  originAuth?: D.AuthContext;
+  state: "pending" | "allocated" | "complete" | "closed";
+  closeScan?: Cursor;
+  closeFound?: string;
   piId?: string;
   scan?: Cursor;
   parent?: string;
@@ -58,6 +64,7 @@ export interface Admission {
   conversationId: string;
   content: string;
   auth: D.AuthContext;
+  originAuth?: D.AuthContext;
   operationId: string;
   messageId: string;
   taskId: string;
@@ -67,22 +74,33 @@ export interface Admission {
   receipt?: D.AdmissionReceipt;
   submission?: number;
   piTask?: number;
+  nativeGeneration?: number;
+  steerExpected?: { taskId: number; submissionId: number };
+  cancelledBeforeSubmit?: true;
+  treeClosed?: true;
+  /** Joined native subtree close may finish accounting, never restart a model. */
+  settlementAuth?: D.AuthContext;
   model: D.ModelConfig;
   growthBytes?: number;
-  continuation?: { operationId: string; auth: D.AuthContext; capacity: D.CapacityReservation };
+  continuation?: {
+    operationId: string;
+    auth: D.AuthContext;
+    originAuth?: D.AuthContext;
+    capacity: D.CapacityReservation;
+  };
 }
 export type AdmissionIntent = Omit<
   Admission,
   "capacity" | "model" | "state" | "receipt" | "submission" | "piTask" | "continuation"
 > & {
-  state: "pending";
+  state: "pending" | "closed";
   policyVersion: number;
   model?: D.ModelConfig;
 };
 interface RejectedAdmission {
   digest: string;
   operationId: string;
-  reason: "busy" | "idle";
+  reason: "busy" | "idle" | "stale-generation";
   acknowledged: boolean;
   reclaimed: boolean;
 }
@@ -93,6 +111,7 @@ export interface ConversationHost {
   agentId: string;
   arm(): Promise<void>;
   notify(conversationId: string): Promise<void>;
+  treeProgress?(conversationId: string): Promise<void>;
   selectModel(auth: D.AuthContext, action: string, conversationId?: string): Promise<D.ModelConfig>;
 }
 export class Conversations {
@@ -109,6 +128,7 @@ export class Conversations {
     conversationId: string,
     action: string,
   ): Promise<void> {
+    await assertTreeOpen(this.host.store, conversationId);
     const resources = scope({
       agentIds: [this.host.agentId],
       conversationIds: [conversationId],
@@ -247,22 +267,37 @@ export class Conversations {
     } catch (error) {
       const retryAt = repairRetryAt(error);
       const current = await this.host.store.get<CreationIntent>("creation", intent.key);
-      if (current && current.state !== "complete")
+      if (current && current.state !== "complete" && current.state !== "closed")
         await this.host.store.put("creation", intent.key, current, undefined, retryAt);
       throw error;
     }
   }
   async #finishCreation(intent: CreationIntent): Promise<D.Conversation> {
+    check(intent.state !== "closed", "conflict", "Owned creation was closed");
     const { store, pi } = this.host;
     const old = await store.get<ConversationRow>("conversation", intent.conversationId);
-    if (old?.published) return this.#settleCreation(intent, old.conversation);
-    const auth = { ...intent.auth, deadline: Date.now() + 30000 };
+    let auth = { ...intent.auth, deadline: Date.now() + 30000 };
     const action = intent.parent ? "conversations.fork" : "conversations.create";
     const resources = scope({
       agentIds: [this.host.agentId],
       conversationIds: intent.parent ? [intent.parent] : [],
       actions: [action],
     });
+    auth = await this.host.authority.forTree(auth, intent.conversationId, {
+      ...resources,
+      conversationIds: [intent.conversationId],
+    });
+    intent.auth = auth;
+    if (intent.operationId)
+      await this.host.authority.operation(
+        auth,
+        intent.conversationId,
+        intent.operationId,
+        this.host.agentId,
+        action,
+        intent.originAuth ?? intent.auth,
+      );
+    if (old?.published) return this.#settleCreation(intent, old.conversation);
     await this.host.authority.current(auth, resources);
     if (intent.forkEstimate && !intent.forkEstimate.complete)
       await this.#estimateFork(intent, auth, resources);
@@ -557,11 +592,173 @@ export class Conversations {
     await this.host.authority.current(auth, resources);
     return conversation;
   }
+  async closeAdmissionIntent(key: string, auth: D.AuthContext): Promise<boolean> {
+    const first = await this.host.store.get<AdmissionIntent>("admission-intent", key);
+    if (!first) return true;
+    return this.lanes.run(first.conversationId, async () => {
+      const { store, authority, pi } = this.host;
+      const intent = await store.get<AdmissionIntent>("admission-intent", key);
+      if (!intent || intent.state === "closed") return true;
+      if (await store.get("admission", key)) return false;
+      const original = intent.originAuth ?? intent.auth;
+      const capacity = unwrap(
+        await authority.control.bindTreeOperation(auth, {
+          nodeId: intent.conversationId,
+          operationId: intent.operationId,
+          ownerId: intent.conversationId,
+          action: intent.mode === "steer" ? "conversations.steer" : "messages.submit",
+          origin: {
+            credentialId: original.credentialId,
+            generation: original.generation,
+            grantVersion: original.grantVersion,
+            principalId: original.principalId,
+          },
+          recovery: true,
+          closeOnly: true,
+        }),
+      );
+      const row = (await store.get<ConversationRow>("conversation", intent.conversationId))!;
+      const native = await (await pi.pi()).commit(
+        (tx) => tx.submissionByRequest(Number(row.piId) as ConversationId, intent.operationId),
+        BACKGROUND_CONTEXT,
+      );
+      check(!native, "conflict", "Unacknowledged native input remains uncertain");
+      if (capacity)
+        unwrap(
+          await authority.control.settleCapacity(auth, {
+            reservationId: capacity.reservationId,
+            disposition: "unused",
+            observedBytes: 0,
+          }),
+        );
+      await store.transaction(async (tx) => {
+        await authority.current(
+          auth,
+          scope({
+            agentIds: [this.host.agentId],
+            conversationIds: [intent.conversationId],
+            actions: ["tasks.cancel"],
+          }),
+          tx,
+        );
+        await store.put("admission-intent", key, { ...intent, state: "closed" }, tx);
+        if (capacity)
+          await authority.physical.completed(
+            capacity.reservationId,
+            tx,
+            intent.operationId,
+            "unused",
+          );
+        else await store.remove("growth-claim", intent.operationId, tx);
+      });
+      return true;
+    });
+  }
+  /** Close only the original allocation; never turn cleanup into a launch. */
+  async closeCreation(key: string, auth: D.AuthContext): Promise<boolean> {
+    return this.lanes.run("creation", async () => {
+      const { store, authority, pi } = this.host;
+      const intent = await store.get<CreationIntent>("creation", key);
+      check(intent?.operationId, "interrupted", "Original creation provenance required");
+      if (intent.state === "closed") return true;
+      if ((await store.get<ConversationRow>("conversation", intent.conversationId))?.published)
+        return false;
+      const original = intent.originAuth ?? intent.auth;
+      const capacity = unwrap(
+        await authority.control.bindTreeOperation(auth, {
+          nodeId: intent.conversationId,
+          operationId: intent.operationId,
+          ownerId: this.host.agentId,
+          action: "conversations.create",
+          origin: {
+            credentialId: original.credentialId,
+            generation: original.generation,
+            grantVersion: original.grantVersion,
+            principalId: original.principalId,
+          },
+          recovery: true,
+          closeOnly: true,
+        }),
+      );
+      const harness = await pi.pi();
+      const page = await harness.commit(
+        (tx) => tx.scanConversations({ order: "ascending" }, 100, intent.closeScan),
+        BACKGROUND_CONTEXT,
+      );
+      for (const candidate of page.items) {
+        if (candidate.owner) continue;
+        const marker = await harness.snapshot(CreationDoc, candidate.id, BACKGROUND_CONTEXT);
+        if (marker?.intent !== intent.key) continue;
+        check(
+          !intent.closeFound || intent.closeFound === String(candidate.id),
+          "conflict",
+          "Ambiguous owned allocation remains closing",
+        );
+        intent.closeFound = String(candidate.id);
+      }
+      if (page.next) {
+        intent.closeScan = page.next;
+        await store.put("creation", key, intent, undefined, Date.now());
+        return false;
+      }
+      check(
+        !intent.piId || intent.closeFound === intent.piId,
+        "conflict",
+        "Original allocation provenance changed",
+      );
+      check(
+        capacity || !intent.closeFound,
+        "conflict",
+        "Allocation without retained capacity remains uncertain",
+      );
+      await authority.authorize(auth, "tasks.cancel", intent.conversationId);
+      if (intent.closeFound) await pi.session(intent.closeFound).abort();
+      if (capacity) {
+        const settled = unwrap(
+          await authority.control.settleCapacity(auth, {
+            reservationId: capacity.reservationId,
+            disposition: intent.closeFound ? "consumed" : "unused",
+            ...(!intent.closeFound ? { observedBytes: 0 } : {}),
+          }),
+        );
+        check(
+          settled.state === "settled" && settled.reservationId === capacity.reservationId,
+          "conflict",
+          "Original creation settlement changed",
+        );
+      }
+      await store.transaction(async (tx) => {
+        await authority.current(
+          auth,
+          scope({
+            agentIds: [this.host.agentId],
+            conversationIds: [intent.conversationId],
+            actions: ["tasks.cancel"],
+          }),
+          tx,
+        );
+        intent.state = "closed";
+        delete intent.closeScan;
+        await store.put("creation", key, intent, tx);
+        if (capacity)
+          await authority.physical.completed(
+            capacity.reservationId,
+            tx,
+            intent.operationId,
+            intent.closeFound ? "consumed" : "unused",
+          );
+        else await store.remove("growth-claim", intent.operationId!, tx);
+      });
+      return true;
+    });
+  }
   async submit(
     auth: D.AuthContext,
     cid: string,
     body: D.MessageSubmit | D.SteerInput,
     steer = false,
+    expected?: { taskId: number; submissionId: number },
+    provenance?: D.AuthContext,
   ): Promise<D.AdmissionReceipt> {
     return this.lanes.run(cid, async () => {
       const { store } = this.host;
@@ -570,11 +767,17 @@ export class Conversations {
         steer ? "conversations.steer" : "messages.submit",
         cid,
       );
-      const key = `${auth.principalId}:${cid}:${body.clientRequestId}`;
+      check(
+        !provenance || (await store.get("tree-node", cid)),
+        "unauthorized",
+        "Owned submission provenance requires a managed node",
+      );
+      const key = `${provenance?.principalId ?? auth.principalId}:${cid}:${body.clientRequestId}`;
       const fingerprint = await digest({ body, steer });
       const rejected = await store.get<RejectedAdmission>("admission-rejected", key);
       if (rejected)
         check(rejected.digest === fingerprint, "conflict", "Idempotency payload changed");
+      check(!rejected?.reclaimed, "conflict", "Original input was rejected");
       const existing = await store.get<Admission>("admission", key);
       if (existing) {
         check(existing.digest === fingerprint, "conflict", "Idempotency payload changed");
@@ -583,11 +786,29 @@ export class Conversations {
       }
       const pending = await store.get<AdmissionIntent>("admission-intent", key);
       if (pending) {
+        check(pending.state !== "closed", "conflict", "Owned input was closed");
         check(pending.digest === fingerprint, "conflict", "Idempotency payload changed");
         await this.host.arm();
         return this.finishSubmission(pending);
       }
       const row = await store.get<ConversationRow>("conversation", cid);
+      await assertTreeOpen(store, cid);
+      const tree = steer ? await store.get<TreeRecord>("tree-node", cid) : undefined;
+      if (tree)
+        check(
+          "expectedActiveGeneration" in body &&
+            body.expectedActiveGeneration === tree.node.activeGeneration,
+          "conflict",
+          "Steering generation required",
+        );
+      if (tree && !expected) {
+        check(
+          tree.nativeRun !== null && tree.nativeSubmission !== undefined,
+          "conflict",
+          "No steerable generation",
+        );
+        expected = { taskId: tree.nativeRun, submissionId: tree.nativeSubmission };
+      }
       check(row?.published, "not_found", "Conversation unavailable");
       check(
         body.expectedConversationRevision === undefined ||
@@ -611,15 +832,22 @@ export class Conversations {
         conversationId: cid,
         content: body.content,
         auth,
+        ...(provenance ? { originAuth: provenance } : {}),
         operationId: resourceId("m", this.host.agentId),
         messageId: resourceId("m", this.host.agentId),
         taskId: resourceId("t", this.host.agentId),
         mode: steer ? "steer" : "busyBehavior" in body ? body.busyBehavior : "followUp",
         state: "pending",
         policyVersion: store.policy.version,
+        ...(steer && expected ? { steerExpected: expected } : {}),
         growthBytes,
       };
       const intent = await store.transaction(async (tx) => {
+        check(
+          !(await store.get("admission-rejected", key, tx)),
+          "conflict",
+          "Original input was rejected",
+        );
         const old = await store.get<AdmissionIntent>("admission-intent", key, tx);
         if (old) {
           check(old.digest === fingerprint, "conflict", "Idempotency payload changed");
@@ -644,6 +872,11 @@ export class Conversations {
         );
         await store.claimGrowth(candidate.operationId, growthBytes, tx);
         await store.put("admission-intent", key, candidate, tx, Date.now());
+        const owner = await store.get<TreeRecord>("tree-node", cid, tx);
+        if (owner) {
+          owner.auth = auth;
+          await store.put("tree-node", cid, owner, tx);
+        }
         await this.host.authority.current(
           auth,
           scope({
@@ -678,6 +911,7 @@ export class Conversations {
     }
   }
   async #finishSubmission(intent: AdmissionIntent): Promise<D.AdmissionReceipt> {
+    check(intent.state !== "closed", "conflict", "Owned input was closed");
     const { store } = this.host;
     const old = await store.get<Admission>("admission", intent.key);
     if (old) return old.receipt ?? this.finishAdmission(old);
@@ -703,6 +937,14 @@ export class Conversations {
     const model = intent.model;
     check(model, "interrupted", "Admission model unavailable");
     await this.host.authority.physical.beforeGrowth(auth, resources);
+    await this.host.authority.operation(
+      auth,
+      intent.conversationId,
+      intent.operationId,
+      intent.conversationId,
+      resources.actions[0]!,
+      intent.originAuth ?? intent.auth,
+    );
     const capacity = unwrap(
       await this.host.authority.control.reserveCapacity(auth, {
         operationId: intent.operationId,
@@ -712,7 +954,7 @@ export class Conversations {
         admissionSlots: 1,
       }),
     );
-    const admission: Admission = { ...intent, capacity, model };
+    const admission: Admission = { ...intent, state: "pending", capacity, model };
     await store.transaction(async (tx) => {
       await this.host.authority.current(auth, resources, tx);
       const current = await store.get<AdmissionIntent>("admission-intent", intent.key, tx);
@@ -756,6 +998,8 @@ export class Conversations {
       BACKGROUND_CONTEXT,
     );
     if (!submission) {
+      if (!(await treeOpen(store, admission.conversationId)))
+        return this.cancelUnsubmitted(admission);
       await this.host.authority.authorize(
         { ...admission.auth, deadline: Date.now() + 30000 },
         admission.mode === "steer" ? "conversations.steer" : "messages.submit",
@@ -771,17 +1015,51 @@ export class Conversations {
           admission.conversationId,
           admission.mode === "steer" ? "conversations.steer" : "messages.submit",
         );
-        await pi.session(row.piId).submit(admission.content, {
-          operationId: admission.operationId,
-          whenBusy: admission.mode,
-          ...(admission.mode === "steer" ? { whenIdle: "reject" as const } : {}),
-        });
+        if (admission.steerExpected) {
+          // The application intent and durable wake precede native handoff,
+          // including when the wrapper's ordinary submit path is bypassed.
+          await this.host.arm();
+          const expected = admission.steerExpected;
+          await harness.commit(async (tx) => {
+            const prior = await tx.submissionByRequest(conversation.id, admission.operationId);
+            if (prior) return prior.id;
+            const live = await tx.doc(LiveDoc, conversation.id);
+            check(
+              live?.run?.taskId === expected.taskId &&
+                live.run.afterRun === undefined &&
+                live.run.inputs.includes(expected.submissionId as never),
+              "conflict",
+              "Steering generation changed",
+            );
+            return conversation.submit(tx, {
+              type: "input",
+              content: admission.content,
+              requestId: admission.operationId,
+              whenBusy: "steer",
+              whenIdle: "reject",
+            });
+          }, BACKGROUND_CONTEXT);
+        } else
+          await pi.session(row.piId).submit(admission.content, {
+            operationId: admission.operationId,
+            whenBusy: admission.mode,
+            ...(admission.mode === "steer" ? { whenIdle: "reject" as const } : {}),
+          });
       } catch (error) {
-        if (error instanceof ConversationBusy || error instanceof ConversationIdle) {
+        if (
+          error instanceof ConversationBusy ||
+          error instanceof ConversationIdle ||
+          (admission.steerExpected && error instanceof ServiceError && error.code === "conflict")
+        ) {
           const rejected: RejectedAdmission = {
             digest: admission.digest,
             operationId: admission.operationId,
-            reason: error instanceof ConversationIdle ? "idle" : "busy",
+            reason:
+              error instanceof ConversationIdle
+                ? "idle"
+                : error instanceof ConversationBusy
+                  ? "busy"
+                  : "stale-generation",
             acknowledged: false,
             reclaimed: false,
           };
@@ -876,13 +1154,67 @@ export class Conversations {
     await this.host.notify(admission.conversationId);
     return receipt;
   }
+  /** A fenced, admitted input that never entered Pi releases its original capacity. */
+  async cancelUnsubmitted(admission: Admission): Promise<D.AdmissionReceipt> {
+    const { store, authority } = this.host;
+    const auth = { ...(admission.settlementAuth ?? admission.auth), deadline: Date.now() + 30000 };
+    const settled = unwrap(
+      await authority.control.settleCapacity(auth, {
+        reservationId: admission.capacity.reservationId,
+        disposition: "unused",
+        observedBytes: 0,
+      }),
+    );
+    check(
+      settled.state === "settled" && settled.reservationId === admission.capacity.reservationId,
+      "conflict",
+      "Cancelled admission settlement changed",
+    );
+    return store.transaction(async (tx) => {
+      const current = (await store.get<Admission>("admission", admission.key, tx))!;
+      if (current.cancelledBeforeSubmit && current.receipt) return current.receipt;
+      const task: D.Task = {
+        taskId: current.taskId,
+        conversationId: current.conversationId,
+        version: 1,
+        status: { state: "cancelled" },
+      };
+      const event = await store.append(tx, `tree-unsubmitted:${current.operationId}`, {
+        ...this.draft(current.conversationId),
+        deploymentId: current.auth.deploymentId,
+        type: "task.interrupted",
+        payload: task,
+        taskId: task.taskId,
+      });
+      await store.put("task", task.taskId, task, tx);
+      current.receipt = {
+        operationId: current.operationId,
+        messageId: current.messageId,
+        taskId: current.taskId,
+        revision: `r${event.eventSeq}`,
+        eventSeq: event.eventSeq,
+      };
+      current.cancelledBeforeSubmit = true;
+      current.state = "settled";
+      await store.put("admission", current.key, current, tx);
+      await store.remove("input-pending", `${current.conversationId}:${current.operationId}`, tx);
+      await authority.physical.completed(settled.reservationId, tx, current.operationId, "unused");
+      return current.receipt;
+    });
+  }
   async finishRejection(admission: Admission, rejection: RejectedAdmission): Promise<never> {
     const { store, authority } = this.host,
-      auth = { ...admission.auth, deadline: Date.now() + 30000 },
+      auth = { ...(admission.settlementAuth ?? admission.auth), deadline: Date.now() + 30000 },
       resources = scope({
         agentIds: [this.host.agentId],
         conversationIds: [admission.conversationId],
-        actions: [admission.mode === "steer" ? "conversations.steer" : "messages.submit"],
+        actions: [
+          admission.settlementAuth
+            ? "tasks.cancel"
+            : admission.mode === "steer"
+              ? "conversations.steer"
+              : "messages.submit",
+        ],
       });
     await authority.current(auth, resources);
     if (!rejection.acknowledged) {

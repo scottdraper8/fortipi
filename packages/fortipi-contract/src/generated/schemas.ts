@@ -1036,6 +1036,158 @@ export const clientCommandsSchema = {
           required: ["type", "requestId"],
           additionalProperties: false,
         },
+        {
+          type: "object",
+          properties: {
+            type: { const: "tree.launch" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            input: {
+              type: "object",
+              properties: {
+                operationId: { const: "launchSubagent" },
+                path: {
+                  type: "object",
+                  properties: {
+                    id: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+                  },
+                  required: ["id"],
+                  additionalProperties: false,
+                },
+                query: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty",
+                },
+                body: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeLaunch",
+                },
+              },
+              required: ["operationId", "path", "query", "body"],
+              additionalProperties: false,
+            },
+          },
+          required: ["type", "requestId", "input"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "tree.input" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            input: {
+              type: "object",
+              properties: {
+                operationId: { const: "inputSubagent" },
+                path: {
+                  type: "object",
+                  properties: {
+                    id: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+                  },
+                  required: ["id"],
+                  additionalProperties: false,
+                },
+                query: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty",
+                },
+                body: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeInput",
+                },
+              },
+              required: ["operationId", "path", "query", "body"],
+              additionalProperties: false,
+            },
+          },
+          required: ["type", "requestId", "input"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "tree.control" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            input: {
+              type: "object",
+              properties: {
+                operationId: { const: "controlSubagent" },
+                path: {
+                  type: "object",
+                  properties: {
+                    id: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+                  },
+                  required: ["id"],
+                  additionalProperties: false,
+                },
+                query: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty",
+                },
+                body: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeControl",
+                },
+              },
+              required: ["operationId", "path", "query", "body"],
+              additionalProperties: false,
+            },
+          },
+          required: ["type", "requestId", "input"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "tree.reply" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            input: {
+              type: "object",
+              properties: {
+                operationId: { const: "replySubagent" },
+                path: {
+                  type: "object",
+                  properties: {
+                    id: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+                  },
+                  required: ["id"],
+                  additionalProperties: false,
+                },
+                query: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Empty",
+                },
+                body: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReply",
+                },
+              },
+              required: ["operationId", "path", "query", "body"],
+              additionalProperties: false,
+            },
+          },
+          required: ["type", "requestId", "input"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "tree.snapshot" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            input: {
+              type: "object",
+              properties: {
+                operationId: { const: "snapshotSubagents" },
+                path: {
+                  type: "object",
+                  properties: {
+                    id: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+                  },
+                  required: ["id"],
+                  additionalProperties: false,
+                },
+                query: {
+                  $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/PageQuery",
+                },
+              },
+              required: ["operationId", "path", "query"],
+              additionalProperties: false,
+            },
+          },
+          required: ["type", "requestId", "input"],
+          additionalProperties: false,
+        },
       ],
     },
     ClientAck: {
@@ -1114,6 +1266,71 @@ export const clientCommandsSchema = {
             operationId: { enum: ["conversation.unsubscribe", "ping"] },
           },
           required: ["type", "requestId", "operationId"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "ack" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            operationId: { const: "launchSubagent" },
+            receipt: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt",
+            },
+          },
+          required: ["type", "requestId", "operationId", "receipt"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "ack" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            operationId: { const: "inputSubagent" },
+            receipt: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt",
+            },
+          },
+          required: ["type", "requestId", "operationId", "receipt"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "ack" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            operationId: { const: "controlSubagent" },
+            receipt: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt",
+            },
+          },
+          required: ["type", "requestId", "operationId", "receipt"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "ack" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            operationId: { const: "replySubagent" },
+            receipt: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt",
+            },
+          },
+          required: ["type", "requestId", "operationId", "receipt"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            type: { const: "ack" },
+            requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            operationId: { const: "snapshotSubagents" },
+            receipt: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeSnapshot",
+            },
+          },
+          required: ["type", "requestId", "operationId", "receipt"],
           additionalProperties: false,
         },
       ],
@@ -2214,6 +2431,162 @@ export const clientEventsSchema = {
           ],
           additionalProperties: false,
         },
+        {
+          type: "object",
+          properties: {
+            protocolVersion: { const: "1.0" },
+            schemaVersion: { const: "1.0.0" },
+            deploymentId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            conversationId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            eventId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            timestamp: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp",
+            },
+            taskId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            toolCallId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            jobId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            durability: { const: "durable" },
+            eventSeq: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            type: { const: "tree.node.changed" },
+            payload: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode",
+            },
+          },
+          required: [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload",
+          ],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            protocolVersion: { const: "1.0" },
+            schemaVersion: { const: "1.0.0" },
+            deploymentId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            conversationId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            eventId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            timestamp: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp",
+            },
+            taskId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            toolCallId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            jobId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            durability: { const: "durable" },
+            eventSeq: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            type: { const: "tree.feedback" },
+            payload: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeFeedback",
+            },
+          },
+          required: [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload",
+          ],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            protocolVersion: { const: "1.0" },
+            schemaVersion: { const: "1.0.0" },
+            deploymentId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            conversationId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            eventId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            timestamp: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp",
+            },
+            taskId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            toolCallId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            jobId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            durability: { const: "durable" },
+            eventSeq: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            type: { const: "tree.request" },
+            payload: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreePendingRequest",
+            },
+          },
+          required: [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload",
+          ],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            protocolVersion: { const: "1.0" },
+            schemaVersion: { const: "1.0.0" },
+            deploymentId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            conversationId: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+            },
+            eventId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            timestamp: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp",
+            },
+            taskId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            toolCallId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            jobId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            durability: { const: "durable" },
+            eventSeq: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            type: { const: "tree.request.resolved" },
+            payload: {
+              $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeRequestResolution",
+            },
+          },
+          required: [
+            "protocolVersion",
+            "schemaVersion",
+            "deploymentId",
+            "conversationId",
+            "eventId",
+            "timestamp",
+            "durability",
+            "eventSeq",
+            "type",
+            "payload",
+          ],
+          additionalProperties: false,
+        },
       ],
     },
     KnownVolatileEvent: {
@@ -2407,6 +2780,10 @@ export const clientEventsSchema = {
               "message.delta",
               "tool.execution.output",
               "heartbeat",
+              "tree.node.changed",
+              "tree.feedback",
+              "tree.request",
+              "tree.request.resolved",
             ],
           },
         },
@@ -2477,6 +2854,10 @@ export const clientEventsSchema = {
               "message.delta",
               "tool.execution.output",
               "heartbeat",
+              "tree.node.changed",
+              "tree.feedback",
+              "tree.request",
+              "tree.request.resolved",
             ],
           },
         },
@@ -3632,6 +4013,7 @@ export const conversationsSchema = {
         expectedConversationRevision: {
           $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Revision",
         },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
       },
       required: ["clientRequestId", "content"],
       additionalProperties: false,
@@ -5001,6 +5383,211 @@ export const jobsSchema = {
     },
   },
 } as const;
+export const subagentsSchema = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json",
+  title: "subagents schema",
+  description:
+    "Durable SQL-owned Pi conversation trees. Public nodes never include private Pi IDs or credential values.",
+  $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeSnapshot",
+  $defs: {
+    TreeNode: {
+      type: "object",
+      properties: {
+        nodeId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        rootId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        parentId: {
+          anyOf: [
+            { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            { type: "null" },
+          ],
+        },
+        agentId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        state: { enum: ["starting", "open", "closing", "closed"] },
+        generation: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        activeGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        version: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        taskId: {
+          anyOf: [
+            { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            { type: "null" },
+          ],
+        },
+      },
+      required: [
+        "nodeId",
+        "rootId",
+        "parentId",
+        "agentId",
+        "state",
+        "generation",
+        "activeGeneration",
+        "version",
+        "taskId",
+      ],
+      additionalProperties: false,
+    },
+    TreeLaunch: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        expectedGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        title: { type: "string", minLength: 1, maxLength: 256 },
+      },
+      required: ["requestId", "expectedGeneration", "title"],
+      additionalProperties: false,
+    },
+    TreeInput: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        expectedGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        mode: { enum: ["queue", "steer"] },
+        content: { type: "string", minLength: 1, maxLength: 65536 },
+      },
+      required: ["requestId", "expectedGeneration", "expectedActiveGeneration", "mode", "content"],
+      additionalProperties: false,
+    },
+    TreeControl: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        expectedGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        action: { enum: ["interrupt", "close"] },
+      },
+      required: ["requestId", "expectedGeneration", "expectedActiveGeneration", "action"],
+      additionalProperties: false,
+    },
+    TreePendingRequest: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        nodeId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        activeGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        objectId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        expectedVersion: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        kind: { enum: ["approval", "continuation"] },
+        allowed: {
+          type: "array",
+          items: { enum: ["approve", "reject", "resume", "next-submit"] },
+          maxItems: 4,
+        },
+        operationDigest: {
+          anyOf: [
+            { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256" },
+            { type: "null" },
+          ],
+        },
+      },
+      required: [
+        "requestId",
+        "nodeId",
+        "activeGeneration",
+        "objectId",
+        "expectedVersion",
+        "kind",
+        "allowed",
+        "operationDigest",
+      ],
+      additionalProperties: false,
+    },
+    TreeReply: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        pendingRequestId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        expectedGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        expectedVersion: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        reply: { enum: ["approve", "reject", "resume", "next-submit"] },
+        content: { type: "string", maxLength: 65536 },
+      },
+      required: [
+        "requestId",
+        "pendingRequestId",
+        "expectedGeneration",
+        "expectedActiveGeneration",
+        "expectedVersion",
+        "reply",
+        "content",
+      ],
+      additionalProperties: false,
+    },
+    TreeReceipt: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        operationId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        node: { $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode" },
+        admission: {
+          anyOf: [
+            {
+              $ref: "https://fortipi.dev/schemas/1.0.0/conversations.schema.json#/$defs/AdmissionReceipt",
+            },
+            { type: "null" },
+          ],
+        },
+      },
+      required: ["requestId", "operationId", "node", "admission"],
+      additionalProperties: false,
+    },
+    TreeSnapshot: {
+      type: "object",
+      properties: {
+        root: { $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode" },
+        nodes: {
+          type: "array",
+          items: {
+            $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode",
+          },
+          maxItems: 100,
+        },
+        pending: {
+          type: "array",
+          items: {
+            $ref: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreePendingRequest",
+          },
+          maxItems: 100,
+        },
+        through: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        hasMore: { type: "boolean" },
+        nextAfter: {
+          anyOf: [
+            { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+            { type: "null" },
+          ],
+        },
+      },
+      required: ["root", "nodes", "pending", "through", "hasMore", "nextAfter"],
+      additionalProperties: false,
+    },
+    TreeFeedback: {
+      type: "object",
+      properties: {
+        nodeId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        parentId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        sourceSeq: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+        content: { type: "string", maxLength: 65536 },
+      },
+      required: ["nodeId", "parentId", "sourceSeq", "content"],
+      additionalProperties: false,
+    },
+    TreeRequestResolution: {
+      type: "object",
+      properties: {
+        requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        nodeId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        resolution: { enum: ["replied", "interrupted", "closed"] },
+      },
+      required: ["requestId", "nodeId", "resolution"],
+      additionalProperties: false,
+    },
+  },
+} as const;
 export const tasksSchema = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://fortipi.dev/schemas/1.0.0/tasks.schema.json",
@@ -5075,6 +5662,7 @@ export const tasksSchema = {
       properties: {
         requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
         reason: { type: "string", minLength: 1, maxLength: 1024 },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
       },
       required: ["requestId"],
       additionalProperties: false,
@@ -5085,6 +5673,7 @@ export const tasksSchema = {
       properties: {
         requestId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
         continuation: { enum: ["next-submit", "retry-approved", "resume"] },
+        expectedActiveGeneration: { type: "integer", minimum: 0, maximum: 9007199254740991 },
       },
       required: ["requestId", "continuation"],
       additionalProperties: false,
@@ -7368,6 +7957,7 @@ export const schemaRegistry = {
   "executor-messages.schema.json": executorMessagesSchema,
   "infrastructure.schema.json": infrastructureSchema,
   "jobs.schema.json": jobsSchema,
+  "subagents.schema.json": subagentsSchema,
   "tasks.schema.json": tasksSchema,
   "transfers.schema.json": transfersSchema,
   "workspaces.schema.json": workspacesSchema,
@@ -7544,6 +8134,18 @@ export const schemaRefs = {
   ReconcileInput: "https://fortipi.dev/schemas/1.0.0/jobs.schema.json#/$defs/ReconcileInput",
   ReconcileReceipt: "https://fortipi.dev/schemas/1.0.0/jobs.schema.json#/$defs/ReconcileReceipt",
   UnchangedBase: "https://fortipi.dev/schemas/1.0.0/jobs.schema.json#/$defs/UnchangedBase",
+  TreeNode: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode",
+  TreeLaunch: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeLaunch",
+  TreeInput: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeInput",
+  TreeControl: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeControl",
+  TreePendingRequest:
+    "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreePendingRequest",
+  TreeReply: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReply",
+  TreeReceipt: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeReceipt",
+  TreeSnapshot: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeSnapshot",
+  TreeFeedback: "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeFeedback",
+  TreeRequestResolution:
+    "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeRequestResolution",
   TaskState: "https://fortipi.dev/schemas/1.0.0/tasks.schema.json#/$defs/TaskState",
   Task: "https://fortipi.dev/schemas/1.0.0/tasks.schema.json#/$defs/Task",
   TaskControl: "https://fortipi.dev/schemas/1.0.0/tasks.schema.json#/$defs/TaskControl",
@@ -7666,6 +8268,10 @@ export const knownEventTypes = [
   "job.state.changed",
   "job.reconciled",
   "task.cancellation.requested",
+  "tree.node.changed",
+  "tree.feedback",
+  "tree.request",
+  "tree.request.resolved",
   "message.delta",
   "tool.execution.output",
   "heartbeat",
@@ -7691,6 +8297,7 @@ export const clientSchemaRegistry = {
   "conversations.schema.json": conversationsSchema,
   "infrastructure.schema.json": infrastructureSchema,
   "jobs.schema.json": jobsSchema,
+  "subagents.schema.json": subagentsSchema,
   "tasks.schema.json": tasksSchema,
   "transfers.schema.json": transfersSchema,
   "workspaces.schema.json": workspacesSchema,

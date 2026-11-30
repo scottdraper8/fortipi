@@ -158,6 +158,16 @@ export type FortiPiValue =
   | TransferQuery
   | TransferStatus
   | TransportAck
+  | TreeControl
+  | TreeFeedback
+  | TreeInput
+  | TreeLaunch
+  | TreeNode
+  | TreePendingRequest
+  | TreeReceipt
+  | TreeReply
+  | TreeRequestResolution
+  | TreeSnapshot
   | UnchangedBase
   | UnknownDurableEvent
   | UnknownVolatileEvent
@@ -346,6 +356,36 @@ export type ClientAck =
       type: "ack";
       requestId: Id;
       operationId: "conversation.unsubscribe" | "ping";
+    }
+  | {
+      type: "ack";
+      requestId: Id;
+      operationId: "launchSubagent";
+      receipt: TreeReceipt;
+    }
+  | {
+      type: "ack";
+      requestId: Id;
+      operationId: "inputSubagent";
+      receipt: TreeReceipt;
+    }
+  | {
+      type: "ack";
+      requestId: Id;
+      operationId: "controlSubagent";
+      receipt: TreeReceipt;
+    }
+  | {
+      type: "ack";
+      requestId: Id;
+      operationId: "replySubagent";
+      receipt: TreeReceipt;
+    }
+  | {
+      type: "ack";
+      requestId: Id;
+      operationId: "snapshotSubagents";
+      receipt: TreeSnapshot;
     };
 export type DurableEvent = KnownDurableEvent | UnknownDurableEvent;
 export type KnownDurableEvent =
@@ -761,6 +801,66 @@ export type KnownDurableEvent =
       eventSeq: number;
       type: "task.cancellation.requested";
       payload: ControlReceipt;
+    }
+  | {
+      protocolVersion: "1.0";
+      schemaVersion: "1.0.0";
+      deploymentId: Id;
+      conversationId: Id;
+      eventId: Id;
+      timestamp: Timestamp;
+      taskId?: Id;
+      toolCallId?: Id;
+      jobId?: Id;
+      durability: "durable";
+      eventSeq: number;
+      type: "tree.node.changed";
+      payload: TreeNode;
+    }
+  | {
+      protocolVersion: "1.0";
+      schemaVersion: "1.0.0";
+      deploymentId: Id;
+      conversationId: Id;
+      eventId: Id;
+      timestamp: Timestamp;
+      taskId?: Id;
+      toolCallId?: Id;
+      jobId?: Id;
+      durability: "durable";
+      eventSeq: number;
+      type: "tree.feedback";
+      payload: TreeFeedback;
+    }
+  | {
+      protocolVersion: "1.0";
+      schemaVersion: "1.0.0";
+      deploymentId: Id;
+      conversationId: Id;
+      eventId: Id;
+      timestamp: Timestamp;
+      taskId?: Id;
+      toolCallId?: Id;
+      jobId?: Id;
+      durability: "durable";
+      eventSeq: number;
+      type: "tree.request";
+      payload: TreePendingRequest;
+    }
+  | {
+      protocolVersion: "1.0";
+      schemaVersion: "1.0.0";
+      deploymentId: Id;
+      conversationId: Id;
+      eventId: Id;
+      timestamp: Timestamp;
+      taskId?: Id;
+      toolCallId?: Id;
+      jobId?: Id;
+      durability: "durable";
+      eventSeq: number;
+      type: "tree.request.resolved";
+      payload: TreeRequestResolution;
     };
 export type TaskState =
   | {
@@ -1038,6 +1138,65 @@ export type ClientCommand =
   | {
       type: "ping";
       requestId: Id;
+    }
+  | {
+      type: "tree.launch";
+      requestId: Id;
+      input: {
+        operationId: "launchSubagent";
+        path: {
+          id: Id;
+        };
+        query: Empty;
+        body: TreeLaunch;
+      };
+    }
+  | {
+      type: "tree.input";
+      requestId: Id;
+      input: {
+        operationId: "inputSubagent";
+        path: {
+          id: Id;
+        };
+        query: Empty;
+        body: TreeInput;
+      };
+    }
+  | {
+      type: "tree.control";
+      requestId: Id;
+      input: {
+        operationId: "controlSubagent";
+        path: {
+          id: Id;
+        };
+        query: Empty;
+        body: TreeControl;
+      };
+    }
+  | {
+      type: "tree.reply";
+      requestId: Id;
+      input: {
+        operationId: "replySubagent";
+        path: {
+          id: Id;
+        };
+        query: Empty;
+        body: TreeReply;
+      };
+    }
+  | {
+      type: "tree.snapshot";
+      requestId: Id;
+      input: {
+        operationId: "snapshotSubagents";
+        path: {
+          id: Id;
+        };
+        query: PageQuery;
+      };
     };
 export type ClientEvent = DurableEvent | VolatileEvent;
 export type VolatileEvent = KnownVolatileEvent | UnknownVolatileEvent;
@@ -2261,6 +2420,41 @@ export interface UnchangedBase {
   executionId: Id;
   observedAt: Timestamp;
 }
+export interface TreeNode {
+  nodeId: Id;
+  rootId: Id;
+  parentId: Id | null;
+  agentId: Id;
+  state: "starting" | "open" | "closing" | "closed";
+  generation: number;
+  activeGeneration: number;
+  version: number;
+  taskId: Id | null;
+}
+export interface TreeFeedback {
+  nodeId: Id;
+  parentId: Id;
+  sourceSeq: number;
+  content: string;
+}
+export interface TreePendingRequest {
+  requestId: Id;
+  nodeId: Id;
+  activeGeneration: number;
+  objectId: Id;
+  expectedVersion: number;
+  kind: "approval" | "continuation";
+  /**
+   * @maxItems 4
+   */
+  allowed: ("approve" | "reject" | "resume" | "next-submit")[];
+  operationDigest: Sha256 | null;
+}
+export interface TreeRequestResolution {
+  requestId: Id;
+  nodeId: Id;
+  resolution: "replied" | "interrupted" | "closed";
+}
 export interface UnknownDurableEvent {
   protocolVersion: "1.0";
   schemaVersion: "1.0.0";
@@ -2276,6 +2470,26 @@ export interface UnknownDurableEvent {
   type: string;
   payload: JsonValue;
 }
+export interface TreeReceipt {
+  requestId: Id;
+  operationId: Id;
+  node: TreeNode;
+  admission: AdmissionReceipt | null;
+}
+export interface TreeSnapshot {
+  root: TreeNode;
+  /**
+   * @maxItems 100
+   */
+  nodes: TreeNode[];
+  /**
+   * @maxItems 100
+   */
+  pending: TreePendingRequest[];
+  through: number;
+  hasMore: boolean;
+  nextAfter: Id | null;
+}
 export type Empty = Record<string, never>;
 export interface MessageSubmit {
   clientRequestId: Id;
@@ -2287,14 +2501,17 @@ export interface SteerInput {
   clientRequestId: Id;
   content: string;
   expectedConversationRevision?: Revision;
+  expectedActiveGeneration?: number;
 }
 export interface TaskControl {
   requestId: Id;
   reason?: string;
+  expectedActiveGeneration?: number;
 }
 export interface TaskResume {
   requestId: Id;
   continuation: "next-submit" | "retry-approved" | "resume";
+  expectedActiveGeneration?: number;
 }
 export interface ReconcileInput {
   requestId: Id;
@@ -2319,6 +2536,37 @@ export interface ReplayQuery {
   after: number;
   limit?: number;
   through?: number;
+}
+export interface TreeLaunch {
+  requestId: Id;
+  expectedGeneration: number;
+  title: string;
+}
+export interface TreeInput {
+  requestId: Id;
+  expectedGeneration: number;
+  expectedActiveGeneration: number;
+  mode: "queue" | "steer";
+  content: string;
+}
+export interface TreeControl {
+  requestId: Id;
+  expectedGeneration: number;
+  expectedActiveGeneration: number;
+  action: "interrupt" | "close";
+}
+export interface TreeReply {
+  requestId: Id;
+  pendingRequestId: Id;
+  expectedGeneration: number;
+  expectedActiveGeneration: number;
+  expectedVersion: number;
+  reply: "approve" | "reject" | "resume" | "next-submit";
+  content: string;
+}
+export interface PageQuery {
+  pageToken?: string;
+  limit?: number;
 }
 export interface ClientError {
   type: "error";
@@ -2710,10 +2958,6 @@ export interface OAuthCredential {
 }
 export interface JsonObject1 {
   [k: string]: JsonValue;
-}
-export interface PageQuery {
-  pageToken?: string;
-  limit?: number;
 }
 export interface Protocol {
   protocolVersion: "1.0";

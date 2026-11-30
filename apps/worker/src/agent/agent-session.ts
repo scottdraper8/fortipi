@@ -1,7 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { type CommitObservation, type ConversationId, Harness } from "@earendil-works/pi-durable";
+import {
+  type CommitObservation,
+  type ConversationId,
+  Harness,
+  type Registry,
+} from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import {
   type Connection,
@@ -21,11 +26,13 @@ import {
   permits,
   pressure,
   resourceAgent,
+  ServiceError,
   same,
   scope,
   unwrap,
 } from "../api/common.js";
 import { matchRoute } from "../api/router.js";
+import { treeOrdinaryAction } from "../api/tree-actions.js";
 import { boundedJson, valid, validate } from "../api/validation.js";
 import type { AgentSessionRpc } from "../boundary/agent-session.js";
 import type * as D from "../boundary/dto.js";
@@ -47,6 +54,7 @@ import { piStorageWatermark } from "./pi-storage.js";
 import { Projection } from "./projection.js";
 import { Recovery } from "./recovery.js";
 import { type ConversationRow, resyncFrameBytes, Store } from "./store.js";
+import { Subagents } from "./subagents.js";
 
 interface SocketAuthority {
   auth: D.AuthContext;
@@ -82,6 +90,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
   readonly jobs: Jobs;
   readonly dispatch: Dispatch;
   readonly controls: Controls;
+  readonly subagents: Subagents;
   readonly reconciliation: Reconciliation;
   readonly freshJobs: FreshJobs;
   #dispatchTask: DispatchTask | undefined;
@@ -123,11 +132,13 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
           dispatch: this.dispatch,
           projection: this.projection,
           conversations: this.conversations,
+          subagents: this.subagents,
           env: this.env,
           dispatchReady: (task) => {
             this.#dispatchTask = task;
           },
         });
+        this.configureRegistry(registry);
         const harness = await Harness.open(
           piStorageWatermark(storage, this.store),
           {
@@ -189,9 +200,11 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       agentId: this.agentId,
       arm: () => this.#arm(),
       notify: (cid) => this.#notify(cid),
+      treeProgress: (cid) => this.subagents.observe(cid),
       selectModel: (...args) => this.#selectModel(...args),
     });
     this.controls = new Controls(this.conversations, this.jobs);
+    this.subagents = new Subagents(this.conversations, this.controls);
     this.freshJobs = new FreshJobs(this.jobs, this.dispatch, this.conversations, env, () => {
       check(this.#dispatchTask, "interrupted", "Registered dispatch task unavailable");
       return this.#dispatchTask;
@@ -314,6 +327,8 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
     await this.recovery.arm();
   }
   async #drain(budget: D.DrainBudget): Promise<D.DrainProgress> {
+    const tree = await this.subagents.drain({ ...budget, maxItems: Math.min(4, budget.maxItems) });
+    budget = { ...budget, maxItems: Math.max(0, budget.maxItems - tree.processed) };
     const control = await this.controls.drain(budget);
     const reconciliation = await this.reconciliation.drain({
       ...budget,
@@ -354,6 +369,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       ),
     });
     const wakes = [
+      tree.nextWakeAt,
       control.nextWakeAt,
       reconciliation.nextWakeAt,
       fresh.nextWakeAt,
@@ -363,6 +379,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
     ].filter((value): value is number => value !== undefined);
     return {
       processed:
+        tree.processed +
         control.processed +
         reconciliation.processed +
         fresh.processed +
@@ -370,6 +387,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
         projection.processed +
         exports.processed,
       remaining:
+        tree.remaining ||
         control.remaining ||
         reconciliation.remaining ||
         fresh.remaining ||
@@ -430,6 +448,8 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       // still checks its own current authority and returns only committed H.
     }
   }
+  /** Host-owned registry customization; the default preserves the production registry. */
+  protected configureRegistry(_registry: Registry): void {}
   async handleApi<K extends D.AgentOperationId>(
     ctx: D.AuthContext,
     input: D.OperationRequest<K>,
@@ -440,6 +460,18 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       const route = routeCatalog.find((r) => r.operationId === request.operationId);
       check(route?.owner === "agent", "invalid_request", "Unknown agent operation");
       const resource = await this.#resource(request);
+      if (resource.conversationId)
+        ctx = await this.authority.forTree(
+          ctx,
+          resource.conversationId,
+          scope({
+            agentIds: [this.agentId],
+            conversationIds: [resource.conversationId],
+            actions: route.action.startsWith("trees.")
+              ? [route.action, treeOrdinaryAction(route.action, request.body)]
+              : [route.action],
+          }),
+        );
       // These owners perform the same current CP authorization, including on
       // idempotent retries. Keep one physical check at that owning operation.
       if (
@@ -460,6 +492,12 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
           }),
         );
       else await this.authority.authorize(ctx, route.action, resource.conversationId);
+      if (
+        resource.conversationId &&
+        ["steerConversation", "cancelTask", "resumeTask"].includes(request.operationId) &&
+        (await this.store.get("tree-node", resource.conversationId))
+      )
+        await this.subagents.refresh(resource.conversationId);
       if (
         resource.conversationId &&
         [
@@ -499,6 +537,31 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       }
       if (request.operationId === "createConversation")
         return { status: 201, body: await this.conversations.create(ctx, request.body) };
+      if (request.operationId === "snapshotSubagents")
+        return {
+          status: 200,
+          body: await this.subagents.snapshot(ctx, request.path.id, request.query),
+        };
+      if (request.operationId === "launchSubagent")
+        return {
+          status: 202,
+          body: await this.subagents.request(ctx, request.path.id, "launch", request.body),
+        };
+      if (request.operationId === "inputSubagent")
+        return {
+          status: 202,
+          body: await this.subagents.request(ctx, request.path.id, "input", request.body),
+        };
+      if (request.operationId === "controlSubagent")
+        return {
+          status: 202,
+          body: await this.subagents.request(ctx, request.path.id, "control", request.body),
+        };
+      if (request.operationId === "replySubagent")
+        return {
+          status: 202,
+          body: await this.subagents.request(ctx, request.path.id, "reply", request.body),
+        };
       if (request.operationId === "listConversations") {
         const token = request.query.pageToken
           ? await this.store.get<{ principalId: string; after: string }>(
@@ -591,7 +654,11 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
         const existing = await this.store.get<ConversationRow>("conversation", request.path.id);
         check(existing?.published, "not_found", "Conversation unavailable");
         await this.#repairBeforeRead();
-        const body = await this.store.replay(request.path.id, request.query);
+        const body = await this.#treePage(
+          ctx,
+          request.path.id,
+          await this.store.replay(request.path.id, request.query),
+        );
         await this.authority.current(
           ctx,
           scope({
@@ -746,7 +813,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
     return outcome(ctx.requestId, async () => {
       await this.lifecycle.start();
       await this.authority.authorize(ctx, "conversations.read");
-      return this.projection.drain(input);
+      return this.#drain(input);
     });
   }
   async exportData(
@@ -938,30 +1005,68 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       "unauthenticated",
       "Socket authority expired",
     );
-    check(
-      permits(
-        [
-          {
-            grantId: "ticket-scope",
-            version: authority.identity.grantVersion,
-            resources: authority.identity.resources,
-            expiresAt: authority.identity.expiresAt,
-          },
-        ],
-        resources,
-      ),
-      "unauthorized",
-      "Command exceeds ticket scope",
-    );
-    const auth = {
+    let auth: D.AuthContext = {
       ...authority.auth,
       requestId: id(),
       deadline: Math.min(Date.now() + 30000, authority.identity.expiresAt),
     };
+    if (resources.conversationIds[0])
+      auth = await this.authority.forTree(
+        auth,
+        resources.conversationIds[0],
+        resources,
+        authority.identity.resources,
+      );
+    check(
+      auth.treeProofId ||
+        permits(
+          [
+            {
+              grantId: "ticket-scope",
+              version: authority.identity.grantVersion,
+              resources: authority.identity.resources,
+              expiresAt: authority.identity.expiresAt,
+            },
+          ],
+          resources,
+        ),
+      "unauthorized",
+      "Command exceeds ticket scope",
+    );
     for (const action of resources.actions)
       await this.authority.authorize(auth, action, resources.conversationIds[0], resources);
     await this.#socketOpen(connection);
     return auth;
+  }
+  async #treePage(
+    auth: D.AuthContext,
+    cid: string,
+    page: D.ReplayPage,
+    connection?: Connection<SocketState>,
+  ): Promise<D.ReplayPage> {
+    if (!page.events.some((e) => e.type.startsWith("tree."))) return page;
+    try {
+      const resources = scope({
+        agentIds: [this.agentId],
+        conversationIds: [cid],
+        actions: ["trees.read", "conversations.read"],
+      });
+      if (connection) await this.#socketContext(connection, resources);
+      else {
+        const current = await this.authority.forTree(auth, cid, resources, undefined, "read");
+        await this.authority.authorize(current, "trees.read", cid);
+      }
+      return page;
+    } catch (error) {
+      if (
+        !(error instanceof ServiceError) ||
+        !["unauthorized", "unauthenticated"].includes(error.code)
+      )
+        throw error;
+      // Ordinary root history remains readable without descendant data. Cursor
+      // advancement still follows the original committed page, including gaps.
+      return { ...page, events: page.events.filter((e) => !e.type.startsWith("tree.")) };
+    }
   }
   async #send(
     connection: Connection<SocketState>,
@@ -1102,7 +1207,7 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
         return;
       }
       const input =
-        command.type === "conversation.subscribe"
+        command.type === "conversation.subscribe" || command.type === "tree.snapshot"
           ? { ...command.input, body: undefined }
           : command.input;
       const resource = await this.#resource(input);
@@ -1110,12 +1215,19 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       const resources = scope({
         agentIds: [this.agentId],
         conversationIds: resource.conversationId ? [resource.conversationId] : [],
-        actions: [route.action],
+        actions: route.action.startsWith("trees.")
+          ? [route.action, treeOrdinaryAction(route.action, input.body)]
+          : [route.action],
       });
       const auth = await this.#socketContext(connection, resources);
       if (command.type === "conversation.subscribe") {
         await this.#socketLanes.run(command.input.path.id, async () => {
-          const page = await this.store.replay(command.input.path.id, command.input.query);
+          const page = await this.#treePage(
+            auth,
+            command.input.path.id,
+            await this.store.replay(command.input.path.id, command.input.query),
+            connection,
+          );
           await this.authority.current(auth, resources);
           if (
             !(await this.#send(
@@ -1171,7 +1283,12 @@ export class AgentSession extends DurableObject<Env> implements AgentSessionRpc 
       actions: ["events.read"],
     });
     const auth = await this.#socketContext(connection, resources);
-    const page = await this.store.replay(cid, { after, limit: 100 });
+    const page = await this.#treePage(
+      auth,
+      cid,
+      await this.store.replay(cid, { after, limit: 100 }),
+      connection,
+    );
     await this.authority.current(auth, resources);
     if (
       !(await this.#send(

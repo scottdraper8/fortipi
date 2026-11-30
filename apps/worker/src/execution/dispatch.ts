@@ -6,6 +6,7 @@ import {
   operationForAssignment,
   publicCommitReceipt,
 } from "fortipi-contract";
+import { assertTreeOpen, type TreeRecord } from "../agent/tree-state.js";
 import { check, id, resourceId, ServiceError, same, scope, unwrap } from "../api/common.js";
 import { validate } from "../api/validation.js";
 import type * as D from "../boundary/dto.js";
@@ -28,6 +29,16 @@ export class Dispatch {
     return this.env.WORKSPACES.getByName(state.job.workspaceId);
   }
   private async active(state: JobState): Promise<void> {
+    await assertTreeOpen(this.jobs.store, state.job.conversationId);
+    if (state.treeNativeRun !== undefined) {
+      const node = await this.jobs.store.get<TreeRecord>("tree-node", state.job.conversationId);
+      check(
+        !node ||
+          (node.nativeRun === state.treeNativeRun && node.interruptedRun !== state.treeNativeRun),
+        "conflict",
+        "Job belongs to a stale tree generation",
+      );
+    }
     const current = await this.jobs.state(state.job.jobId);
     check(
       current.job.version === state.job.version &&

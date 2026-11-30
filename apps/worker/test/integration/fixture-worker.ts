@@ -27,6 +27,9 @@ export class TestAgentSession extends ExistingTestAgentSession {
     super(ctx, env);
     const original = this.authority.control;
     const control: ControlPort = {
+      bindTreeNode: (ctx, input) => original.bindTreeNode(ctx, input),
+      deriveTreeAuthority: (ctx, input) => original.deriveTreeAuthority(ctx, input),
+      bindTreeOperation: (ctx, input) => original.bindTreeOperation(ctx, input),
       fetch: (request) => original.fetch(request),
       toolTopology: (ctx, input) => original.toolTopology(ctx, input),
       reserveCapacity: (ctx, input) => original.reserveCapacity(ctx, input),

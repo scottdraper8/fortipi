@@ -103,7 +103,7 @@ async function runtimePorts(): Promise<readonly [number, number]> {
 /** A real standalone Wrangler/workerd process. createTestHarness cannot persist. */
 export async function processHarness(
   main = resolve("apps/worker/test/agent/runtime-worker.ts"),
-  options: { holdAfterSubmit?: true } = {},
+  options: { holdAfterSubmit?: true; lifecycleAdmissions?: 8 } = {},
 ) {
   const sourcePath = sourceRecoveryPath();
   const currentHarness = ++harnessOrdinal;
@@ -112,6 +112,8 @@ export async function processHarness(
   const [port, inspector] = await runtimePorts();
   const configPath = join(directory, "wrangler.json");
   const policy = structuredClone(freeInfrastructurePolicy);
+  // Explicit lifecycle/recovery headroom; default and Free quota vehicles stay1.
+  if (options.lifecycleAdmissions === 8) policy.bounds.activeMutatingJobs = 8;
   // This isolates storage/recovery semantics. The separate Free tests retain30.
   policy.bounds.requestsPerPrincipalMinute = 10000;
   policy.bounds.requestsPerInstallMinute = 10000;
@@ -124,6 +126,7 @@ export async function processHarness(
       compatibility_flags: ["nodejs_compat", "enable_request_signal", "request_signal_passthrough"],
       vars: {
         ...(options.holdAfterSubmit ? { FORTIPI_TEST_HOLD_AFTER_SUBMIT: true } : {}),
+        ...(options.lifecycleAdmissions === 8 ? { FORTIPI_TEST_LIFECYCLE_STORAGE: true } : {}),
         FORTIPI_ADMIN_TOKEN: processBootstrap,
         FORTIPI_CONFIG: { version: 1, infrastructure: policy },
       },
