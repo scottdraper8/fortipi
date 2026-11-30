@@ -17,6 +17,7 @@ export function cursorScopeKey(scope: CursorScope): string {
       generation: identity.credential.generation,
       grantVersion: identity.credential.grantVersion,
     },
+    ...(scope.requestedResources ? { requestedResources: scope.requestedResources } : {}),
   });
 }
 

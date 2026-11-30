@@ -16,4 +16,13 @@ export class FortiPiClient extends Client {
 export { AppliedCursor, cursorScopeKey } from "./cursor.js";
 export { FortiPiError } from "./errors.js";
 export type { Subscription, SubscriptionOptions } from "./subscription.js";
+export type {
+  TreeCommand,
+  TreeIntent,
+  TreeSession,
+  TreeSessionOptions,
+  TreeStreamAction,
+  TreeWatch,
+} from "./tree-session.js";
+export { TreeCommandError } from "./tree-session.js";
 export type * from "./types.js";

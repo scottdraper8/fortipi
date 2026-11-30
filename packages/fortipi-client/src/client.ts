@@ -17,6 +17,7 @@ export class FortiPiClient {
   readonly discovery: ReturnType<typeof resources>["discovery"];
   readonly agents: ReturnType<typeof resources>["agents"];
   readonly conversations: ReturnType<typeof resources>["conversations"];
+  readonly trees: ReturnType<typeof resources>["trees"];
   readonly tasks: ReturnType<typeof resources>["tasks"];
   readonly approvals: ReturnType<typeof resources>["approvals"];
   readonly jobs: ReturnType<typeof resources>["jobs"];
@@ -54,6 +55,7 @@ export class FortiPiClient {
     this.discovery = ports.discovery;
     this.agents = ports.agents;
     this.conversations = ports.conversations;
+    this.trees = ports.trees;
     this.tasks = ports.tasks;
     this.approvals = ports.approvals;
     this.jobs = ports.jobs;

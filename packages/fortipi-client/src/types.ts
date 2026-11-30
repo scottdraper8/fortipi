@@ -3,6 +3,7 @@ import type {
   OperationRequest,
   OperationValue,
   Protocol,
+  ResourceScope,
   TicketIdentity,
 } from "fortipi-contract";
 
@@ -47,6 +48,9 @@ export interface CursorScope {
   agentId: string;
   conversationId: string;
   identity: TicketIdentity;
+  /** Exact client-requested ticket ceiling, separate from the redacted authenticated identity.
+   * Tree sessions require it to resume; legacy conversation subscriptions may omit it. */
+  requestedResources?: ResourceScope;
 }
 export interface UpgradeConnection {
   socket: SocketLike;
@@ -76,4 +80,14 @@ export type {
   OperationRequest,
   OperationResponse,
   OperationValue,
+  TreeControl,
+  TreeFeedback,
+  TreeInput,
+  TreeLaunch,
+  TreeNode,
+  TreePendingRequest,
+  TreeReceipt,
+  TreeReply,
+  TreeRequestResolution,
+  TreeSnapshot,
 } from "fortipi-contract";

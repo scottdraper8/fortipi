@@ -39,6 +39,63 @@ void test("ticket minting binds the caller's concrete agent without a conversati
     backendIds: [],
   });
   assert.deepEqual(requests, ["/v1/connections/tickets"]);
+  const actions = ["events.read", "trees.read", "trees.reply", "tasks.resume"] as const;
+  const treeTicket = await client.tickets.tree("agent_2", ["root_A", "root_B"], actions);
+  assert.equal(
+    Object.hasOwn(treeTicket.identity, "resources"),
+    false,
+    "Ticket identity remains the strict redacted public DTO",
+  );
+  assert.deepEqual(requestedResources, {
+    agentIds: ["agent_2"],
+    conversationIds: ["root_A", "root_B"],
+    workspaceIds: [],
+    actions,
+    tools: [],
+    executorIds: [],
+    backendIds: [],
+  });
+  assert.deepEqual(requests, ["/v1/connections/tickets", "/v1/connections/tickets"]);
+  let network = 0,
+    acquisitions = 0;
+  const guarded = new FortiPiClient({
+    endpoint: "https://example.test",
+    credentials: async () => {
+      acquisitions++;
+      return "synthetic";
+    },
+    fetch: async () => {
+      network++;
+      assert.fail("Invalid JS scope must not reach discovery or credentialed I/O");
+    },
+  });
+  for (const invalid of [
+    { agentId: "*", roots: ["root_A"], actions: ["events.read"] },
+    { agentId: "agent_1", roots: ["*"], actions: ["events.read"] },
+    { agentId: "agent_1", roots: ["root_A", "root_A"], actions: ["events.read"] },
+    { agentId: "agent_1", roots: [], actions: ["events.read"] },
+    { agentId: "agent_1", roots: ["root_A"], actions: ["events.read", "future.tree.effect"] },
+    { agentId: "agent_1", roots: ["root_A"], actions: ["events.read", "workspace.write"] },
+    { agentId: "agent_1", roots: ["root_A"], actions: ["events.read", "*"] },
+  ]) {
+    const actions = invalid.actions as Parameters<typeof guarded.tickets.tree>[2];
+    assert.throws(() => guarded.tickets.tree(invalid.agentId, invalid.roots, actions), {
+      code: "invalid_request",
+    });
+    assert.throws(
+      () =>
+        guarded.trees.connect({
+          agentId: invalid.agentId,
+          roots: invalid.roots.map((rootId) => ({ rootId })),
+          actions,
+          onSnapshot: () => {},
+          onEvent: () => {},
+        }),
+      { code: "invalid_request" },
+    );
+  }
+  assert.equal(network, 0);
+  assert.equal(acquisitions, 0);
 });
 
 void test("all generated operations are callable typed surfaces; scoped resources retain transfer and revision identity", async () => {
