@@ -136,6 +136,8 @@ export const wrangler: WranglerPort = {
               aborted: signal.aborted,
               outputLimit: oversized,
               inputFailed,
+              commandFailed: null,
+              commandCode: null,
             });
           } catch {}
           reject(error);
@@ -166,6 +168,8 @@ export const wrangler: WranglerPort = {
                 aborted: signal.aborted,
                 outputLimit: oversized,
                 inputFailed,
+                commandFailed: null,
+                commandCode: null,
               });
             } catch {}
             reject(error);
@@ -186,6 +190,8 @@ export const wrangler: WranglerPort = {
           aborted: null,
           outputLimit: null,
           inputFailed: null,
+          commandFailed: null,
+          commandCode: null,
         });
       } catch {}
       throw error;

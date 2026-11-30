@@ -26,6 +26,17 @@ export interface WranglerFailure {
   aborted: boolean | null;
   outputLimit: boolean | null;
   inputFailed: boolean | null;
+  commandFailed: true | null;
+  commandCode: number | null;
+}
+const commandCodes = new Set([
+  10000, 10006, 10007, 10015, 10016, 10021, 10026, 10027, 10035, 10037, 10052, 10054, 10055, 10056,
+  10057, 10068, 10069, 100120, 100342, 100413,
+]);
+export function wranglerCommandCode(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && commandCodes.has(value)
+    ? value
+    : null;
 }
 const wranglerFailures = new WeakMap<CliError, Readonly<WranglerFailure>>();
 const wranglerCodes = new Set([
@@ -41,6 +52,8 @@ const wranglerKeys = [
   "aborted",
   "outputLimit",
   "inputFailed",
+  "commandFailed",
+  "commandCode",
 ];
 
 /** Only own scalar data from the existing adapter branches; no error/response text. */
@@ -94,6 +107,22 @@ export function wranglerFailureMetadata(
     return null;
   for (const key of ["aborted", "outputLimit", "inputFailed"])
     if (v[key] !== null && typeof v[key] !== "boolean") return null;
+  if (v.commandFailed !== null && v.commandFailed !== true) return null;
+  if (v.commandCode !== null && wranglerCommandCode(v.commandCode) === null) return null;
+  if (v.commandCode !== null && v.commandFailed !== true) return null;
+  if (
+    (v.commandFailed !== null || v.commandCode !== null) &&
+    !(
+      code === "wrangler_failed_or_uncertain" &&
+      v.operation === "deploy" &&
+      v.boundary === "close" &&
+      v.signal === null &&
+      v.aborted === false &&
+      v.outputLimit === false &&
+      v.inputFailed === false
+    )
+  )
+    return null;
   if (v.boundary === "setup") {
     if (
       code !== "wrangler_failed_or_uncertain" ||
@@ -125,6 +154,8 @@ export function wranglerFailureMetadata(
     aborted: v.aborted,
     outputLimit: v.outputLimit,
     inputFailed: v.inputFailed,
+    commandFailed: v.commandFailed,
+    commandCode: v.commandCode,
   } as WranglerFailure);
 }
 /** Associate safe data without changing the original error, message, code or exit. */
@@ -142,6 +173,62 @@ export function attachWranglerFailure(error: unknown, value: unknown): void {
     if (!code || !Object.hasOwn(code, "value")) return;
     const metadata = wranglerFailureMetadata(code.value, value);
     if (metadata) wranglerFailures.set(error as CliError, metadata);
+  } catch {}
+}
+/** Only the existing owned, completed deploy-error boundary may read its failure file. */
+export function wranglerDeploymentFailure(error: unknown): Readonly<WranglerFailure> | null {
+  try {
+    if (
+      !error ||
+      typeof error !== "object" ||
+      types.isProxy(error) ||
+      Object.getPrototypeOf(error) !== CliError.prototype
+    )
+      return null;
+    const code = Object.getOwnPropertyDescriptor(error, "code");
+    if (!code || !Object.hasOwn(code, "value") || code.value !== "wrangler_failed_or_uncertain")
+      return null;
+    const value = wranglerFailureMetadata(code.value, wranglerFailures.get(error as CliError));
+    return value?.operation === "deploy" &&
+      value.boundary === "close" &&
+      value.signal === null &&
+      value.aborted === false &&
+      value.outputLimit === false &&
+      value.inputFailed === false
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+/** Invalid observation never removes or replaces existing owned metadata. */
+export function attachWranglerCommandFailure(error: unknown, summary: unknown): void {
+  try {
+    const current = wranglerDeploymentFailure(error);
+    if (
+      !current ||
+      !summary ||
+      typeof summary !== "object" ||
+      types.isProxy(summary) ||
+      Array.isArray(summary)
+    )
+      return;
+    const prototype = Object.getPrototypeOf(summary);
+    if (prototype !== Object.prototype && prototype !== null) return;
+    const fields = Object.getOwnPropertyDescriptors(summary),
+      keys = Reflect.ownKeys(fields);
+    if (keys.length !== 2 || keys.some((key) => key !== "commandFailed" && key !== "commandCode"))
+      return;
+    const failed = fields.commandFailed,
+      code = fields.commandCode;
+    if (!failed || !code || !Object.hasOwn(failed, "value") || !Object.hasOwn(code, "value"))
+      return;
+    const next = wranglerFailureMetadata("wrangler_failed_or_uncertain", {
+      ...current,
+      commandFailed: failed.value,
+      commandCode: code.value,
+    });
+    if (next) wranglerFailures.set(error as CliError, next);
   } catch {}
 }
 export function errorDiagnostic(error: CliError, json = false): string {
