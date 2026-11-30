@@ -3,7 +3,11 @@ import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { validateRecoveryRetention } from "./application-recovery-retention.ts";
 import { repository } from "./build-workspaces.ts";
-import { type DeploymentPhase, deploymentFailureLine } from "./deployment-observation.ts";
+import {
+  collectDeploymentCliErrorCode,
+  type DeploymentPhase,
+  deploymentFailureLine,
+} from "./deployment-observation.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 import {
   childEnvironment,
@@ -358,6 +362,7 @@ export async function operateDeployment(
 ): Promise<void> {
   let phase: DeploymentPhase = "load";
   let processResult: unknown = null;
+  let cliErrorCode: string | null = null;
   try {
     const installed = object(await readJson(installationPath));
     const candidatePath = string(installed.candidatePath);
@@ -388,6 +393,7 @@ export async function operateDeployment(
     assert.equal(gate.code, 0, "Deployment prerequisites unavailable");
     phase = "load";
     processResult = null;
+    cliErrorCode = null;
     assertTarget(target);
     const _deployment = object(object(target.operator).deployment);
     assert.equal(
@@ -404,6 +410,10 @@ export async function operateDeployment(
     if (operation === "deploy") {
       await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
       phase = "cli";
+      let stderr: ReturnType<typeof collectDeploymentCliErrorCode> | undefined;
+      try {
+        stderr = collectDeploymentCliErrorCode();
+      } catch {}
       const result = await execute(
         process.execPath,
         [
@@ -423,11 +433,18 @@ export async function operateDeployment(
           FORTIPI_ADMIN_TOKEN: process.env.FORTIPI_ADMIN_TOKEN,
         }),
         180000,
+        false,
+        undefined,
+        stderr?.observe,
       );
+      try {
+        cliErrorCode = stderr?.finish() ?? null;
+      } catch {}
       processResult = result;
       assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
       phase = "cli-receipt";
       processResult = null;
+      cliErrorCode = null;
       cli = JSON.parse(result.stdout);
       assert.deepEqual(
         Object.keys(object(cli)).sort(),
@@ -445,10 +462,12 @@ export async function operateDeployment(
       );
       phase = "identity-save";
       processResult = null;
+      cliErrorCode = null;
       await saveJson(`${out}.cli.json`, cli);
     } else {
       phase = "cli-receipt";
       processResult = null;
+      cliErrorCode = null;
       assert.ok(previous, "Verification requires the prior exact retained version receipt");
       cli = await readJson(previous);
       const bytes = await regularBytes(previous);
@@ -483,6 +502,7 @@ export async function operateDeployment(
     }
     phase = "provider-observation";
     processResult = null;
+    cliErrorCode = null;
     const token = process.env.CLOUDFLARE_API_TOKEN;
     assert.ok(token);
     const identity = await observeDeployment(
@@ -497,10 +517,11 @@ export async function operateDeployment(
     );
     phase = "identity-save";
     processResult = null;
+    cliErrorCode = null;
     await saveJson(out, identity);
   } catch (error) {
     try {
-      const line = deploymentFailureLine(phase, processResult);
+      const line = deploymentFailureLine(phase, processResult, cliErrorCode);
       if (line !== null) process.stderr.write(`${line}\n`);
     } catch {}
     throw error;
