@@ -10,6 +10,7 @@ and independent installed offline qualification remain separate release gates.
 After compiling the repository, `node packages/fortipi-cli/dist/bin.js --help` lists the current interface. Every command has `--help`; errors go to stderr with codes 1 (failure/uncertainty), 2 (input), 3 (setup prerequisite), 4 (version conflict), or 130 (cancelled). Results are bounded JSON. Credentials are never command arguments or JSON results.
 
 With `--json`, Wrangler failures may include bounded operation, child-boundary and outcome metadata; legacy codes, exit statuses, default text and infrastructure-pressure output remain unchanged.
+For an eligible failed deploy, `commandFailed` and `commandCode` summarize one complete same-child output file before cleanup; `null` means unknown, and a documented code is diagnostic data rather than provider-state or root-cause proof.
 
 Start from [the canonical example](templates/operator-config.example.json), replace its deployment and device selections, then run:
 

@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { TextDecoder, types } from "node:util";
 import { boundedBytes } from "./admin.js";
 import type { PrepareReceipt } from "./assets.js";
 import { sha256, verifyAssets, verifyPrepared } from "./assets.js";
-import { CliError, check } from "./errors.js";
-import { profileRoot, protectDirectory, reserveProtected } from "./profiles.js";
+import {
+  attachWranglerCommandFailure,
+  CliError,
+  check,
+  wranglerCommandCode,
+  wranglerDeploymentFailure,
+} from "./errors.js";
+import { profileRoot, protectDirectory, reserveProtected, verifyReserved } from "./profiles.js";
 import type { CommandResult, DeploymentReceipt } from "./results.js";
 import { localBootstrap } from "./setup.js";
 import type { WranglerPort } from "./wrangler.js";
@@ -55,6 +63,186 @@ export function deploymentReceipt(jsonl: string, prepared: PrepareReceipt): Depl
     assetManifestSha256: prepared.assetManifestSha256,
     configSha256: prepared.configSha256,
   };
+}
+/** Curated scalars from one complete pinned-format file; private record values never escape. */
+export function commandFailureRecord(
+  input: unknown,
+): { commandFailed: true; commandCode: number | null } | null {
+  let owned: Buffer | undefined;
+  try {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      types.isProxy(input) ||
+      !types.isUint8Array(input) ||
+      Object.getPrototypeOf(input) !== Buffer.prototype
+    )
+      return null;
+    const byteLength = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(Uint8Array.prototype),
+      "byteLength",
+    )?.get;
+    if (!byteLength) return null;
+    const size: unknown = byteLength.call(input);
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > 1048576)
+      return null;
+    owned = Buffer.alloc(size);
+    Uint8Array.prototype.set.call(owned, input);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(owned);
+    if (!text.endsWith("\n")) return null;
+    const lines = text.slice(0, -1).split("\n");
+    if (lines.length > 64) return null;
+    let failure: Record<string, unknown> | undefined;
+    const ordered = (row: Record<string, unknown>, order: string[], required: string[]) =>
+      required.every((key) => Object.hasOwn(row, key)) &&
+      JSON.stringify(Object.keys(row)) ===
+        JSON.stringify(order.filter((key) => Object.hasOwn(row, key)));
+    for (const line of lines) {
+      const row: unknown = JSON.parse(line);
+      if (!row || typeof row !== "object" || Array.isArray(row) || JSON.stringify(row) !== line)
+        return null;
+      const r = row as Record<string, unknown>;
+      if (
+        r.version !== 1 ||
+        typeof r.timestamp !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(r.timestamp) ||
+        !Number.isFinite(Date.parse(r.timestamp)) ||
+        new Date(r.timestamp).toISOString() !== r.timestamp
+      )
+        return null;
+      if (r.type === "command-failed") {
+        if (
+          failure ||
+          !ordered(
+            r,
+            ["type", "version", "code", "message", "retry_after_ms", "timestamp"],
+            ["type", "version", "message", "timestamp"],
+          ) ||
+          typeof r.message !== "string"
+        )
+          return null;
+        if (
+          Object.hasOwn(r, "retry_after_ms") &&
+          !(
+            typeof r.retry_after_ms === "number" &&
+            Number.isFinite(r.retry_after_ms) &&
+            r.retry_after_ms >= 0
+          )
+        )
+          return null;
+        failure = r;
+      } else if (r.type === "wrangler-session") {
+        if (
+          !ordered(
+            r,
+            [
+              "type",
+              "version",
+              "wrangler_version",
+              "command_line_args",
+              "log_file_path",
+              "timestamp",
+            ],
+            ["type", "version", "wrangler_version", "command_line_args", "timestamp"],
+          ) ||
+          r.wrangler_version !== "4.168.0" ||
+          !r.command_line_args ||
+          typeof r.command_line_args !== "object" ||
+          (Object.hasOwn(r, "log_file_path") &&
+            r.log_file_path !== null &&
+            typeof r.log_file_path !== "string")
+        )
+          return null;
+      } else if (r.type === "deploy") {
+        if (
+          !ordered(
+            r,
+            [
+              "type",
+              "version",
+              "worker_name",
+              "worker_tag",
+              "version_id",
+              "targets",
+              "wrangler_environment",
+              "worker_name_overridden",
+              "bundle_size",
+              "timestamp",
+            ],
+            ["type", "version", "worker_name", "worker_name_overridden", "timestamp"],
+          ) ||
+          (r.worker_name !== null && typeof r.worker_name !== "string") ||
+          typeof r.worker_name_overridden !== "boolean"
+        )
+          return null;
+        for (const key of ["worker_tag", "version_id", "wrangler_environment"])
+          if (Object.hasOwn(r, key) && r[key] !== null && typeof r[key] !== "string") return null;
+        if (
+          Object.hasOwn(r, "targets") &&
+          (!Array.isArray(r.targets) || !r.targets.every((value) => typeof value === "string"))
+        )
+          return null;
+        if (Object.hasOwn(r, "bundle_size")) {
+          const size = r.bundle_size;
+          if (
+            !size ||
+            typeof size !== "object" ||
+            Array.isArray(size) ||
+            JSON.stringify(Object.keys(size)) !== JSON.stringify(["raw_bytes", "gzip_bytes"]) ||
+            !Object.values(size).every(
+              (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+            )
+          )
+            return null;
+        }
+      } else return null;
+    }
+    return failure ? { commandFailed: true, commandCode: wranglerCommandCode(failure.code) } : null;
+  } catch {
+    return null;
+  } finally {
+    owned?.fill(0);
+  }
+}
+async function readCommandFailure(path: string, reservation: { dev: number; ino: number }) {
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let bytes: Buffer | undefined;
+  try {
+    await verifyReserved(path, file);
+    const before = await file.stat();
+    if (
+      before.dev !== reservation.dev ||
+      before.ino !== reservation.ino ||
+      !before.isFile() ||
+      before.nlink !== 1 ||
+      before.size < 1 ||
+      before.size > 1048576
+    )
+      return null;
+    bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const result = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (result.bytesRead === 0) return null;
+      offset += result.bytesRead;
+    }
+    if ((await file.read(Buffer.alloc(1), 0, 1, offset)).bytesRead !== 0) return null;
+    await verifyReserved(path, file);
+    const after = await file.stat();
+    if (
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      after.size !== before.size ||
+      after.mtimeMs !== before.mtimeMs ||
+      after.ctimeMs !== before.ctimeMs ||
+      after.nlink !== 1
+    )
+      return null;
+    return commandFailureRecord(bytes);
+  } finally {
+    bytes?.fill(0);
+    await file.close();
+  }
 }
 export interface DeployOptions {
   dryRun?: boolean;
@@ -188,15 +376,38 @@ export async function deploy(
       token = undefined;
     }
     const outputFile = join(scratch, "wrangler-output.jsonl");
-    await (await reserveProtected(outputFile)).close();
-    await port.run({
-      args,
-      cwd: directory,
-      deploymentAuth: true,
-      outputFile,
-      ...(options.signal ? { signal: options.signal } : {}),
-      timeoutMs: options.timeoutMs ?? 120000,
-    });
+    const reserved = await reserveProtected(outputFile);
+    let reservation: { dev: number; ino: number } | undefined;
+    try {
+      const stat = await reserved.stat();
+      if (
+        stat.isFile() &&
+        stat.nlink === 1 &&
+        stat.size === 0 &&
+        Number.isSafeInteger(stat.dev) &&
+        Number.isSafeInteger(stat.ino)
+      )
+        reservation = { dev: stat.dev, ino: stat.ino };
+    } catch {}
+    await reserved.close();
+    try {
+      await port.run({
+        args,
+        cwd: directory,
+        deploymentAuth: true,
+        outputFile,
+        ...(options.signal ? { signal: options.signal } : {}),
+        timeoutMs: options.timeoutMs ?? 120000,
+      });
+    } catch (error) {
+      try {
+        if (reservation && wranglerDeploymentFailure(error)) {
+          const summary = await readCommandFailure(outputFile, reservation);
+          if (summary) attachWranglerCommandFailure(error, summary);
+        }
+      } catch {}
+      throw error;
+    }
     const receipt = deploymentReceipt(await readFile(outputFile, "utf8"), prepared);
     try {
       const signal = AbortSignal.any([

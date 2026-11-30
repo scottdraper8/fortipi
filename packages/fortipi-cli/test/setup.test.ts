@@ -384,6 +384,177 @@ test("guided setup composes real commands with persisted explicit grants, readin
   const prepared = JSON.parse(await readFile(join(h.directory, "wrangler.json"), "utf8"));
   assert.equal(prepared.containers, undefined);
   assert.equal(prepared.worker_loaders, undefined);
+  // Exercise deployment's own reserved file and cleanup with the real adapter/resolver.
+  // Fixed local Node children replace Wrangler/provider/auth behavior entirely.
+  const failedChild = await execute(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import assert from 'node:assert/strict';
+       import childProcess from 'node:child_process';
+       import { readFileSync, lstatSync } from 'node:fs';
+       import { syncBuiltinESMExports } from 'node:module';
+       import { mock } from 'node:test';
+       import { CliError, errorDiagnostic } from ${JSON.stringify(new URL("../dist/errors.js", import.meta.url).href)};
+       const prepared = ${JSON.stringify(h.directory)};
+       const originalSpawn = childProcess.spawn;
+       const closed = [];
+       let launched = 0, outputPath, reserved, fileWritten = false, reservationStable = false;
+       let originalFailure, failure;
+       const stamp = '2026-11-30T12:00:00.000Z';
+       const rows = [
+         { type: 'wrangler-session', version: 1, wrangler_version: '4.168.0',
+           command_line_args: ['deploy', 'private-argv-canary'], log_file_path: 'private-logpath-canary', timestamp: stamp },
+         { type: 'command-failed', version: 1, code: 10021, message: 'private-error-canary', timestamp: stamp },
+       ].map((row) => JSON.stringify(row)).join('\\n') + '\\n';
+       mock.method(childProcess, 'spawn', (command, args, options) => {
+         const index = launched++;
+         assert.ok(index < 2);
+         assert.equal(command, process.execPath);
+         assert.ok(args[0].replaceAll(String.fromCharCode(92), '/').endsWith('/wrangler/bin/wrangler.js'));
+         assert.equal(options.cwd, prepared);
+         assert.equal(options.shell, false);
+         assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);
+         assert.equal(options.env.FORTIPI_ADMIN_TOKEN, undefined);
+         assert.equal(options.env.CLOUDFLARE_API_TOKEN, 'synthetic-cf-role');
+         let program;
+         if (index === 0) {
+           assert.deepEqual(args.slice(1, 4), ['secret', 'put', 'FORTIPI_ADMIN_TOKEN']);
+           assert.equal(options.env.WRANGLER_OUTPUT_FILE_PATH, undefined);
+           program = "let input='';process.stdin.on('data',b=>{input+=b;});process.stdin.on('end',()=>{if(input!==" +
+             JSON.stringify(process.env.FORTIPI_ADMIN_TOKEN) + ")process.exitCode=2;});process.stdin.resume();";
+         } else {
+           assert.equal(args[1], 'deploy');
+           outputPath = options.env.WRANGLER_OUTPUT_FILE_PATH;
+           assert.equal(typeof outputPath, 'string');
+           reserved = lstatSync(outputPath);
+           assert.ok(reserved.isFile() && !reserved.isSymbolicLink() && reserved.nlink === 1 && reserved.size === 0);
+           program = "require('node:fs').appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH," +
+             JSON.stringify(rows) + ");process.stdin.resume();process.exitCode=1;";
+         }
+         const child = originalSpawn(command, ['-e', program], options);
+         child.once('close', (code, signal) => {
+           closed.push([code, signal]);
+           if (index === 1) {
+             const stat = lstatSync(outputPath);
+             fileWritten = readFileSync(outputPath, 'utf8') === rows;
+             reservationStable = stat.dev === reserved.dev && stat.ino === reserved.ino &&
+               stat.nlink === 1 && stat.size === Buffer.byteLength(rows);
+           }
+         });
+         return child;
+       });
+       syncBuiltinESMExports();
+       try {
+         // Import after substitution: the real adapter can launch only these fixed children.
+         const { wrangler } = await import(${JSON.stringify(new URL("../dist/wrangler.js", import.meta.url).href)});
+         const { deploy } = await import(${JSON.stringify(new URL("../dist/deployment.js", import.meta.url).href)});
+         const observedPort = { async run(request) {
+           try { return await wrangler.run(request); }
+           catch (error) { originalFailure = error; throw error; }
+         } };
+         try { await deploy(prepared, { bootstrap: 'existing' }, observedPort); }
+         catch (error) { failure = error; }
+       } finally {
+         mock.restoreAll();
+         syncBuiltinESMExports();
+       }
+       assert.ok(failure instanceof CliError);
+       assert.equal(failure, originalFailure);
+       let cleanupAbsent = false;
+       try { lstatSync(outputPath); }
+       catch (error) { if (error.code !== 'ENOENT') throw error; cleanupAbsent = true; }
+       const wire = errorDiagnostic(failure, true);
+       let diagnostic;
+       try { diagnostic = JSON.parse(wire); }
+       catch { diagnostic = { error: { code: wire } }; }
+       console.log(JSON.stringify({ launched, closed, fileWritten, reservationStable, cleanupAbsent,
+         sameError: failure === originalFailure, code: failure.code, exitCode: failure.exitCode,
+         defaultText: errorDiagnostic(failure), diagnostic }));`,
+    ],
+    {
+      env: {
+        PATH: "/synthetic-no-tools",
+        ...(process.platform === "win32"
+          ? {
+              SystemRoot: process.env.SystemRoot,
+              WINDIR: process.env.WINDIR,
+              TEMP: process.env.TEMP,
+              TMP: process.env.TMP,
+            }
+          : {}),
+        FORTIPI_ADMIN_TOKEN: "synthetic-bootstrap-admin-token-at-least-32-bytes",
+        CLOUDFLARE_API_TOKEN: "synthetic-cf-role",
+        CLOUDFLARE_ACCOUNT_ID: "synthetic-cf-account",
+      },
+      timeout: 15000,
+    },
+  );
+  for (const canary of [
+    "private-argv-canary",
+    "private-logpath-canary",
+    "private-error-canary",
+    "synthetic-bootstrap-admin-token-at-least-32-bytes",
+    "synthetic-cf-role",
+    "synthetic-cf-account",
+  ]) {
+    assert.equal(failedChild.stdout.includes(canary), false);
+    assert.equal(failedChild.stderr.includes(canary), false);
+  }
+  const failed = JSON.parse(failedChild.stdout) as {
+    launched: number;
+    closed: [number | null, string | null][];
+    fileWritten: boolean;
+    reservationStable: boolean;
+    cleanupAbsent: boolean;
+    sameError: boolean;
+    code: string;
+    exitCode: number;
+    defaultText: string;
+    diagnostic: {
+      error: {
+        code: string;
+        wrangler?: {
+          operation?: string;
+          boundary?: string;
+          exitCode?: number | null;
+          commandFailed?: true | null;
+          commandCode?: number | null;
+        };
+      };
+    };
+  };
+  assert.equal(failed.launched, 2);
+  assert.deepEqual(failed.closed, [
+    [0, null],
+    [1, null],
+  ]);
+  assert.equal(
+    failed.fileWritten,
+    true,
+    "That deploy child wrote its own reserved JSONL before close",
+  );
+  assert.equal(failed.reservationStable, true);
+  assert.equal(
+    failed.cleanupAbsent,
+    true,
+    "Original failure cleanup still removes the scratch file",
+  );
+  assert.equal(failed.sameError, true);
+  assert.equal(failed.code, "wrangler_failed_or_uncertain");
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.defaultText, "wrangler_failed_or_uncertain");
+  assert.equal(failed.diagnostic.error.code, failed.code);
+  assert.equal(failed.diagnostic.error.wrangler?.operation, "deploy");
+  assert.equal(failed.diagnostic.error.wrangler?.boundary, "close");
+  assert.equal(failed.diagnostic.error.wrangler?.exitCode, 1);
+  assert.equal(
+    failed.diagnostic.error.wrangler?.commandCode,
+    10021,
+    "The same failed deploy child's reserved file supplies only its documented command code",
+  );
+  assert.equal(failed.diagnostic.error.wrangler?.commandFailed, true);
 });
 
 test("resuming an older setup journal preserves its exact conversation scope", async (t) => {

@@ -9,11 +9,13 @@ import { promisify } from "node:util";
 import { AdminClient } from "../dist/admin.js";
 import type { PrepareReceipt } from "../dist/assets.js";
 import { verifyAssets } from "../dist/assets.js";
-import { deploymentReceipt } from "../dist/deployment.js";
+import { commandFailureRecord, deploymentReceipt } from "../dist/deployment.js";
 import {
+  attachWranglerCommandFailure,
   attachWranglerFailure,
   CliError,
   errorDiagnostic,
+  wranglerDeploymentFailure,
   wranglerFailureMetadata,
 } from "../dist/errors.js";
 import { runCommand } from "../dist/index.js";
@@ -566,6 +568,8 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
         aborted: boolean | null;
         outputLimit: boolean | null;
         inputFailed: boolean | null;
+        commandFailed: true | null;
+        commandCode: number | null;
       };
     }[];
   };
@@ -596,6 +600,8 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
     assert.equal(error.wrangler?.aborted, false);
     assert.equal(error.wrangler?.outputLimit, false);
     assert.equal(error.wrangler?.inputFailed, false);
+    assert.equal(error.wrangler?.commandFailed, null);
+    assert.equal(error.wrangler?.commandCode, null);
   }
   const metadata = {
     operation: "deploy",
@@ -605,6 +611,8 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
     aborted: false,
     outputLimit: false,
     inputFailed: false,
+    commandFailed: null,
+    commandCode: null,
   } as const;
   const code = "wrangler_failed_or_uncertain";
   const original = new CliError(code);
@@ -746,6 +754,140 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
   const cancelled = { ...metadata, aborted: true, signal: "SIGKILL" };
   assert.ok(wranglerFailureMetadata("wrangler_cancelled_or_timed_out", cancelled));
   assert.equal(wranglerFailureMetadata(code, cancelled), null);
+  const commandCodes = [
+    10000, 10006, 10007, 10015, 10016, 10021, 10026, 10027, 10035, 10037, 10052, 10054, 10055,
+    10056, 10057, 10068, 10069, 100120, 100342, 100413,
+  ];
+  const stamp = "2026-11-30T12:00:00.000Z",
+    privateRecord = "private-record-canary";
+  const session = {
+    type: "wrangler-session",
+    version: 1,
+    wrangler_version: "4.168.0",
+    command_line_args: [privateRecord],
+    log_file_path: privateRecord,
+    timestamp: stamp,
+  };
+  const failure = {
+    type: "command-failed",
+    version: 1,
+    code: 10021,
+    message: privateRecord,
+    timestamp: stamp,
+  };
+  const deployment = {
+    type: "deploy",
+    version: 1,
+    worker_name: privateRecord,
+    worker_tag: privateRecord,
+    version_id: privateRecord,
+    targets: [privateRecord],
+    wrangler_environment: privateRecord,
+    worker_name_overridden: false,
+    bundle_size: { raw_bytes: 1, gzip_bytes: 1 },
+    timestamp: stamp,
+  };
+  const jsonl = (...rows: unknown[]) =>
+    Buffer.from(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  for (const value of commandCodes) {
+    const summary = commandFailureRecord(jsonl(session, { ...failure, code: value }, deployment));
+    assert.deepEqual(summary, { commandFailed: true, commandCode: value });
+    assert.equal(JSON.stringify(summary).includes(privateRecord), false);
+  }
+  for (const value of [undefined, null, "10021", 999999, 10021.5, { private: privateRecord }])
+    assert.deepEqual(commandFailureRecord(jsonl({ ...failure, code: value })), {
+      commandFailed: true,
+      commandCode: null,
+    });
+  assert.deepEqual(commandFailureRecord(jsonl(...Array(63).fill(session), failure)), {
+    commandFailed: true,
+    commandCode: 10021,
+  });
+  for (const invalid of [
+    Buffer.from(""),
+    Buffer.from([0xff, 0x0a]),
+    Buffer.from("\ufeff" + jsonl(failure).toString()),
+    Buffer.from(JSON.stringify(failure)),
+    Buffer.from(jsonl(failure).toString() + "\n"),
+    Buffer.from("{}\n" + jsonl(failure).toString()),
+    Buffer.from("prefix\n" + jsonl(failure).toString()),
+    Buffer.from(JSON.stringify(failure, null, 2) + "\n"),
+    jsonl(session),
+    jsonl(failure, failure),
+    jsonl(failure, { ...failure, code: 10000 }),
+    jsonl({ ...failure, version: 2 }),
+    jsonl({ ...failure, extra: privateRecord }),
+    jsonl({ ...failure, message: undefined }),
+    jsonl({ ...failure, timestamp: "unknown" }),
+    jsonl(failure, { type: "unknown", version: 1, timestamp: stamp }),
+    jsonl({ ...session, extra: privateRecord }, failure),
+    jsonl(...Array(64).fill(session), failure),
+    jsonl({ ...failure, message: "x".repeat(1048576) }),
+  ])
+    assert.equal(
+      commandFailureRecord(invalid),
+      null,
+      "The whole complete bounded file is required; no suffix salvage",
+    );
+  const observedFailure = new CliError(code),
+    observedKeys = Reflect.ownKeys(observedFailure);
+  attachWranglerFailure(observedFailure, metadata);
+  attachWranglerCommandFailure(observedFailure, { commandFailed: true, commandCode: 10021 });
+  const enriched = { ...metadata, commandFailed: true, commandCode: 10021 };
+  assert.deepEqual(wranglerDeploymentFailure(observedFailure), enriched);
+  assert.deepEqual(Reflect.ownKeys(observedFailure), observedKeys);
+  assert.equal(observedFailure.code, code);
+  assert.equal(observedFailure.exitCode, 1);
+  assert.equal(errorDiagnostic(observedFailure), code);
+  const observedWire = errorDiagnostic(observedFailure, true);
+  const summaryAccessor = { commandFailed: true, commandCode: 10021 };
+  Object.defineProperty(summaryAccessor, "commandCode", {
+    get() {
+      accessed++;
+      throw Error("private-summary");
+    },
+  });
+  for (const invalid of [
+    proxy,
+    revoked.proxy,
+    summaryAccessor,
+    Object.create({ commandFailed: true, commandCode: 10021 }),
+    { commandFailed: true, commandCode: 10021, extra: privateRecord },
+    { commandFailed: false, commandCode: 10021 },
+    { commandFailed: null, commandCode: 10021 },
+    { commandFailed: true, commandCode: "10021" },
+    { commandFailed: true, commandCode: 999999 },
+  ]) {
+    attachWranglerCommandFailure(observedFailure, invalid);
+    assert.equal(
+      errorDiagnostic(observedFailure, true),
+      observedWire,
+      "Invalid observation preserves owned metadata",
+    );
+  }
+  attachWranglerCommandFailure(targetProxy, { commandFailed: true, commandCode: 10021 });
+  attachWranglerCommandFailure(target, { commandFailed: true, commandCode: 10021 });
+  assert.equal(commandFailureRecord(Object.create(proxy)), null);
+  assert.equal(commandFailureRecord(proxy), null);
+  assert.equal(commandFailureRecord(revoked.proxy), null);
+  assert.equal(accessed, 0);
+  for (const other of [
+    { ...metadata, operation: "secret-put" },
+    { ...metadata, outputLimit: true },
+    { ...metadata, inputFailed: true },
+    { ...metadata, signal: "SIGTERM" },
+  ]) {
+    const error = new CliError(code);
+    attachWranglerFailure(error, other);
+    const before = errorDiagnostic(error, true);
+    attachWranglerCommandFailure(error, { commandFailed: true, commandCode: 10021 });
+    assert.equal(errorDiagnostic(error, true), before);
+    assert.equal(wranglerDeploymentFailure(error), null);
+    assert.equal(
+      wranglerFailureMetadata(code, { ...other, commandFailed: true, commandCode: 10021 }),
+      null,
+    );
+  }
   const limits = await promisify(execFile)(
     process.execPath,
     [

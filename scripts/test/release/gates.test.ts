@@ -5,6 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { create as createTar } from "tar";
 import {
+  attachWranglerCommandFailure,
   attachWranglerFailure,
   errorDiagnostic,
   CliError as SourceCliError,
@@ -1618,11 +1619,60 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     aborted: false,
     outputLimit: false,
     inputFailed: false,
+    commandFailed: null,
+    commandCode: null,
   } as const;
   const structuredCode = "wrangler_failed_or_uncertain";
   const sourceError = new SourceCliError(structuredCode);
   attachWranglerFailure(sourceError, wranglerMetadata);
   const wire = errorDiagnostic(sourceError, true);
+  for (const [code, fields] of [
+    [
+      "wrangler_failed_or_uncertain",
+      {
+        operation: "deploy",
+        boundary: "close",
+        exitCode: 255,
+        signal: null,
+        aborted: false,
+        outputLimit: false,
+        inputFailed: false,
+        commandFailed: true,
+        commandCode: 100413,
+      },
+    ],
+    [
+      "wrangler_cancelled_or_timed_out",
+      { ...wranglerMetadata, exitCode: 255, signal: "SIGTERM", aborted: true },
+    ],
+    ["wrangler_spawn_failed", { ...wranglerMetadata, boundary: "spawn", exitCode: null }],
+  ] as const) {
+    const error = new SourceCliError(code);
+    attachWranglerFailure(error, { ...fields, commandFailed: null, commandCode: null });
+    if (code === "wrangler_failed_or_uncertain")
+      attachWranglerCommandFailure(error, { commandFailed: true, commandCode: 100413 });
+    const output = errorDiagnostic(error, true);
+    for (const ending of ["\n", "\r\n"]) {
+      assert.ok(Buffer.byteLength(output + ending) <= 256);
+      const collector = collectDeploymentCliErrorCode();
+      collector.observe(Buffer.from(output + ending));
+      const observed = collector.finishObservation();
+      assert.equal(observed?.code, code);
+      assert.ok(observed?.wrangler);
+      assert.equal(
+        observed.wrangler.commandCode,
+        code === "wrangler_failed_or_uncertain" ? 100413 : null,
+      );
+      const root = deploymentFailureLine(
+        "cli",
+        { code: 255, timedOut: false, firstLimit: "deadline" },
+        code,
+        observed.wrangler,
+      );
+      assert.ok(root && Buffer.byteLength(root) <= 512);
+      assert.deepEqual(JSON.parse(root).wrangler, observed.wrangler);
+    }
+  }
   for (const ending of ["\n", "\r\n"]) {
     const collector = collectDeploymentCliErrorCode();
     const encoded = Buffer.from(wire + ending);
