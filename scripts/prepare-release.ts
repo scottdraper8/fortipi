@@ -3001,11 +3001,15 @@ if (import.meta.main) {
       };
       scan(value);
       if (args.kind === "target") {
-        const module: typeof import("./deploy-smoke.ts") = await import("./deploy-smoke.ts");
+        const module: typeof import("./target-descriptor.ts") = await import(
+          "./target-descriptor.ts"
+        );
         module.assertTarget(value);
       }
       if (args.kind === "targets") {
-        const module: typeof import("./deploy-smoke.ts") = await import("./deploy-smoke.ts");
+        const module: typeof import("./target-descriptor.ts") = await import(
+          "./target-descriptor.ts"
+        );
         for (const descriptor of value) module.assertTarget(object(descriptor).target);
       }
       await saveJson(string(args.out), value);
