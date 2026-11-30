@@ -58,7 +58,84 @@ function bounded(value: unknown, min: number, max: number): number | null {
     ? value
     : null;
 }
-export function deploymentFailureLine(phase: unknown, value: unknown): string | null {
+const deploymentCliErrorCodes = new Set([
+  "command_failed",
+  "cancelled",
+  "existing_bootstrap_required",
+  "invalid_secret_name",
+  "wrangler_secret_prompt_requires_terminal",
+  "verified_node_26_13_required",
+  "pinned_wrangler_required",
+  "invalid_wrangler_bin",
+  "explicit_wrangler_paths_required",
+  "invalid_secret_input_mode",
+  "wrangler_spawn_failed",
+  "wrangler_cancelled_or_timed_out",
+  "wrangler_failed_or_uncertain",
+  "deployment_output_too_large",
+  "invalid_deployment_record",
+  "ambiguous_deployment_record",
+  "deployment_target_mismatch",
+  "deployment_health_uncertain",
+]);
+function deploymentCliCode(value: unknown): string | null {
+  return typeof value === "string" && deploymentCliErrorCodes.has(value) ? value : null;
+}
+/** One child only; copy at most 256 transient bytes, never retain caller buffers. */
+export function collectDeploymentCliErrorCode() {
+  const bytes = Buffer.alloc(256);
+  let length = 0;
+  let closed = false;
+  const clear = () => {
+    bytes.fill(0);
+    length = 0;
+    closed = true;
+  };
+  return {
+    observe(chunk: unknown): void {
+      if (closed) return;
+      if (
+        !chunk ||
+        typeof chunk !== "object" ||
+        types.isProxy(chunk) ||
+        !types.isUint8Array(chunk) ||
+        Object.getPrototypeOf(chunk) !== Buffer.prototype ||
+        Object.hasOwn(chunk, "length") ||
+        !Buffer.isBuffer(chunk)
+      ) {
+        clear();
+        return;
+      }
+      const size = chunk.length;
+      if (size > bytes.length - length) {
+        clear();
+        return;
+      }
+      // Integer-indexed Buffer elements cannot be accessor properties.
+      for (let index = 0; index < size; index++) bytes[length + index] = chunk[index] ?? 0;
+      length += size;
+    },
+    finish(): string | null {
+      if (closed) return null;
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          bytes.subarray(0, length),
+        );
+        const ending = text.endsWith("\r\n") ? 2 : text.endsWith("\n") ? 1 : 0;
+        return ending ? deploymentCliCode(text.slice(0, -ending)) : null;
+      } catch {
+        return null;
+      } finally {
+        clear();
+      }
+    },
+  };
+}
+export function deploymentFailureLine(
+  phase: unknown,
+  value: unknown,
+  cliErrorCode?: unknown,
+): string | null {
   if (!phases.some((known) => known === phase)) return null;
   const child = phase === "gate" || phase === "cli" ? data(value) : undefined;
   return JSON.stringify({
@@ -68,6 +145,7 @@ export function deploymentFailureLine(phase: unknown, value: unknown): string | 
     timedOut: typeof child?.timedOut === "boolean" ? child.timedOut : null,
     firstLimit:
       child?.firstLimit === "deadline" || child?.firstLimit === "stdout" ? child.firstLimit : null,
+    cliErrorCode: phase === "cli" ? deploymentCliCode(cliErrorCode) : null,
   });
 }
 

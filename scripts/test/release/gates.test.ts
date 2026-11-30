@@ -9,6 +9,7 @@ import { compatibilityDetail } from "../../../tools/compatibility-watch/release.
 import { repository } from "../../build-workspaces.ts";
 import { cloudflareAccessChecks, npmAccessChecks } from "../../check-access.ts";
 import {
+  collectDeploymentCliErrorCode,
   deploymentEndpointObservation,
   deploymentFailureLine,
   deploymentProviderObservations,
@@ -1504,14 +1505,120 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     code: 1,
     timedOut: true,
     firstLimit: "deadline",
+    cliErrorCode: null,
   });
+  const cliCodes = [
+    "command_failed",
+    "cancelled",
+    "existing_bootstrap_required",
+    "invalid_secret_name",
+    "wrangler_secret_prompt_requires_terminal",
+    "verified_node_26_13_required",
+    "pinned_wrangler_required",
+    "invalid_wrangler_bin",
+    "explicit_wrangler_paths_required",
+    "invalid_secret_input_mode",
+    "wrangler_spawn_failed",
+    "wrangler_cancelled_or_timed_out",
+    "wrangler_failed_or_uncertain",
+    "deployment_output_too_large",
+    "invalid_deployment_record",
+    "ambiguous_deployment_record",
+    "deployment_target_mismatch",
+    "deployment_health_uncertain",
+  ];
+  for (const code of cliCodes) {
+    for (const ending of ["\n", "\r\n"]) {
+      const collector = collectDeploymentCliErrorCode();
+      for (const byte of Buffer.from(`${code}${ending}`)) collector.observe(Buffer.from([byte]));
+      assert.equal(collector.finish(), code);
+      assert.equal(collector.finish(), null);
+      collector.observe(Buffer.from("command_failed\n"));
+      assert.equal(collector.finish(), null, "Finish permanently closes the collector");
+      assert.equal(
+        JSON.parse(deploymentFailureLine("cli", child, code) ?? "null").cliErrorCode,
+        code,
+      );
+    }
+  }
+  const ownedCopy = collectDeploymentCliErrorCode();
+  const copiedBytes = Buffer.from("command_failed\n");
+  ownedCopy.observe(copiedBytes);
+  copiedBytes.fill(0);
+  assert.equal(ownedCopy.finish(), "command_failed", "Caller buffers are never retained");
+  for (const bytes of [
+    Buffer.alloc(0),
+    Buffer.alloc(256, 0x61),
+    Buffer.alloc(257, 0x61),
+    Buffer.from("command_failed"),
+    Buffer.from("command_failed\r"),
+    Buffer.from(" command_failed\n"),
+    Buffer.from("command_failed \n"),
+    Buffer.from("command_failed\ncommand_failed\n"),
+    Buffer.from("command_failed\n\n"),
+    Buffer.from("private\ncommand_failed\n"),
+    Buffer.from("command_failed\nprivate"),
+    Buffer.from('"command_failed"\n'),
+    Buffer.from("new_unknown_cli_code\n"),
+    Buffer.from("command_failed\0\n"),
+    Buffer.from("\uFEFFcommand_failed\n"),
+    Buffer.from([0xff, 0x0a]),
+  ]) {
+    const collector = collectDeploymentCliErrorCode();
+    collector.observe(bytes);
+    assert.equal(collector.finish(), null);
+    collector.observe(Buffer.from("command_failed\n"));
+    assert.equal(collector.finish(), null, "Malformed framing cannot recover a later suffix");
+  }
+  const overflow = collectDeploymentCliErrorCode();
+  overflow.observe(Buffer.alloc(256));
+  overflow.observe(Buffer.from([0]));
+  overflow.observe(Buffer.from("command_failed\n"));
+  assert.equal(overflow.finish(), null);
+  const stderr = collectDeploymentCliErrorCode();
+  const stderrResult = await execute(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "process.stderr.write('wrangler_failed_or_uncertain\\n'); process.exitCode = 1;",
+    ],
+    repository,
+    {},
+    10000,
+    false,
+    undefined,
+    stderr.observe,
+  );
+  assert.equal(stderrResult.code, 1);
+  assert.equal(stderrResult.timedOut, false);
+  assert.equal(stderrResult.firstLimit, null);
+  assert.equal(stderrResult.stdout, "");
+  const observedCliCode = stderr.finish();
+  assert.equal(
+    observedCliCode,
+    "wrangler_failed_or_uncertain",
+    "The same existing child stderr callback delivers the literal",
+  );
+  assert.equal(
+    JSON.parse(deploymentFailureLine("cli", stderrResult, observedCliCode) ?? "null").cliErrorCode,
+    observedCliCode,
+  );
   assert.equal(deploymentFailureLine("unknown", child), null);
   for (const phase of ["load", "cli-receipt", "provider-observation", "identity-save"]) {
     const record = JSON.parse(deploymentFailureLine(phase, child) ?? "null");
     assert.equal(record.code, null);
     assert.equal(record.timedOut, null);
     assert.equal(record.firstLimit, null);
+    assert.equal(
+      JSON.parse(deploymentFailureLine(phase, child, "command_failed") ?? "null").cliErrorCode,
+      null,
+    );
   }
+  assert.equal(
+    JSON.parse(deploymentFailureLine("gate", child, "command_failed") ?? "null").cliErrorCode,
+    null,
+  );
   let accessed = 0;
   const accessor = Object.defineProperty({}, "code", {
     get() {
@@ -1534,6 +1641,31 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
   );
   const revoked = Proxy.revocable({}, {});
   revoked.revoke();
+  const hostileBuffer = Buffer.alloc(0);
+  Object.defineProperty(hostileBuffer, "length", {
+    get() {
+      accessed++;
+      throw new Error(privateValue);
+    },
+  });
+  for (const input of [
+    accessor,
+    proxy,
+    revoked.proxy,
+    hostileBuffer,
+    "command_failed\n",
+    new Uint8Array([10]),
+    null,
+  ]) {
+    const collector = collectDeploymentCliErrorCode();
+    collector.observe(input);
+    collector.observe(Buffer.from("command_failed\n"));
+    assert.equal(collector.finish(), null, "Non-Buffer and hostile inputs poison permanently");
+    assert.equal(
+      JSON.parse(deploymentFailureLine("cli", child, input) ?? "null").cliErrorCode,
+      null,
+    );
+  }
   for (const input of [
     accessor,
     proxy,
