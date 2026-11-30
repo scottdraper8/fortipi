@@ -3,6 +3,10 @@ import { errorDiagnostic } from "./errors.js";
 import { CliError, runCommand } from "./index.js";
 
 const controller = new AbortController();
+const optionEnd = process.argv.indexOf("--", 2);
+const jsonRequested = process.argv
+  .slice(2, optionEnd < 0 ? undefined : optionEnd)
+  .includes("--json");
 process.once("SIGINT", () => controller.abort());
 try {
   const result = await runCommand(process.argv.slice(2), { signal: controller.signal });
@@ -18,6 +22,8 @@ try {
   }
 } catch (e) {
   const error = e instanceof CliError ? e : new CliError("command_failed");
-  process.stderr.write(`${controller.signal.aborted ? "cancelled" : errorDiagnostic(error)}\n`);
+  process.stderr.write(
+    `${controller.signal.aborted ? "cancelled" : errorDiagnostic(error, jsonRequested)}\n`,
+  );
   process.exitCode = controller.signal.aborted ? 130 : error.exitCode;
 }

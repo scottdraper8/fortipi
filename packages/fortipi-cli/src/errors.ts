@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import type { InfrastructurePressure } from "fortipi-contract";
 
 /** Only contract enums and numbers survive error projection. No server text or resource identifiers. */
@@ -17,10 +18,148 @@ export class CliError extends Error {
     this.pressure = pressure ? Object.freeze({ ...pressure }) : undefined;
   }
 }
-export function errorDiagnostic(error: CliError): string {
-  return error.pressure
-    ? JSON.stringify({ error: { code: error.code, pressure: error.pressure } })
-    : error.code;
+export interface WranglerFailure {
+  operation: "secret-put" | "deploy";
+  boundary: "setup" | "spawn" | "close";
+  exitCode: number | null;
+  signal: "SIGINT" | "SIGTERM" | "SIGKILL" | "other" | null;
+  aborted: boolean | null;
+  outputLimit: boolean | null;
+  inputFailed: boolean | null;
+}
+const wranglerFailures = new WeakMap<CliError, Readonly<WranglerFailure>>();
+const wranglerCodes = new Set([
+  "wrangler_spawn_failed",
+  "wrangler_cancelled_or_timed_out",
+  "wrangler_failed_or_uncertain",
+]);
+const wranglerKeys = [
+  "operation",
+  "boundary",
+  "exitCode",
+  "signal",
+  "aborted",
+  "outputLimit",
+  "inputFailed",
+];
+
+/** Only own scalar data from the existing adapter branches; no error/response text. */
+export function wranglerFailureMetadata(
+  code: unknown,
+  value: unknown,
+): Readonly<WranglerFailure> | null {
+  if (
+    typeof code !== "string" ||
+    !wranglerCodes.has(code) ||
+    !value ||
+    typeof value !== "object" ||
+    types.isProxy(value) ||
+    Array.isArray(value)
+  )
+    return null;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Reflect.ownKeys(descriptors);
+  if (
+    keys.length !== wranglerKeys.length ||
+    keys.some((key) => typeof key !== "string" || !wranglerKeys.includes(key))
+  )
+    return null;
+  const v: Record<string, unknown> = Object.create(null);
+  for (const key of wranglerKeys) {
+    const descriptor = descriptors[key];
+    if (!descriptor || !Object.hasOwn(descriptor, "value")) return null;
+    v[key] = descriptor.value;
+  }
+  if (v.operation !== "secret-put" && v.operation !== "deploy") return null;
+  if (v.boundary !== "setup" && v.boundary !== "spawn" && v.boundary !== "close") return null;
+  if (
+    v.exitCode !== null &&
+    !(
+      typeof v.exitCode === "number" &&
+      Number.isSafeInteger(v.exitCode) &&
+      v.exitCode >= 0 &&
+      v.exitCode <= 255
+    )
+  )
+    return null;
+  if (
+    v.signal !== null &&
+    v.signal !== "SIGINT" &&
+    v.signal !== "SIGTERM" &&
+    v.signal !== "SIGKILL" &&
+    v.signal !== "other"
+  )
+    return null;
+  for (const key of ["aborted", "outputLimit", "inputFailed"])
+    if (v[key] !== null && typeof v[key] !== "boolean") return null;
+  if (v.boundary === "setup") {
+    if (
+      code !== "wrangler_failed_or_uncertain" ||
+      [v.exitCode, v.signal, v.aborted, v.outputLimit, v.inputFailed].some(
+        (field) => field !== null,
+      )
+    )
+      return null;
+  } else {
+    if (
+      typeof v.aborted !== "boolean" ||
+      typeof v.outputLimit !== "boolean" ||
+      typeof v.inputFailed !== "boolean"
+    )
+      return null;
+    if (v.boundary === "spawn") {
+      if (code !== "wrangler_spawn_failed" || v.exitCode !== null || v.signal !== null) return null;
+    } else if (
+      code === "wrangler_spawn_failed" ||
+      v.aborted !== (code === "wrangler_cancelled_or_timed_out")
+    )
+      return null;
+  }
+  return Object.freeze({
+    operation: v.operation,
+    boundary: v.boundary,
+    exitCode: v.exitCode,
+    signal: v.signal,
+    aborted: v.aborted,
+    outputLimit: v.outputLimit,
+    inputFailed: v.inputFailed,
+  } as WranglerFailure);
+}
+/** Associate safe data without changing the original error, message, code or exit. */
+export function attachWranglerFailure(error: unknown, value: unknown): void {
+  try {
+    if (
+      !error ||
+      typeof error !== "object" ||
+      types.isProxy(error) ||
+      Object.getPrototypeOf(error) !== CliError.prototype
+    )
+      return;
+    wranglerFailures.delete(error as CliError);
+    const code = Object.getOwnPropertyDescriptor(error, "code");
+    if (!code || !Object.hasOwn(code, "value")) return;
+    const metadata = wranglerFailureMetadata(code.value, value);
+    if (metadata) wranglerFailures.set(error as CliError, metadata);
+  } catch {}
+}
+export function errorDiagnostic(error: CliError, json = false): string {
+  if (error.pressure)
+    return JSON.stringify({ error: { code: error.code, pressure: error.pressure } });
+  if (json) {
+    try {
+      if (!types.isProxy(error) && Object.getPrototypeOf(error) === CliError.prototype) {
+        const code = Object.getOwnPropertyDescriptor(error, "code");
+        const metadata =
+          code && Object.hasOwn(code, "value")
+            ? wranglerFailureMetadata(code.value, wranglerFailures.get(error))
+            : null;
+        if (metadata) return JSON.stringify({ error: { code: code?.value, wrangler: metadata } });
+      }
+    } catch {}
+  }
+  return error.code;
 }
 export function check(value: unknown, code: string, exitCode = 2): asserts value {
   if (!value) throw new CliError(code, exitCode);

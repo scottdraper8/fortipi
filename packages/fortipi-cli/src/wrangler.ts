@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CliError, check } from "./errors.js";
+import { attachWranglerFailure, CliError, check } from "./errors.js";
 import { helperEnvironment } from "./profiles.js";
 
 export interface WranglerRequest {
@@ -75,9 +75,19 @@ export const wrangler: WranglerPort = {
       AbortSignal.timeout(request.timeoutMs ?? 120000),
       ...(request.signal ? [request.signal] : []),
     ]);
+    let operation: "secret-put" | "deploy" | null = null;
     try {
       return await new Promise<string>((accept, reject) => {
-        const child = spawn(process.execPath, [bin, ...request.args], {
+        const args = [bin, ...request.args];
+        try {
+          operation =
+            args[1] === "deploy"
+              ? "deploy"
+              : args[1] === "secret" && args[2] === "put"
+                ? "secret-put"
+                : null;
+        } catch {}
+        const child = spawn(process.execPath, args, {
           cwd: request.cwd,
           shell: false,
           windowsHide: true,
@@ -116,24 +126,69 @@ export const wrangler: WranglerPort = {
         });
         child.once("error", () => {
           signal.removeEventListener("abort", abort);
-          reject(new CliError("wrangler_spawn_failed", 3));
+          const error = new CliError("wrangler_spawn_failed", 3);
+          try {
+            attachWranglerFailure(error, {
+              operation,
+              boundary: "spawn",
+              exitCode: null,
+              signal: null,
+              aborted: signal.aborted,
+              outputLimit: oversized,
+              inputFailed,
+            });
+          } catch {}
+          reject(error);
         });
-        child.once("close", (code) => {
+        child.once("close", (code, childSignal) => {
           signal.removeEventListener("abort", abort);
           if (code === 0 && !signal.aborted && !oversized && !inputFailed) accept(output);
-          else
-            reject(
-              new CliError(
-                signal.aborted ? "wrangler_cancelled_or_timed_out" : "wrangler_failed_or_uncertain",
-              ),
+          else {
+            const error = new CliError(
+              signal.aborted ? "wrangler_cancelled_or_timed_out" : "wrangler_failed_or_uncertain",
             );
+            try {
+              attachWranglerFailure(error, {
+                operation,
+                boundary: "close",
+                exitCode:
+                  typeof code === "number" && Number.isSafeInteger(code) && code >= 0 && code <= 255
+                    ? code
+                    : null,
+                signal:
+                  childSignal === null
+                    ? null
+                    : childSignal === "SIGINT" ||
+                        childSignal === "SIGTERM" ||
+                        childSignal === "SIGKILL"
+                      ? childSignal
+                      : "other",
+                aborted: signal.aborted,
+                outputLimit: oversized,
+                inputFailed,
+              });
+            } catch {}
+            reject(error);
+          }
           output = "";
         });
         child.stdin?.end(request.input);
       });
     } catch (e) {
       if (e instanceof CliError) throw e;
-      throw new CliError("wrangler_failed_or_uncertain");
+      const error = new CliError("wrangler_failed_or_uncertain");
+      try {
+        attachWranglerFailure(error, {
+          operation,
+          boundary: "setup",
+          exitCode: null,
+          signal: null,
+          aborted: null,
+          outputLimit: null,
+          inputFailed: null,
+        });
+      } catch {}
+      throw error;
     }
   },
 };

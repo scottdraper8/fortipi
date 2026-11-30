@@ -5,6 +5,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { promisify, TextDecoder, types } from "node:util";
+import {
+  type WranglerFailure,
+  wranglerFailureMetadata,
+} from "../packages/fortipi-cli/src/errors.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 
 const phases = [
@@ -81,6 +85,10 @@ const deploymentCliErrorCodes = new Set([
 function deploymentCliCode(value: unknown): string | null {
   return typeof value === "string" && deploymentCliErrorCodes.has(value) ? value : null;
 }
+export interface DeploymentCliFailure {
+  code: string;
+  wrangler: Readonly<WranglerFailure> | null;
+}
 /** One child only; copy at most 256 transient bytes, never retain caller buffers. */
 export function collectDeploymentCliErrorCode() {
   const bytes = Buffer.alloc(256);
@@ -90,6 +98,31 @@ export function collectDeploymentCliErrorCode() {
     bytes.fill(0);
     length = 0;
     closed = true;
+  };
+  const consume = (): DeploymentCliFailure | null => {
+    if (closed) return null;
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes.subarray(0, length),
+      );
+      const ending = text.endsWith("\r\n") ? 2 : text.endsWith("\n") ? 1 : 0;
+      if (!ending) return null;
+      const line = text.slice(0, -ending);
+      const legacy = deploymentCliCode(line);
+      if (legacy) return { code: legacy, wrangler: null };
+      const value = data(JSON.parse(line));
+      const error = data(value?.error);
+      if (!value || Object.keys(value).length !== 1 || !error || Object.keys(error).length !== 2)
+        return null;
+      const code = deploymentCliCode(error.code);
+      const wrangler = wranglerFailureMetadata(code, error.wrangler);
+      if (!code || !wrangler || JSON.stringify({ error: { code, wrangler } }) !== line) return null;
+      return { code, wrangler };
+    } catch {
+      return null;
+    } finally {
+      clear();
+    }
   };
   return {
     observe(chunk: unknown): void {
@@ -116,25 +149,16 @@ export function collectDeploymentCliErrorCode() {
       length += size;
     },
     finish(): string | null {
-      if (closed) return null;
-      try {
-        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-          bytes.subarray(0, length),
-        );
-        const ending = text.endsWith("\r\n") ? 2 : text.endsWith("\n") ? 1 : 0;
-        return ending ? deploymentCliCode(text.slice(0, -ending)) : null;
-      } catch {
-        return null;
-      } finally {
-        clear();
-      }
+      return consume()?.code ?? null;
     },
+    finishObservation: consume,
   };
 }
 export function deploymentFailureLine(
   phase: unknown,
   value: unknown,
   cliErrorCode?: unknown,
+  wrangler?: unknown,
 ): string | null {
   if (!phases.some((known) => known === phase)) return null;
   const child = phase === "gate" || phase === "cli" ? data(value) : undefined;
@@ -146,6 +170,7 @@ export function deploymentFailureLine(
     firstLimit:
       child?.firstLimit === "deadline" || child?.firstLimit === "stdout" ? child.firstLimit : null,
     cliErrorCode: phase === "cli" ? deploymentCliCode(cliErrorCode) : null,
+    wrangler: phase === "cli" ? wranglerFailureMetadata(cliErrorCode, wrangler) : null,
   });
 }
 
