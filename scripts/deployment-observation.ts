@@ -1,0 +1,470 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve, sep } from "node:path";
+import { fileURLToPath, URL } from "node:url";
+import { promisify, TextDecoder, types } from "node:util";
+import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
+
+const phases = [
+  "load",
+  "gate",
+  "cli",
+  "cli-receipt",
+  "provider-observation",
+  "identity-save",
+] as const;
+export type DeploymentPhase = (typeof phases)[number];
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const repository = "scottdraper8/fortipi";
+const repositoryId = 1453249080;
+const prefix = "/workers/scripts/fortipi";
+const byteLimit = 1048576;
+
+// Never invoke accessors, proxy traps or coercion on diagnostic inputs.
+function data(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || types.isProxy(value) || Array.isArray(value)) return;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Reflect.ownKeys(descriptors);
+  if (keys.length > 128 || keys.some((key) => typeof key !== "string")) return;
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key of keys as string[]) {
+    const descriptor = descriptors[key];
+    if (!descriptor || !("value" in descriptor)) return;
+    result[key] = descriptor.value;
+  }
+  return result;
+}
+function list(value: unknown, max = 1000): unknown[] | undefined {
+  if (!value || typeof value !== "object" || types.isProxy(value) || !Array.isArray(value)) return;
+  const descriptors: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(value);
+  const length: unknown = descriptors.length?.value;
+  if (typeof length !== "number") return;
+  if (!Number.isSafeInteger(length) || length < 0 || length > max) return;
+  if (Reflect.ownKeys(descriptors).length !== length + 1) return;
+  const result: unknown[] = [];
+  for (let index = 0; index < length; index++) {
+    const descriptor = descriptors[String(index)];
+    if (!descriptor || !("value" in descriptor)) return;
+    result.push(descriptor.value);
+  }
+  return result;
+}
+function bounded(value: unknown, min: number, max: number): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max
+    ? value
+    : null;
+}
+export function deploymentFailureLine(phase: unknown, value: unknown): string | null {
+  if (!phases.some((known) => known === phase)) return null;
+  const child = phase === "gate" || phase === "cli" ? data(value) : undefined;
+  return JSON.stringify({
+    diagnostic: "deployment-operation-failure",
+    phase,
+    code: bounded(child?.code, 0, 255),
+    timedOut: typeof child?.timedOut === "boolean" ? child.timedOut : null,
+    firstLimit:
+      child?.firstLimit === "deadline" || child?.firstLimit === "stdout" ? child.firstLimit : null,
+  });
+}
+
+type Endpoint = "subdomain" | "deployments" | "version";
+type Window = { startedAt: string; completedAt: string };
+interface EndpointObservation {
+  endpoint: Endpoint;
+  status: number | null;
+  envelopeKnown: boolean;
+  success: boolean | null;
+  errorCodes: number[];
+  resultKnown: boolean;
+  enabled?: boolean | null;
+  returnedCount?: number | null;
+  single100Percent?: boolean | null;
+  bindingsKnown?: boolean;
+  bindings?: Record<string, { present: boolean | null; shapeKnown: boolean | null }>;
+  createdDuringReferenceWindow?: boolean | null;
+}
+const bindingTypes = {
+  CONTROL_PLANE: "durable_object_namespace",
+  AGENT_SESSIONS: "durable_object_namespace",
+  WORKSPACES: "durable_object_namespace",
+  AI: "ai",
+  FORTIPI_CONFIG: "json",
+  FORTIPI_ALLOWED_ORIGINS: "json",
+  FORTIPI_ADMIN_TOKEN: "secret_text",
+} as const;
+function resultOf(value: unknown): Record<string, unknown> | undefined {
+  const envelope = data(value);
+  return envelope?.success === true ? data(envelope.result) : undefined;
+}
+function selectedVersion(value: unknown): string | undefined {
+  const deployments = list(resultOf(value)?.deployments);
+  const current = data(deployments?.[0]);
+  const versions = list(current?.versions);
+  const version = data(versions?.[0]);
+  if (
+    current?.strategy === "percentage" &&
+    versions?.length === 1 &&
+    version?.percentage === 100 &&
+    typeof version.version_id === "string" &&
+    uuid.test(version.version_id)
+  )
+    return version.version_id;
+}
+/** Closed metadata only. Provider identifiers and values never become output fields. */
+export function deploymentEndpointObservation(
+  endpoint: Endpoint,
+  status: unknown,
+  value: unknown,
+  window: unknown,
+): EndpointObservation {
+  assert.ok(["subdomain", "deployments", "version"].includes(endpoint));
+  const envelope = data(value);
+  const result = resultOf(value);
+  const errors = list(envelope?.errors, 10);
+  const errorCodes = errors?.map((error) => bounded(data(error)?.code, 1000, 999999));
+  const base = {
+    endpoint,
+    status: bounded(status, 100, 599),
+    envelopeKnown: envelope !== undefined,
+    success: typeof envelope?.success === "boolean" ? envelope.success : null,
+    errorCodes: errorCodes?.every((code) => code !== null) ? errorCodes : [],
+    resultKnown: result !== undefined,
+  };
+  if (endpoint === "subdomain")
+    return { ...base, enabled: typeof result?.enabled === "boolean" ? result.enabled : null };
+  if (endpoint === "deployments") {
+    const deployments = list(result?.deployments);
+    const current = data(deployments?.[0]);
+    const versions = list(current?.versions);
+    const versionRows = versions?.map(data);
+    const rolloutKnown =
+      current?.strategy === "percentage" &&
+      versionRows !== undefined &&
+      versionRows.length > 0 &&
+      versionRows.every(
+        (row) =>
+          row !== undefined &&
+          typeof row.version_id === "string" &&
+          uuid.test(row.version_id) &&
+          typeof row.percentage === "number" &&
+          Number.isFinite(row.percentage) &&
+          row.percentage >= 0 &&
+          row.percentage <= 100,
+      );
+    return {
+      ...base,
+      returnedCount: deployments?.length ?? null,
+      single100Percent: rolloutKnown ? selectedVersion(value) !== undefined : null,
+    };
+  }
+  const resources = data(result?.resources);
+  const bindings = list(resources?.bindings);
+  const rows = bindings?.map(data);
+  const known =
+    rows !== undefined &&
+    rows.every(
+      (row) => row !== undefined && typeof row.name === "string" && typeof row.type === "string",
+    );
+  const names = Object.fromEntries(
+    Object.entries(bindingTypes).map(([name, type]) => {
+      const matches = known ? rows.filter((row) => row?.name === name) : undefined;
+      return [
+        name,
+        {
+          present: matches ? matches.length > 0 : null,
+          shapeKnown: matches ? matches.length === 1 && matches[0]?.type === type : null,
+        },
+      ];
+    }),
+  );
+  const created = data(result?.metadata)?.created_on;
+  const at = typeof created === "string" && created.length <= 40 ? Date.parse(created) : NaN;
+  const span = data(window);
+  const start =
+    typeof span?.startedAt === "string" && span.startedAt.length <= 40
+      ? Date.parse(span.startedAt)
+      : NaN;
+  const end =
+    typeof span?.completedAt === "string" && span.completedAt.length <= 40
+      ? Date.parse(span.completedAt)
+      : NaN;
+  return {
+    ...base,
+    returnedCount: bindings?.length ?? null,
+    bindingsKnown: known,
+    bindings: names,
+    createdDuringReferenceWindow:
+      [at, start, end].every(Number.isFinite) && start <= end ? at >= start && at <= end : null,
+  };
+}
+
+type Request = (path: string) => Promise<unknown>;
+function object(value: unknown): Record<string, unknown> {
+  const result = data(value);
+  assert.ok(result, "Diagnostic metadata shape unavailable");
+  return result;
+}
+function positive(value: unknown): number {
+  assert.ok(typeof value === "string" && /^[1-9][0-9]{0,14}$/.test(value));
+  const result = Number(value);
+  assert.ok(Number.isSafeInteger(result) && result > 0);
+  return result;
+}
+function source(value: unknown): string {
+  assert.ok(typeof value === "string" && /^[a-f0-9]{40}$/.test(value));
+  return value;
+}
+function sameRepository(value: unknown): void {
+  const repo = object(value);
+  assert.equal(repo.id, repositoryId);
+  assert.equal(repo.full_name, repository);
+}
+async function authenticate(
+  env: NodeJS.ProcessEnv,
+  run: string,
+  attempt: string,
+  request: Request,
+): Promise<Window & { referenceSource: string }> {
+  assert.equal(env.GITHUB_ACTIONS, "true");
+  assert.equal(env.GITHUB_REPOSITORY, repository);
+  assert.equal(env.GITHUB_REPOSITORY_ID, String(repositoryId));
+  assert.equal(env.GITHUB_REF, "refs/heads/main");
+  assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
+  assert.equal(env.GITHUB_JOB, "diagnostic");
+  const evaluatorSource = source(env.GITHUB_SHA);
+  assert.equal(env.GITHUB_WORKFLOW_SHA, evaluatorSource);
+  assert.equal(
+    env.GITHUB_WORKFLOW_REF,
+    `${repository}/.github/workflows/deployment-diagnostic.yml@refs/heads/main`,
+  );
+  const evaluator = positive(env.GITHUB_RUN_ID),
+    evaluatorAttempt = positive(env.GITHUB_RUN_ATTEMPT);
+  const reference = positive(run),
+    referenceAttempt = positive(attempt);
+  const root = `/repos/${repository}`;
+  sameRepository(await request(root));
+  assert.equal(
+    object(object(await request(`${root}/git/ref/heads/main`)).object).sha,
+    evaluatorSource,
+  );
+  for (const [name, id, number, sha, referenceRun] of [
+    ["deployment-diagnostic.yml", evaluator, evaluatorAttempt, evaluatorSource, false],
+    ["deploy.yml", reference, referenceAttempt, undefined, true],
+  ] as const) {
+    const workflow = object(await request(`${root}/actions/workflows/${name}`));
+    assert.equal(workflow.path, `.github/workflows/${name}`);
+    assert.equal(workflow.state, "active");
+    assert.ok(bounded(workflow.id, 1, Number.MAX_SAFE_INTEGER));
+    const current = object(await request(`${root}/actions/runs/${id}`));
+    const exact = object(await request(`${root}/actions/runs/${id}/attempts/${number}`));
+    for (const row of [current, exact]) {
+      assert.equal(row.id, id);
+      assert.equal(row.run_attempt, number);
+      assert.equal(row.workflow_id, workflow.id);
+      assert.equal(row.path, workflow.path);
+      sameRepository(row.repository);
+      sameRepository(row.head_repository);
+      assert.equal(row.event, "workflow_dispatch");
+      assert.equal(row.head_branch, "main");
+      source(row.head_sha);
+      if (sha) assert.equal(row.head_sha, sha);
+      if (referenceRun) {
+        assert.equal(row.status, "completed");
+        assert.equal(row.conclusion, "failure");
+      } else {
+        assert.equal(row.status, "in_progress");
+        assert.equal(row.conclusion, null);
+      }
+    }
+    assert.equal(current.head_sha, exact.head_sha);
+    if (referenceRun) {
+      const compare = object(
+        await request(`${root}/compare/${source(exact.head_sha)}...${evaluatorSource}`),
+      );
+      assert.ok(compare.status === "ahead" || compare.status === "identical");
+      assert.equal(object(compare.base_commit).sha, exact.head_sha);
+      assert.equal(object(compare.merge_base_commit).sha, exact.head_sha);
+      assert.equal(current.run_started_at, exact.run_started_at);
+      assert.equal(current.updated_at, exact.updated_at);
+      assert.ok(typeof exact.run_started_at === "string" && typeof exact.updated_at === "string");
+      assert.ok(
+        Number.isFinite(Date.parse(exact.run_started_at)) &&
+          Number.isFinite(Date.parse(exact.updated_at)) &&
+          Date.parse(exact.run_started_at) <= Date.parse(exact.updated_at),
+      );
+      return {
+        startedAt: exact.run_started_at,
+        completedAt: exact.updated_at,
+        referenceSource: source(exact.head_sha),
+      };
+    }
+  }
+  throw new Error("Reference Deploy unavailable");
+}
+
+async function boundedJson(response: Response): Promise<unknown> {
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      length += next.value.byteLength;
+      assert.ok(length <= byteLimit, "Diagnostic body limit");
+      chunks.push(next.value);
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+export async function inspectDeployment(
+  env: NodeJS.ProcessEnv,
+  referenceRun: string,
+  referenceAttempt: string,
+  transport: typeof fetch = fetch,
+) {
+  const token = env.GITHUB_TOKEN;
+  assert.ok(typeof token === "string" && token.length > 0);
+  const request: Request = async (path) => {
+    assert.ok(path.startsWith(`/repos/${repository}`) && !path.split("/").includes(".."));
+    const response = await transport(`https://api.github.com${path}`, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10",
+      },
+    });
+    assert.ok(response.ok, "Diagnostic GitHub metadata unavailable");
+    return boundedJson(response);
+  };
+  const window = await authenticate(env, referenceRun, referenceAttempt, request);
+  const account = env.CLOUDFLARE_ACCOUNT_ID,
+    cfToken = env.CLOUDFLARE_API_TOKEN;
+  assert.ok(typeof account === "string" && /^[a-f0-9]{32}$/.test(account));
+  assert.ok(
+    operatorConfirmedFreePlan(createHash("sha256").update(account).digest("hex")),
+    "Account is not the trusted operator account",
+  );
+  assert.ok(typeof cfToken === "string" && cfToken.length > 0);
+  const observations = await deploymentProviderObservations(account, cfToken, window, transport);
+  assert.deepEqual(await authenticate(env, referenceRun, referenceAttempt, request), window);
+  return {
+    diagnostic: "deployment-provider-observation",
+    diagnosticOnly: true,
+    qualified: false,
+    observations,
+  };
+}
+/** GET protocol only; inspectDeployment authenticates context and account before entering it. */
+export async function deploymentProviderObservations(
+  account: string,
+  cfToken: string,
+  window: Window,
+  transport: typeof fetch,
+) {
+  assert.match(account, /^[a-f0-9]{32}$/);
+  assert.ok(cfToken.length > 0);
+  const observations: ReturnType<typeof deploymentEndpointObservation>[] = [];
+  let calls = 0;
+  const read = async (endpoint: Endpoint, path: string) => {
+    assert.ok(
+      ++calls <= 3 &&
+        (path === `${prefix}/subdomain` ||
+          path === `${prefix}/deployments` ||
+          (path.startsWith(`${prefix}/versions/`) &&
+            uuid.test(path.slice(`${prefix}/versions/`.length)))),
+    );
+    let status: number | null = null,
+      value: unknown;
+    try {
+      const response = await transport(
+        `https://api.cloudflare.com/client/v4/accounts/${account}${path}`,
+        {
+          method: "GET",
+          redirect: "error",
+          signal: AbortSignal.timeout(20000),
+          headers: { Authorization: `Bearer ${cfToken}` },
+        },
+      );
+      status = response.status;
+      value = await boundedJson(response);
+    } catch {
+      /* No raw transport errors or bodies enter the diagnostic. */
+    }
+    observations.push(deploymentEndpointObservation(endpoint, status, value, window));
+    return {
+      value,
+      ok: status !== null && status >= 200 && status < 300 && data(value)?.success === true,
+    };
+  };
+  const subdomain = await read("subdomain", `${prefix}/subdomain`);
+  if (subdomain.ok) {
+    const deployments = await read("deployments", `${prefix}/deployments`);
+    const version = deployments.ok ? selectedVersion(deployments.value) : undefined;
+    if (version) {
+      const result = await read("version", `${prefix}/versions/${version}`);
+      if (resultOf(result.value)?.id !== version)
+        observations[observations.length - 1] = deploymentEndpointObservation(
+          "version",
+          observations.at(-1)?.status,
+          undefined,
+          window,
+        );
+    }
+  }
+  return observations;
+}
+
+async function checkout(sha: string): Promise<void> {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  // Neither API token nor credential-bearing ambient Git configuration reaches Git.
+  const env = {
+    PATH: "/usr/bin:/bin",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  const result = await promisify(execFile)(
+    "/usr/bin/git",
+    ["-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
+    { cwd: root, env, timeout: 10000, maxBuffer: 4096 },
+  );
+  assert.equal(result.stdout.trim(), source(sha));
+}
+if (import.meta.main) {
+  try {
+    const args = process.argv.slice(2);
+    assert.equal(args.length, 7);
+    assert.equal(args[0], "inspect");
+    assert.equal(args[1], "--reference-run");
+    assert.equal(args[3], "--reference-attempt");
+    assert.equal(args[5], "--out");
+    const run = args[2],
+      attempt = args[4],
+      out = args[6];
+    assert.ok(run && attempt && out);
+    const temp = process.env.RUNNER_TEMP;
+    assert.ok(temp);
+    assert.equal(resolve(out), resolve(temp, "deployment-diagnostic/diagnostic.json"));
+    assert.ok(resolve(out).startsWith(`${resolve(temp)}${sep}`));
+    await checkout(source(process.env.GITHUB_SHA));
+    const result = await inspectDeployment(process.env, run, attempt);
+    await checkout(source(process.env.GITHUB_SHA));
+    await mkdir(dirname(out), { recursive: true, mode: 0o700 });
+    await writeFile(out, `${JSON.stringify(result)}\n`, { flag: "wx", mode: 0o600 });
+  } catch {
+    process.stderr.write("Deployment diagnostic unavailable; no authorization inferred.\n");
+    process.exitCode = 1;
+  }
+}
