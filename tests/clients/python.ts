@@ -1,12 +1,319 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
+import type { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
+import type {
+  TreeNode,
+  TreePendingRequest,
+  TreeReceipt,
+} from "../../packages/fortipi-contract/dist/index.js";
+import type { childRecoveryCanary } from "./platform-recovery.ts";
+import { verifyCompletedRecoveryCanary } from "./platform-recovery.ts";
 
 export interface PublicRole {
   endpoint: string;
   token: string;
   agentId: string;
   conversationId: string;
+}
+export interface PublicTreeRole extends PublicRole {
+  roots: [string, string];
+}
+export const publicTreeActions = [
+  "events.read",
+  "conversations.read",
+  "trees.read",
+  "trees.launch",
+  "conversations.create",
+  "trees.input",
+  "messages.submit",
+  "conversations.steer",
+  "trees.control",
+  "tasks.cancel",
+  "trees.reply",
+  "tasks.resume",
+  "approvals.decide",
+] as const;
+export interface PublicTreeCanaryPort {
+  mode: "local" | "live";
+  role: PublicTreeRole;
+  client: FortiPiClient;
+  canary(child: TreeNode): ReturnType<typeof childRecoveryCanary>;
+  prepareDispatch(dispatch: ReturnType<typeof childRecoveryCanary>["dispatch"]): Promise<void>;
+  releaseLocalCompletion?(): Promise<void>;
+}
+
+/** Independent Python processes and actual public DTOs only. The caller supplies
+ * the installed PTY's user decision, never an SDK transport/model replacement. */
+export async function pythonTrees(
+  port: PublicTreeCanaryPort,
+  decide: (
+    request: TreePendingRequest,
+    node: TreeNode,
+    pythonReply: () => Promise<Record<string, unknown>>,
+  ) => Promise<Record<string, unknown>>,
+) {
+  const { role, client } = port,
+    [rootA, rootB] = role.roots;
+  let a = pythonClient(role);
+  const b = pythonClient(role);
+  const connect = {
+    op: "tree-connect",
+    agentId: role.agentId,
+    roots: role.roots,
+    actions: publicTreeActions,
+  };
+  const stateNode = (state: Record<string, unknown>, id: string): TreeNode => {
+    assert.ok(Array.isArray(state.nodes));
+    const node = (state.nodes as TreeNode[]).find((n) => n.nodeId === id);
+    assert.ok(node);
+    return node;
+  };
+  const command = async (
+    p: ReturnType<typeof pythonClient>,
+    node: TreeNode,
+    kind: string,
+    body: object,
+    requestId: string = crypto.randomUUID(),
+  ) => {
+    const value = await p.command({ op: "tree-command", node, kind, body, requestId });
+    assert.equal(value.denied, undefined, "Required public tree operation was refused");
+    const receipt = value.receipt as TreeReceipt;
+    assert.equal(receipt.requestId, requestId);
+    assert.equal(receipt.node.rootId, node.rootId);
+    return receipt;
+  };
+  async function waitNode(
+    p: ReturnType<typeof pythonClient>,
+    id: string,
+    state: TreeNode["state"],
+  ) {
+    const end = Date.now() + 20000;
+    while (Date.now() < end) {
+      const node = stateNode(await p.command({ op: "tree-state", refresh: true }), id);
+      if (node.state === state) return node;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("Public tree state deadline");
+  }
+  async function waitTask(id: string, state: string) {
+    const end = Date.now() + 120000;
+    while (Date.now() < end) {
+      if ((await client.tasks.get(id)).status.state === state) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("Public child task outcome deadline");
+  }
+  try {
+    const [sa, sb] = await Promise.all([a.command(connect), b.command(connect)]);
+    assert.equal(sa.principalId, sb.principalId);
+    assert.equal(sa.deploymentId, sb.deploymentId);
+    const [la, lb] = await Promise.all([
+      command(a, stateNode(sa, rootA), "launch", { title: "seed1010-python-A" }),
+      command(b, stateNode(sb, rootB), "launch", { title: "seed1010-python-B" }),
+    ]);
+    let childA = await waitNode(a, la.node.nodeId, "open"),
+      childB = await waitNode(b, lb.node.nodeId, "open");
+    assert.equal(childA.parentId, rootA);
+    assert.equal(childB.parentId, rootB);
+    const [ga, gb] = await Promise.all([
+      command(a, childA, "launch", { title: "seed1010-python-grand-A" }),
+      command(b, childB, "launch", { title: "seed1010-python-grand-B" }),
+    ]);
+    await waitNode(a, ga.node.nodeId, "open");
+    await waitNode(b, gb.node.nodeId, "open");
+    assert.equal(ga.node.parentId, childA.nodeId);
+    assert.equal(gb.node.parentId, childB.nodeId);
+    let acceptedSteerTaskId: string | null = null;
+    if (port.mode === "local") {
+      assert.ok(port.releaseLocalCompletion, "LOCAL requires its existing provider release port");
+      const held = await command(b, childB, "input", { mode: "queue", content: "hold-completion" });
+      assert.ok(held.admission);
+      await waitTask(held.admission.taskId, "running");
+      childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
+      const text = "seed1010-public-accepted-steer";
+      let steered: TreeReceipt;
+      try {
+        steered = await command(b, childB, "input", { mode: "steer", content: text });
+        assert.ok(steered.admission, "A refusal is not accepted public steer evidence");
+        acceptedSteerTaskId = steered.admission.taskId;
+      } finally {
+        await port.releaseLocalCompletion();
+      }
+      await waitTask(acceptedSteerTaskId, "completed");
+      const applied = await client.conversations.get(childB.nodeId);
+      assert.equal(
+        applied.messages.filter(
+          (m) =>
+            m.messageId === steered.admission!.messageId && m.role === "user" && m.content === text,
+        ).length,
+        1,
+        "The actual accepted public steer input must be adopted exactly once after provider release",
+      );
+      childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
+    }
+    const canary = port.canary(childA);
+    const inputEventFloor = (await client.conversations.get(childA.nodeId)).lastEventSeq;
+    await port.prepareDispatch(canary.dispatch);
+    const originalNode = structuredClone(childA),
+      originalId = canary.body.clientRequestId;
+    let inputReceipt: TreeReceipt | undefined;
+    const before = await canary.seed(async () => {
+      inputReceipt = await command(
+        a,
+        originalNode,
+        "input",
+        { mode: "queue", content: canary.body.content },
+        originalId,
+      );
+      assert.ok(inputReceipt.admission);
+      return inputReceipt.admission;
+    });
+    assert.ok(inputReceipt);
+    const requested = await a.command({
+      op: "tree-next",
+      rootId: rootA,
+      nodeId: childA.nodeId,
+      eventType: "tree.request",
+    });
+    assert.ok(Array.isArray(requested.pending));
+    const pending = (requested.pending as TreePendingRequest[]).find(
+      (q) => q.objectId === before.approval.approvalId,
+    );
+    assert.ok(pending);
+    assert.equal(pending.nodeId, childA.nodeId);
+    assert.equal(pending.kind, "approval");
+    assert.deepEqual([...pending.allowed].sort(), ["approve", "reject"]);
+    assert.equal(pending.expectedVersion, before.approval.version);
+    assert.equal(pending.operationDigest, before.approval.operation.operationDigest);
+    childA = stateNode(requested, childA.nodeId);
+    await b.command({ op: "tree-state", refresh: true });
+    const winner = await decide(pending, childA, () =>
+      b.command({
+        op: "tree-command",
+        node: childA,
+        kind: "reply",
+        requestId: crypto.randomUUID(),
+        body: {
+          pendingRequestId: pending.requestId,
+          expectedVersion: pending.expectedVersion,
+          reply: "reject",
+          content: "",
+        },
+      }),
+    );
+    await waitTask(before.admission.taskId, "completed");
+    const settled = await verifyCompletedRecoveryCanary(client, before);
+    const feedback = await a.command({
+      op: "tree-next",
+      rootId: rootA,
+      nodeId: childA.nodeId,
+      eventType: "tree.feedback",
+      sourceAfter: inputEventFloor,
+    });
+    assert.equal((feedback.event as { nodeId: string }).nodeId, childA.nodeId);
+    const rootHistory = await client.conversations.events(rootA, { after: 0, limit: 100 });
+    assert.equal(
+      rootHistory.events.filter(
+        (e) =>
+          e.type === "tree.request.resolved" &&
+          (e.payload as { requestId: string }).requestId === pending.requestId,
+      ).length,
+      1,
+    );
+    await a.command({ op: "tree-disconnect" });
+    await a.close();
+    a = pythonClient(role);
+    const reopened = await a.command(connect);
+    assert.equal(reopened.principalId, sa.principalId);
+    assert.equal(stateNode(reopened, childA.nodeId).nodeId, childA.nodeId);
+    assert.equal(stateNode(reopened, ga.node.nodeId).parentId, childA.nodeId);
+    const repeated = await command(
+      a,
+      originalNode,
+      "input",
+      { mode: "queue", content: canary.body.content },
+      originalId,
+    );
+    assert.deepEqual(
+      repeated,
+      inputReceipt,
+      "Fresh process retries only the original explicit operation and receipt",
+    );
+    const interruptedCanary = port.canary(childB);
+    await port.prepareDispatch(interruptedCanary.dispatch);
+    const held = await interruptedCanary.seed(async () => {
+      const r = await command(
+        b,
+        childB,
+        "input",
+        { mode: "queue", content: interruptedCanary.body.content },
+        interruptedCanary.body.clientRequestId,
+      );
+      assert.ok(r.admission);
+      return r.admission;
+    });
+    childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
+    if (port.mode === "live") {
+      assert.ok(childB.activeGeneration > 0);
+      const stale = await b.command({
+        op: "tree-command",
+        node: { ...childB, activeGeneration: childB.activeGeneration - 1 },
+        kind: "input",
+        body: { mode: "steer", content: "This stale public turn must not receive input." },
+        requestId: crypto.randomUUID(),
+      });
+      assert.equal(stale.denied, "conflict");
+      assert.equal((await client.tasks.get(held.admission.taskId)).status.state, "waiting");
+    }
+    childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
+    const interrupted = await command(b, childB, "control", { action: "interrupt" });
+    assert.ok(interrupted.node.activeGeneration > childB.activeGeneration);
+    assert.ok(childB.taskId);
+    await waitTask(childB.taskId, "cancelled");
+    const cancelled = await client.jobs.get(held.jobId);
+    assert.equal(cancelled.state, "cancelled");
+    assert.equal(cancelled.execution, undefined);
+    assert.equal((await waitNode(b, gb.node.nodeId, "open")).parentId, childB.nodeId);
+    childA = stateNode(await a.command({ op: "tree-state", refresh: true }), childA.nodeId);
+    await command(a, childA, "control", { action: "close" });
+    await waitNode(a, childA.nodeId, "closed");
+    await waitNode(a, ga.node.nodeId, "closed");
+    assert.equal((await waitNode(b, childB.nodeId, "open")).rootId, rootB);
+    await waitNode(b, gb.node.nodeId, "open");
+    return {
+      independentStdlibDuplex: true,
+      samePrincipal: sa.principalId,
+      roots: [rootA, rootB],
+      children: [childA.nodeId, childB.nodeId],
+      grandchildren: [ga.node.nodeId, gb.node.nodeId],
+      typedRequestId: pending.requestId,
+      typedReply: winner,
+      actualChildTaskId: before.admission.taskId,
+      acceptedSteerTaskId,
+      acceptedSteerEnvironment: acceptedSteerTaskId ? "local" : "unobserved-live",
+      liveStaleSteerRefusal: port.mode === "live",
+      interruptedTaskId: childB.taskId,
+      childRejection: settled,
+      feedbackObserved: true,
+      processRestartSameIds: true,
+      explicitOriginalReceiptRetry: true,
+      closeOnlyOwnedABranch: true,
+      BAndGrandchildRemainOpen: true,
+    };
+  } finally {
+    const closed = await Promise.allSettled([
+      a.close(),
+      b.close(),
+      ...(port.mode === "local" && port.releaseLocalCompletion
+        ? [port.releaseLocalCompletion()]
+        : []),
+    ]);
+    assert.ok(
+      closed.every((r) => r.status === "fulfilled"),
+      "Independent duplex Python cleanup failed",
+    );
+  }
 }
 export function pythonClient(role: PublicRole) {
   const endpoint = new URL(role.endpoint);
@@ -120,7 +427,7 @@ export async function python(role: PublicRole) {
   try {
     const discovery = await a.command({ op: "discover" });
     assert.equal(discovery.protocolVersion, "1.0");
-    assert.equal(discovery.schemas, 15);
+    assert.equal(discovery.schemas, 16);
     await a.command({ op: "agents" });
     await a.command({ op: "conversations", agentId: role.agentId });
     const before = await a.command({ op: "snapshot", conversationId: role.conversationId });

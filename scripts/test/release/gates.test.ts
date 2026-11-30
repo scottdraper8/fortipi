@@ -1327,6 +1327,46 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
       await rename(withheld, canonicalMetadata);
     }
 
+    // Independent required-behavior oracle: authenticated integrated AND live
+    // archives cannot omit the public duplex/lifetime proof while all old rows pass.
+    for (const kind of ["integrated", "live"] as const) {
+      const proof = proofs.find((p) => p.receipt.kind === kind);
+      assert.ok(proof);
+      const receipt = proof.receipt,
+        originalDigest = proof.artifact.artifactDigest;
+      const gatePath = resolve(proof.directory, "gate.json"),
+        originalBytes = await readFile(gatePath);
+      const originalPacket = packets.get(proof.artifact.artifactId);
+      assert.ok(originalPacket);
+      proof.receipt = {
+        ...receipt,
+        claims: receipt.claims.filter((c) => c.id !== "public-subagents"),
+      };
+      await saveJson(gatePath, proof.receipt, false);
+      const omitted = await directoryArchive(proof.directory);
+      packets.set(proof.artifact.artifactId, omitted);
+      proof.artifact.artifactDigest = `sha256:${sha256(omitted.bytes)}`;
+      try {
+        await assert.rejects(
+          verifyReleaseGates(
+            c,
+            hash,
+            candidateRef,
+            proofs,
+            githubRequest(undefined, server.transport),
+            now,
+          ),
+          /Missing required claim: public-subagents/,
+        );
+      } finally {
+        proof.receipt = receipt;
+        proof.artifact.artifactDigest = originalDigest;
+        packets.set(proof.artifact.artifactId, originalPacket);
+        await writeFile(gatePath, originalBytes);
+        await omitted.close();
+      }
+    }
+
     // A valid ZIP digest/producer does not authorize a changed retained member.
     const changedReview = JSON.parse(advisoryReview.toString());
     changedReview.advisory.checkedAt = new Date(

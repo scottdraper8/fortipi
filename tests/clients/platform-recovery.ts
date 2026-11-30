@@ -11,6 +11,7 @@ import {
   canonicalJson,
   type DurableEvent,
   type ResourceScope,
+  type TreeNode,
   type WorkspaceBinding,
 } from "../../packages/fortipi-contract/dist/index.js";
 import type {
@@ -283,70 +284,120 @@ export async function openRecoveryCanary(input: {
     conversation,
     dispatch: message.dispatch,
     async seed(): Promise<PublicRecoveryCanary> {
-      await workspaceHashes(client, workspace);
-      const events: DurableEvent[] = [];
-      const subscription = client.conversations.subscribe(conversation.conversationId, {
+      return seedCanary({
+        client,
         agentId,
-        maxReconnects: 0,
-        onSnapshot() {},
-        onEvent(event) {
-          if (event.durability === "durable") events.push(event);
-        },
+        conversationId: conversation.conversationId,
+        workspace,
+        target,
+        message,
+        submit: () => client.conversations.send(conversation.conversationId, message.body),
+        sanitize: (value) => roles.assertSanitized(value),
       });
-      try {
-        await subscription.ready;
-        const admission = await client.conversations.send(
-          conversation.conversationId,
-          message.body,
-        );
-        await until(() =>
-          events.some(
-            (event) => event.type === "approval.requested" && event.taskId === admission.taskId,
-          ),
-        );
-        const requested = events.filter((event) => event.type === "approval.requested");
-        assert.equal(
-          requested.length,
-          1,
-          "The actual model must create exactly one supported unfinished dispatch",
-        );
-        const approval = requested[0]!.payload as unknown as Approval;
-        assert.equal(approval.state, "pending");
-        assert.equal(approval.operation.tool, message.dispatch.tool);
-        assert.deepEqual(approval.operation.arguments, message.dispatch.arguments);
-        assert.deepEqual(approval.operation.target, target);
-        assert.equal(approval.operation.workspaceId, workspace.binding.workspaceId);
-        assert.equal(approval.operation.baseRevision, workspace.binding.revision);
-        const job = await client.jobs.get(approval.jobId);
-        assert.equal(job.taskId, admission.taskId);
-        assert.equal(job.state, "awaiting_approval");
-        assert.equal(job.execution, undefined);
-        const task = await client.tasks.get(admission.taskId);
-        assert.equal(task.status.state, "waiting");
-        if (task.status.state === "waiting") assert.equal(task.status.reason, "human-approval");
-        const snapshot = await client.conversations.get(conversation.conversationId);
-        const history = await prefix(client, conversation.conversationId, snapshot.lastEventSeq);
-        const result: PublicRecoveryCanary = {
-          agentId,
-          conversationId: conversation.conversationId,
-          admission,
-          requestId,
-          jobId: job.jobId,
-          approval,
-          target,
-          eventThrough: snapshot.lastEventSeq,
-          eventPrefixSha256: history.hash,
-          snapshotSha256: sha256(canonicalJson(snapshot)),
-          workspace,
-        };
-        roles.assertSanitized(result);
-        return result;
-      } finally {
-        subscription.close();
-        await subscription.done.catch(() => {});
-      }
     },
   };
+}
+
+/** Same public dispatch/wait oracle, on the actual launched child. No creation,
+ * credentials, executor start or private runtime port is available here. */
+export function childRecoveryCanary(input: {
+  client: FortiPiClient;
+  child: TreeNode;
+  workspace: RecoveryWorkspaceCanary;
+  target: BackendRef;
+  requestId: string;
+}) {
+  const { client, child, workspace, target, requestId } = input;
+  assert.ok(child.parentId && child.nodeId !== child.rootId);
+  const message = submission(child.nodeId, workspace, target, requestId);
+  return {
+    dispatch: message.dispatch,
+    body: message.body,
+    seed: (submit: () => Promise<AdmissionReceipt>) =>
+      seedCanary({
+        client,
+        agentId: child.agentId,
+        conversationId: child.nodeId,
+        workspace,
+        target,
+        message,
+        submit,
+        sanitize: () => {},
+      }),
+  };
+}
+
+async function seedCanary(input: {
+  client: FortiPiClient;
+  agentId: string;
+  conversationId: string;
+  workspace: RecoveryWorkspaceCanary;
+  target: BackendRef;
+  message: ReturnType<typeof submission>;
+  submit: () => Promise<AdmissionReceipt>;
+  sanitize: (value: PublicRecoveryCanary) => void;
+}): Promise<PublicRecoveryCanary> {
+  const { client, agentId, conversationId, workspace, target, message, submit, sanitize } = input;
+  const requestId = message.body.clientRequestId;
+  await workspaceHashes(client, workspace);
+  const events: DurableEvent[] = [];
+  const subscription = client.conversations.subscribe(conversationId, {
+    agentId,
+    maxReconnects: 0,
+    onSnapshot() {},
+    onEvent(event) {
+      if (event.durability === "durable") events.push(event);
+    },
+  });
+  try {
+    await subscription.ready;
+    const admission = await submit();
+    await until(() =>
+      events.some(
+        (event) => event.type === "approval.requested" && event.taskId === admission.taskId,
+      ),
+    );
+    const requested = events.filter((event) => event.type === "approval.requested");
+    assert.equal(
+      requested.length,
+      1,
+      "The actual model must create exactly one supported unfinished dispatch",
+    );
+    const approval = requested[0]!.payload as unknown as Approval;
+    assert.equal(approval.state, "pending");
+    assert.equal(approval.operation.tool, message.dispatch.tool);
+    assert.deepEqual(approval.operation.arguments, message.dispatch.arguments);
+    assert.deepEqual(approval.operation.target, target);
+    assert.equal(approval.operation.workspaceId, workspace.binding.workspaceId);
+    assert.equal(approval.operation.baseRevision, workspace.binding.revision);
+    const job = await client.jobs.get(approval.jobId);
+    assert.equal(job.taskId, admission.taskId);
+    assert.equal(job.state, "awaiting_approval");
+    assert.equal(job.execution, undefined);
+    const task = await client.tasks.get(admission.taskId);
+    assert.equal(task.status.state, "waiting");
+    if (task.status.state === "waiting") assert.equal(task.status.reason, "human-approval");
+    const snapshot = await client.conversations.get(conversationId);
+    const history = await prefix(client, conversationId, snapshot.lastEventSeq);
+    const result: PublicRecoveryCanary = {
+      agentId,
+      conversationId,
+      admission,
+      requestId,
+      jobId: job.jobId,
+      approval,
+      target,
+      eventThrough: snapshot.lastEventSeq,
+      eventPrefixSha256: history.hash,
+      snapshotSha256: sha256(canonicalJson(snapshot)),
+      workspace,
+    };
+    sanitize(result);
+    return result;
+  } finally {
+    subscription.close();
+    await subscription.done.catch(() => {});
+  }
 }
 
 /** Fresh reads must establish survival before releasing the original wait. */

@@ -21,7 +21,11 @@ import {
   interruptedRevocation,
   ticketsAndRevoke,
 } from "../../apps/worker/test/integration/tickets-revoke.ts";
-import { workspaceAtomicBytes } from "../../apps/worker/test/integration/workspace-portability.ts";
+import {
+  readWorkspace,
+  stageWorkspace,
+  workspaceAtomicBytes,
+} from "../../apps/worker/test/integration/workspace-portability.ts";
 import type { AgentConversationGrantScope } from "../../packages/fortipi-contract/dist/index.js";
 import {
   applicationRecoveryChannel,
@@ -44,7 +48,12 @@ import {
 } from "../../scripts/verify-release-gates.ts";
 import { type Installed, install } from "../distribution/install.ts";
 import { compatibilityReview, imageSourceReview, supplyReview } from "../distribution/review.ts";
-import { keyboardConversationTui, keyboardTui, smokeTui } from "../pty/installed-tui.ts";
+import {
+  keyboardConversationTui,
+  keyboardTreeTui,
+  keyboardTui,
+  smokeTui,
+} from "../pty/installed-tui.ts";
 import { browser, liveBrowserPort } from "./browser.ts";
 import { localBrowser } from "./browser-local.ts";
 import {
@@ -65,7 +74,7 @@ import {
   type ScenarioEvidence,
   writeEvidence,
 } from "./evidence.ts";
-import { type LiveRecoveryBridge, liveContext } from "./live.ts";
+import { type LiveRecoveryBridge, liveContext, publicTreeContext } from "./live.ts";
 import {
   InfrastructureEvidenceUnavailable,
   type InfrastructureObserver,
@@ -839,8 +848,124 @@ export async function runEvidence(
         ["Local actual service, synthetic model; wire-peer negatives are separately classified"],
       );
       await measure(
+        "public-subagents",
+        [
+          "installed-tui-PTY",
+          "independent-stdlib-Python",
+          "same-source-public-Worker",
+          "native-duplex",
+        ],
+        "Actual installed TUI and independent Python share one scoped role, retain owned public trees across fresh processes, correlate live request/reply/feedback and isolate named subtree closure; LOCAL accepted steering is applied on the real native runtime",
+        async () => {
+          const runtime = await start({ wranglerBin: ports.wranglerBin, lifecycleAdmissions: 8 }),
+            roles = new RoleContext(runtime.endpoint, runtime.admin);
+          try {
+            const state = await provision(runtime, (body) => roles.issue(body));
+            const created = await roles.call({
+              operationId: "createWorkspace",
+              path: {},
+              query: {},
+              body: { requestId: crypto.randomUUID(), config: { kind: "computer" } },
+            });
+            const writer = await roles.issue({
+              requestId: crypto.randomUUID(),
+              role: "client",
+              grants: [
+                {
+                  grantId: crypto.randomUUID(),
+                  version: 1,
+                  resources: {
+                    agentIds: [],
+                    conversationIds: [],
+                    workspaceIds: [created.workspaceId],
+                    executorIds: [],
+                    backendIds: [],
+                    tools: [],
+                    actions: ["workspace.read", "workspace.write"],
+                  },
+                },
+              ],
+            });
+            const bytes = {
+              "public-canary.txt": Buffer.from("seed1010-public-subagent-workspace\n"),
+            };
+            const staged = await stageWorkspace(runtime, created, writer.token, bytes);
+            let binding = created;
+            try {
+              const committed = await staged.commit();
+              assert.equal(committed.status, 200);
+              binding = {
+                ...created,
+                revision: committed.body.revision,
+                manifestHash: committed.body.manifestHash,
+              };
+            } finally {
+              await staged.release();
+            }
+            await readWorkspace(runtime, binding, writer.token, bytes);
+            const proof = await publicTreeContext({
+              installed: ports,
+              roles,
+              agentId: state.agent.agentId,
+              workspace: {
+                binding,
+                files: Object.entries(bytes).map(([path, b]) => ({
+                  path,
+                  size: b.length,
+                  sha256: sha256(b),
+                })),
+              },
+              mode: "local",
+              prepareDispatch: async (dispatch) => {
+                assert.equal(
+                  (await runtime.api(`/__test/agents/${state.agent.agentId}/tool`, dispatch))
+                    .status,
+                  200,
+                );
+              },
+              releaseLocalCompletion: async () => {
+                assert.equal(
+                  (
+                    await runtime.api(
+                      `/__integration/release-completion/${state.agent.agentId}`,
+                      {},
+                    )
+                  ).status,
+                  200,
+                );
+              },
+            });
+            const observed = await keyboardTreeTui(ports, proof);
+            roles.assertSanitized(observed);
+            return {
+              ...observed,
+              localProfile: {
+                activeAdmissions: 8,
+                physicalBytesReadCap: 8 * 1024 * 1024,
+                defaultFreeCapacityClaim: false,
+                peakWriteRssAccountClaim: false,
+              },
+            };
+          } finally {
+            cleanup.push(...(await roles.cleanup()));
+            await runtime.dispose();
+          }
+        },
+        [
+          ...localLimits,
+          "Explicit existing faux-provider lifecycle profile: eight admissions plus observed-at-read 8MiB whole-DB cap, not default Free concurrency or emitted candidate Worker/provider/Paid proof.",
+          "Actual commands, task/admission state, tree ownership and typed human decisions are public; fixture model arming/release stays outside the proof port.",
+        ],
+      );
+      await measure(
         "public-clients",
-        ["installed-node-client", "installed-browser", "installed-tui-pty", "independent-python"],
+        [
+          "installed-node-client",
+          "installed-browser",
+          "installed-tui-pty",
+          "independent-python",
+          "public-subagents",
+        ],
         "All four genuine installed/native/independent client observations agree with the same public committed-task and replay contract",
         async () => {
           const clients = [
@@ -848,6 +973,7 @@ export async function runEvidence(
             "installed-browser",
             "installed-tui-pty",
             "independent-python",
+            "public-subagents",
           ].map((id) => results.find((row) => row.id === id));
           assert.ok(
             clients.every((row) => row?.outcome === "pass"),
@@ -1241,6 +1367,30 @@ export async function runEvidence(
           ],
         );
         await measure(
+          "public-subagents",
+          [
+            "installed-tui-PTY",
+            "independent-stdlib-Python",
+            "same-candidate-live-Worker",
+            "native-duplex",
+          ],
+          "Actual installed TUI and independent Python exchange live tree commands, feedback and one correlated typed decision; process restart and explicit named closure preserve/isolate the public tree",
+          async () => {
+            const proof = await context.publicSubagents();
+            const observed = await keyboardTreeTui(installed!, proof);
+            assert.equal(
+              observed.python.acceptedSteerTaskId,
+              null,
+              "LIVE must not label a stale-steer refusal as accepted instruction",
+            );
+            return observed;
+          },
+          [
+            "Unchanged actual candidate Worker/model/TLS endpoint; no provider replacement, held LIVE model, private probe, online executor or Paid capacity inference.",
+            "Accepted steering is exercised by the genuine LOCAL public Python/Worker native-lifecycle proof and separate core cases. LIVE accepted steering remains unobserved; its stale-turn refusal is not counted as success.",
+          ],
+        );
+        await measure(
           "public-clients",
           [
             "live-installed-node",
@@ -1248,6 +1398,7 @@ export async function runEvidence(
             "installed-tui-smoke",
             "live-installed-tui-keyboard",
             "independent-python",
+            "public-subagents",
           ],
           "All actual installed/independent clients preserve committed task correlation and offline replay on this unchanged deployed identity",
           async () => {
@@ -1257,6 +1408,7 @@ export async function runEvidence(
               "installed-tui-smoke",
               "live-installed-tui-keyboard",
               "independent-python",
+              "public-subagents",
             ];
             const clients = ids.map((id) => results.find((row) => row.id === id));
             assert.ok(clients.every((row) => row?.outcome === "pass"));

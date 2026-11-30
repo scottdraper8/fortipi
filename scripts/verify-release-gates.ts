@@ -155,6 +155,7 @@ export const requiredClaims = [
   "real-cloud-tools",
   "models-security",
   "distribution-install",
+  "public-subagents",
   "public-clients",
   "supply-chain",
   "sealed-store-retirement",
@@ -186,6 +187,7 @@ export const liveClaims = [
   "cloud-local-portability",
   "real-cloud-tools",
   "models-security",
+  "public-subagents",
   "public-clients",
   "infrastructure-boundaries",
 ] as const;

@@ -16,7 +16,7 @@ Importing does not read credentials, open a connection or run the CLI. Call
 `discover()` to obtain the actual protocol DTO and load the advertised public
 schemas plus OpenAPI into memory. `client.openapi` and `client.schemas.documents`
 expose those actual documents. The bounded validator supports the keyword subset
-used by the fifteen current public schemas; it is not a general JSON Schema SDK.
+used by the sixteen current public schemas; it is not a general JSON Schema SDK.
 
 Module methods return the actual DTOs:
 
@@ -109,3 +109,38 @@ handwritten RFC/request expectations and the actual generated public documents.
 Full thread10 must repeat the flow against the real service/release revision.
 The current root test selector does not include tests/clients: the parent must
 integrate this explicit command into its foundation/CI handoff.
+
+`TreeSession` reuses the same TLS/raw WebSocket and applied-event/replay boundary.
+Supply one agent, a concrete list of owned root IDs, and the exact finite action
+ceiling (including `events.read,conversations.read,trees.read`). The ticket does
+not add permissions: one current server grant must cover both each tree purpose
+and its ordinary effect. The requested ceiling is part of every checkpoint's
+scope; it is distinct from the ticket's redacted authenticated identity. There is
+no wildcard root/action, credential inheritance or automatic reconnect/retry.
+
+The synchronous callbacks `on_event(root,event)` and optional
+`on_request(root,request)` may call `session.command(...)` and wait for its ACK.
+Replies are correlated independently while per-root application stays ordered;
+other roots can progress. Buffer bytes/frames, pending commands, node/request
+state and operation deadlines remain bounded. `snapshot(root)` follows at most
+ten pages and fails on an incomplete view. `command(node,kind,body,request_id)`
+captures the public node/generations and original ID; retries must retain that
+same input. There is no inferred task completion, timeout or rollback.
+
+The CLI adds `tree-connect` (`agentId`, concrete `roots`, exact `actions`, optional
+`resume`), `tree-state` (optional `refresh`), `tree-command` (`node`, `kind`, `body`,
+stable `requestId`), `tree-next` (bounded wait filtered by public `rootId`, `nodeId`
+or `eventType`) and `tree-disconnect`. Output contains public node/request/receipt
+metadata, cursors and a short event summary, never feedback/model text. A validated
+correlated server refusal is returned as `denied:CODE`; a transport failure exits
+nonzero and does not replay a mutation. In-memory checkpoints are meaningful only
+with the same consumer's already-applied projection. A fresh process snapshots,
+and explicit recovery uses the original ID/body kept by its caller.
+
+The public qualification driver pairs real isolated Python processes with an
+installed TUI in an actual OS PTY, using one explicit root grant. Local coverage
+uses the same-source real Worker/Pi/SQLite and disclosed synthetic-model/storage
+profile. Live coverage uses the actual unchanged candidate and model; a stale
+steer refusal is never reported as accepted steering. The live model must produce
+the required child approval wait or the proof fails. Neither the peer fixture nor
+these clients establish online executor, Paid capacity or account-wide limits.

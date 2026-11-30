@@ -9,9 +9,11 @@ import type { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import type {
   ConversationProjection,
   DurableEvent,
+  TreeNode,
 } from "../../packages/fortipi-contract/dist/index.js";
 import { execute } from "../../scripts/prepare-release.ts";
 import type { PublicRole } from "../clients/python.ts";
+import { type PublicTreeCanaryPort, publicTreeActions, pythonTrees } from "../clients/python.ts";
 import type { Installed } from "../distribution/install.ts";
 import { terminal } from "./terminal.ts";
 
@@ -257,6 +259,247 @@ export async function keyboardTui(
 }
 /** Plain conversation model fixture is independent of the two-response seeded
  * tool fixture. Both use actual installed bins, keys and the public contract. */
+/** Actual installed processes/OS PTY, same application role and public tree
+ * protocol as the independent Python processes. No controller/SDK injection. */
+export async function keyboardTreeTui(installed: Installed, port: PublicTreeCanaryPort) {
+  const { role, client } = port,
+    [rootA, rootB] = role.roots;
+  const profile = await tuiProfile(installed, role);
+  let pty: ReturnType<typeof terminal> | undefined;
+  const module = (await import(
+    pathToFileURL(installed.resolveExport(`@${installed.candidate.scope}/fortipi-tui`)).href
+  )) as typeof import("../../packages/fortipi-tui/dist/index.js");
+  async function snapshot(root: string) {
+    const page = await client.trees.snapshot(root, { limit: 100 });
+    assert.equal(page.hasMore, false, "The finite owned proof tree must fit this public snapshot");
+    return page;
+  }
+  async function node(id: string, root: string) {
+    const value = (await snapshot(root)).nodes.find((n) => n.nodeId === id);
+    assert.ok(value);
+    return value;
+  }
+  async function closed(id: string, root: string) {
+    await until(async () => (await node(id, root)).state === "closed");
+  }
+  function launchPty() {
+    const value = terminal(
+      process.execPath,
+      [
+        profile.bin,
+        "--profiles-file",
+        profile.profilePath,
+        "--profile",
+        "evidence",
+        "--no-animation",
+      ],
+      profile.home,
+      profile.env,
+    );
+    value.resize(220, 100);
+    return value;
+  }
+  try {
+    pty = launchPty();
+    await pty.wait((s) => s.includes("online") && s.includes("focus composer"));
+    pty.write(`/tree ${rootA} ${rootB}\r`);
+    await pty.wait((s) => s.includes("tree online") && s.includes(rootA) && s.includes(rootB));
+    pty.write("\u001b[Z");
+    pty.write(`/tree-actions ${publicTreeActions.join(",")}\r`);
+    await pty.wait(
+      (s) =>
+        s.includes("tree online") && s.includes("Requested actions:") && s.includes("trees.launch"),
+    );
+    pty.write(`/focus ${rootA}\r`);
+    await pty.wait((s) => s.includes(`Focused node: ${rootA}`) && s.includes("focus composer"));
+    const oldIds = new Set((await snapshot(rootA)).nodes.map((n) => n.nodeId));
+    pty.write("/launch seed1010-tui-tree-child\r");
+    let child: TreeNode | undefined;
+    await until(async () => {
+      const candidates = (await snapshot(rootA)).nodes.filter(
+        (n) => n.parentId === rootA && !oldIds.has(n.nodeId),
+      );
+      assert.ok(candidates.length <= 1);
+      child = candidates[0];
+      return child?.state === "open";
+    });
+    assert.ok(child);
+    assert.equal(
+      (await client.conversations.get(child.nodeId)).conversation.title,
+      "seed1010-tui-tree-child",
+    );
+    pty.write(`/focus ${child.nodeId}\r`);
+    await pty.wait((s) => s.includes(`Focused node: ${child!.nodeId}`));
+    pty.write("/launch seed1010-tui-tree-grandchild\r");
+    let grand: TreeNode | undefined;
+    await until(async () => {
+      const candidates = (await snapshot(rootA)).nodes.filter((n) => n.parentId === child!.nodeId);
+      assert.equal(candidates.length <= 1, true);
+      grand = candidates[0];
+      return grand?.state === "open";
+    });
+    assert.ok(grand);
+    pty.write(`/focus ${grand.nodeId}\r`);
+    await pty.wait((s) => s.includes(`Focused node: ${grand!.nodeId}`));
+    const prior = (await module.loadProfiles(profile.profilePath)).profiles[0]!.treeState;
+    assert.ok(prior);
+    const tracked = prior.flatMap((s) =>
+      s.pending.map((p) => ({
+        requestId: p.requestId,
+        nodeId: p.nodeId,
+        receipt: p.receipt?.operationId,
+      })),
+    );
+    assert.ok(tracked.length >= 2);
+    assert.ok(tracked.every((p) => !!p.receipt));
+    pty.write("/quit\r");
+    await pty.exit();
+    pty = undefined;
+    assert.equal((await node(child.nodeId, rootA)).state, "open");
+    assert.equal((await node(grand.nodeId, rootA)).state, "open");
+    const beforeRestart = (await snapshot(rootA)).nodes.map((n) => n.nodeId).sort();
+    pty = launchPty();
+    await pty.wait(
+      (s) => s.includes("tree online") && s.includes(`Focused node: ${grand!.nodeId}`),
+    );
+    assert.deepEqual((await snapshot(rootA)).nodes.map((n) => n.nodeId).sort(), beforeRestart);
+    const restored = (await module.loadProfiles(profile.profilePath)).profiles[0]!.treeState;
+    for (const original of tracked)
+      assert.ok(
+        restored?.some((s) =>
+          s.pending.some(
+            (p) =>
+              p.requestId === original.requestId &&
+              p.nodeId === original.nodeId &&
+              p.receipt?.operationId === original.receipt,
+          ),
+        ),
+        "Fresh installed process must retain the original scoped intent/receipt identities",
+      );
+    const python = await pythonTrees(port, async (request, captured, replyPython) => {
+      assert.equal(request.nodeId, captured.nodeId);
+      const page = await snapshot(rootA);
+      assert.equal(page.pending.length, 1);
+      assert.equal(page.pending[0]!.requestId, request.requestId);
+      pty!.write("/tree-prompts\r");
+      await pty!.wait(
+        (s) =>
+          s.includes("tree-prompts") && s.includes("focus list") && s.includes(captured.nodeId),
+      );
+      pty!.write("\r");
+      await pty!.wait(
+        (s) =>
+          s.includes(request.objectId) &&
+          s.includes(request.operationDigest!) &&
+          s.includes("baseRevision") &&
+          s.includes("grantVersion") &&
+          s.includes("expiresAt"),
+      );
+      pty!.write("\u001b[Z");
+      await pty!.wait((s) => s.includes("focus composer"));
+      const competing = replyPython();
+      pty!.write(`/tree-reply ${request.requestId} reject\r`);
+      const outcome = await competing;
+      if (outcome.denied === undefined) {
+        assert.ok(outcome.receipt);
+        await pty!.wait(
+          (s) =>
+            s.includes("conflict") ||
+            s.includes("tree_request_unavailable") ||
+            s.includes("tree_request_stale"),
+        );
+      } else {
+        assert.equal(outcome.denied, "conflict");
+        await pty!.wait((s) => s.includes(`reply accepted for ${captured.nodeId}`));
+      }
+      pty!.write(`/focus ${captured.nodeId}\r`);
+      await pty!.wait(
+        (s) => s.includes(`Focused node: ${captured.nodeId}`) && s.includes("feedback"),
+      );
+      return {
+        samePendingVersion: true,
+        actualTypedReject: true,
+        pythonWinner: outcome.denied === undefined,
+        tuiAcceptedOrOtherWinnerVisible: true,
+        fullApprovalContextReviewed: true,
+      };
+    });
+    assert.equal((await node(child.nodeId, rootA)).state, "open");
+    assert.equal((await node(grand.nodeId, rootA)).state, "open");
+    pty.write(`/focus ${child.nodeId}\r`);
+    await pty.wait((s) => s.includes(`Focused node: ${child!.nodeId}`));
+    pty.write("/close-tree\r");
+    await pty.wait(
+      (s) => s.includes(`Close subtree ${child!.nodeId}`) && s.includes("No close has been sent"),
+    );
+    assert.equal((await node(child.nodeId, rootA)).state, "open");
+    const confirmation = (await pty.currentScreen()).match(
+      /\/close-tree confirm ([A-Za-z0-9_-]+) ([A-Za-z0-9_-]+)/,
+    );
+    assert.ok(confirmation);
+    assert.equal(confirmation[1], child.nodeId);
+    pty.write(`/focus ${rootB}\r`);
+    await pty.wait((s) => s.includes(`Focused node: ${rootB}`));
+    pty.write(`${confirmation[0]}\r`);
+    await closed(child.nodeId, rootA);
+    await closed(grand.nodeId, rootA);
+    assert.equal((await snapshot(rootA)).root.state, "open");
+    assert.equal((await snapshot(rootB)).root.state, "open");
+    const screenSha256 = await pty.screenDigest();
+    pty.write("/detach\r");
+    await pty.wait((s) => s.includes("tree offline"));
+    pty.write("/quit\r");
+    await pty.exit();
+    pty = undefined;
+    assert.equal((await snapshot(rootB)).root.state, "open");
+    assert.equal(
+      await module.applicationCredential(profile.credentialFile, role.endpoint),
+      role.token,
+    );
+    return {
+      installedTui: true,
+      actualPty: true,
+      mode: port.mode,
+      roots: role.roots,
+      tuiChildId: child.nodeId,
+      tuiGrandchildId: grand.nodeId,
+      screenSha256,
+      freshInstalledProcessSameIds: true,
+      retainedIntentIds: tracked.map((p) => p.requestId),
+      explicitNamedSubtreeClose: true,
+      focusChangeCannotRetarget: true,
+      detachDoesNotClose: true,
+      sameApplicationCredential: true,
+      python,
+      limitations: [
+        "LOCAL uses the same-source real Worker/Pi/SQLite with a disclosed faux provider; LIVE uses the unchanged actual candidate Worker and model.",
+        "Same public IDs/receipts/no extra allocation are observed across processes; duplicate network-frame absence is separately source-reviewed, not inferred from IDs.",
+        "No online executor or provider-write success, account-wide headroom, physical host loss or Paid capacity is established here.",
+      ],
+    };
+  } finally {
+    await pty?.dispose();
+    const cleanup = await Promise.allSettled(
+      role.roots.map(async (root) => {
+        const current = (await snapshot(root)).root;
+        if (current.state !== "closed")
+          await client.trees.control(root, {
+            requestId: crypto.randomUUID(),
+            expectedGeneration: current.generation,
+            expectedActiveGeneration: current.activeGeneration,
+            action: "close",
+          });
+        await closed(root, root);
+      }),
+    );
+    await profile.dispose();
+    assert.ok(
+      cleanup.every((r) => r.status === "fulfilled"),
+      "Owned public proof tree cleanup remains unresolved",
+    );
+  }
+}
+
 export async function keyboardConversationTui(
   installed: Installed,
   role: PublicRole,

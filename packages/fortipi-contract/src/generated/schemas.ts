@@ -4166,7 +4166,7 @@ export const discoverySchema = {
             required: ["name", "url"],
             additionalProperties: false,
           },
-          maxItems: 15,
+          maxItems: 16,
         },
         models: {
           type: "array",

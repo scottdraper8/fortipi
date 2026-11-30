@@ -59,6 +59,8 @@ export interface RuntimeOptions {
   tls?: { key: string; cert: string; ca: string };
   testBounds?: Partial<typeof freeInfrastructurePolicy.bounds>;
   traffic?: "free";
+  /** Existing synthetic-model lifecycle profile, never a default/Free capacity claim. */
+  lifecycleAdmissions?: 8;
   /** Test-only real local Loader; requires an explicit source fixture main.
    * Never inferred from Free traffic or advertised as a paid account proof. */
   sourceLoader?: true;
@@ -67,6 +69,26 @@ export interface RuntimeOptions {
 export async function start(options: RuntimeOptions = {}) {
   const sourcePath = sourceRecoveryPath();
   const harnessOrdinal = ++runtimeOrdinal;
+  if (options.lifecycleAdmissions !== undefined) {
+    assert.equal(
+      options.lifecycleAdmissions,
+      8,
+      "Lifecycle admission profile must be exactly eight",
+    );
+    assert.equal(
+      resolve(options.main ?? join(repository, "apps/worker/test/integration/fixture-worker.ts")),
+      join(repository, "apps/worker/test/integration/fixture-worker.ts"),
+      "Lifecycle profile requires the source fixture only",
+    );
+    assert.ok(
+      !options.sourceLoader && options.traffic !== "free",
+      "Lifecycle profile cannot qualify Loader or Free traffic",
+    );
+    assert.ok(
+      !options.testBounds || !Object.hasOwn(options.testBounds, "activeMutatingJobs"),
+      "Lifecycle profile cannot overlap an active admission override",
+    );
+  }
   if (options.sourceLoader)
     assert.equal(
       options.main && resolve(options.main),
@@ -91,6 +113,7 @@ export async function start(options: RuntimeOptions = {}) {
       );
       policy.bounds[key] = value;
     }
+  if (options.lifecycleAdmissions === 8) policy.bounds.activeMutatingJobs = 8;
   // Isolate durable semantics from request cadence. This is explicitly NOT a
   // test of actual Free account ceilings or configured Free traffic defaults.
   if (options.traffic !== "free") {
@@ -117,6 +140,7 @@ export async function start(options: RuntimeOptions = {}) {
         FORTIPI_EVIDENCE_SOURCE_TIME: Date.now(),
         FORTIPI_ADMIN_TOKEN: admin,
         FORTIPI_CONFIG: { version: 1, infrastructure: policy },
+        ...(options.lifecycleAdmissions === 8 ? { FORTIPI_TEST_LIFECYCLE_STORAGE: true } : {}),
         ...(options.allowedOrigin ? { FORTIPI_ALLOWED_ORIGINS: [options.allowedOrigin] } : {}),
       },
       durable_objects: {

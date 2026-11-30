@@ -2972,7 +2972,7 @@ export interface Protocol {
    */
   features: string[];
   /**
-   * @maxItems 15
+   * @maxItems 16
    */
   schemas: {
     name: string;

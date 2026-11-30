@@ -11,6 +11,7 @@ import type {
   Conversation,
   Protocol,
   Task,
+  TreeNode,
 } from "../../../packages/fortipi-contract/dist/index.js";
 import { freeInfrastructurePolicy } from "../../../packages/fortipi-contract/dist/index.js";
 
@@ -44,12 +45,18 @@ const scope = {
   executorIds: [],
   backendIds: [],
 };
-function event(type: string, seq: number, payload: unknown, taskId?: string): ClientEvent {
+function event(
+  type: string,
+  seq: number,
+  payload: unknown,
+  taskId?: string,
+  rootId = "conversation-A",
+): ClientEvent {
   return {
     protocolVersion: "1.0",
     schemaVersion: "1.0.0",
     deploymentId: "deployment-A",
-    conversationId: "conversation-A",
+    conversationId: rootId,
     eventId: `event-${seq}`,
     timestamp: 1,
     durability: "durable",
@@ -112,6 +119,7 @@ export async function pythonPeer() {
     closes: 0,
     masks: new Set<string>(),
     requests: 0,
+    treeCommands: [] as Record<string, unknown>[],
   };
   const failures: unknown[] = [];
   const connections = new Set<Socket>();
@@ -121,6 +129,75 @@ export async function pythonPeer() {
     phase = 0;
   const history = [event("conversation.created", 1, conversation)];
   const receipts = new Map<string, object>();
+  let treeMode = false;
+  const treeNodes = new Map<string, TreeNode>(
+    ["conversation-A", "conversation-B"].map((nodeId) => [
+      nodeId,
+      {
+        nodeId,
+        rootId: nodeId,
+        parentId: null,
+        agentId: "agent-A",
+        state: "open",
+        generation: 0,
+        activeGeneration: 1,
+        version: 1,
+        taskId: null,
+      },
+    ]),
+  );
+  for (const suffix of ["A", "B"])
+    treeNodes.set(`child-${suffix}`, {
+      nodeId: `child-${suffix}`,
+      rootId: `conversation-${suffix}`,
+      parentId: `conversation-${suffix}`,
+      agentId: "agent-A",
+      state: "open",
+      generation: 0,
+      activeGeneration: 1,
+      version: 1,
+      taskId: null,
+    });
+  const treeHistory = new Map<string, ClientEvent[]>([
+    ["conversation-A", history],
+    [
+      "conversation-B",
+      [
+        {
+          ...history[0]!,
+          conversationId: "conversation-B",
+          eventId: "event-B-1",
+          payload: { ...conversation, conversationId: "conversation-B" },
+        } as ClientEvent,
+      ],
+    ],
+  ]);
+  const treeStreams = new Map<Socket, Set<string>>();
+  const treePage = (root: string, after: number, through = treeHistory.get(root)!.length) => ({
+    events: treeHistory
+      .get(root)!
+      .filter((e) => "eventSeq" in e && e.eventSeq > after && e.eventSeq <= through),
+    after,
+    through,
+    lastEventSeq: treeHistory.get(root)!.length,
+    nextAfter: through,
+    hasMore: false,
+    retainedFloor: 0,
+  });
+  const treeSnapshot = (root: string) => ({
+    root: treeNodes.get(root),
+    nodes: [...treeNodes.values()].filter((n) => n.rootId === root),
+    pending: [],
+    through: treeHistory.get(root)!.length,
+    hasMore: false,
+    nextAfter: null,
+  });
+  const treeEvent = (root: string, type: string, payload: unknown) => {
+    const list = treeHistory.get(root)!;
+    const value = event(type, list.length + 1, payload, undefined, root);
+    list.push(value);
+    for (const [s, roots] of treeStreams) if (roots.has(root)) s.write(frame(1, encoded(value)));
+  };
   const page = (after: number, through = history.length) => ({
     events: history.filter((e) => "eventSeq" in e && e.eventSeq > after && e.eventSeq <= through),
     after,
@@ -192,6 +269,33 @@ export async function pythonPeer() {
       const body = size
         ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>)
         : undefined;
+      if (treeMode) {
+        const match = /^\/v1\/conversations\/(conversation-[AB])(\/events|\/tree)?$/.exec(
+          url.pathname,
+        );
+        if (match) {
+          const root = match[1]!;
+          if (match[2] === "/tree") return reply(response, treeSnapshot(root));
+          if (match[2] === "/events")
+            return reply(
+              response,
+              treePage(
+                root,
+                Number(url.searchParams.get("after")),
+                url.searchParams.has("through")
+                  ? Number(url.searchParams.get("through"))
+                  : undefined,
+              ),
+            );
+          return reply(response, {
+            conversation: { ...conversation, conversationId: root },
+            messages: [],
+            projectionRevision: "revision-A",
+            lastEventSeq: treeHistory.get(root)!.length,
+            retainedFloor: 0,
+          });
+        }
+      }
       if (url.pathname === "/v1/agents") return reply(response, { items: [agent] });
       if (url.pathname === "/v1/agents/agent-A/conversations") {
         if (request.method === "GET")
@@ -235,7 +339,34 @@ export async function pythonPeer() {
         ]);
         assert.equal(body?.audience, "client-stream");
         assert.deepEqual(body?.originMode, { kind: "native" });
-        assert.deepEqual(body?.resources, scope);
+        if (treeMode) {
+          const resources = body?.resources as typeof scope;
+          assert.deepEqual(resources.agentIds, ["agent-A"]);
+          assert.deepEqual(resources.conversationIds, ["conversation-A", "conversation-B"]);
+          assert.deepEqual(
+            resources.actions,
+            [
+              "conversations.read",
+              "events.read",
+              "tasks.cancel",
+              "trees.control",
+              "trees.input",
+              "trees.read",
+              "messages.submit",
+              "trees.reply",
+              "tasks.resume",
+            ].sort(),
+          );
+          assert.deepEqual(
+            {
+              ...resources,
+              agentIds: scope.agentIds,
+              conversationIds: scope.conversationIds,
+              actions: scope.actions,
+            },
+            scope,
+          );
+        } else assert.deepEqual(body?.resources, scope);
         observations.tickets++;
         return reply(
           response,
@@ -370,9 +501,91 @@ export async function pythonPeer() {
             }
             assert.equal(opcode, 1);
             const command = JSON.parse(payload.toString()) as {
+              type: string;
               requestId: string;
-              input: { query: { after: number } };
+              input: {
+                operationId: string;
+                path: { id: string };
+                query: { after: number };
+                body?: {
+                  requestId: string;
+                  action?: string;
+                  content?: string;
+                  pendingRequestId?: string;
+                  expectedVersion?: number;
+                  reply?: string;
+                };
+              };
             };
+            if (treeMode) {
+              const id = command.input.path.id,
+                root = treeNodes.get(id)?.rootId;
+              assert.ok(root);
+              const ack = (receipt: unknown) =>
+                stream.write(
+                  frame(
+                    1,
+                    encoded({
+                      type: "ack",
+                      requestId: command.requestId,
+                      operationId: command.input.operationId,
+                      receipt,
+                    }),
+                  ),
+                );
+              if (command.type === "conversation.subscribe") {
+                const roots = treeStreams.get(stream) ?? new Set<string>();
+                roots.add(root);
+                treeStreams.set(stream, roots);
+                stream.once("close", () => treeStreams.delete(stream));
+                ack(treePage(root, command.input.query.after));
+              } else if (command.type === "tree.snapshot") ack(treeSnapshot(root));
+              else {
+                assert.equal(command.input.body?.requestId, command.requestId);
+                observations.treeCommands.push(command as unknown as Record<string, unknown>);
+                if (command.type === "tree.input") {
+                  assert.equal(command.input.body.content, "private duplex input");
+                  treeEvent("conversation-A", "tree.feedback", {
+                    nodeId: "child-A",
+                    parentId: "conversation-A",
+                    sourceSeq: 2,
+                    content: "private feedback",
+                  });
+                  treeEvent("conversation-B", "tree.feedback", {
+                    nodeId: "child-B",
+                    parentId: "conversation-B",
+                    sourceSeq: 2,
+                    content: "private feedback B",
+                  });
+                  treeEvent("conversation-A", "tree.request", {
+                    requestId: "typed-request-A",
+                    nodeId: "child-A",
+                    activeGeneration: 1,
+                    objectId: "held-task-A",
+                    expectedVersion: 1,
+                    kind: "continuation",
+                    allowed: ["resume"],
+                    operationDigest: null,
+                  });
+                } else if (command.type === "tree.reply") {
+                  assert.equal(command.input.body.pendingRequestId, "typed-request-A");
+                  assert.equal(command.input.body.expectedVersion, 1);
+                  assert.equal(command.input.body.reply, "resume");
+                  treeEvent(root, "tree.request.resolved", {
+                    requestId: "typed-request-A",
+                    nodeId: id,
+                    resolution: "replied",
+                  });
+                } else assert.equal(command.type, "tree.control");
+                ack({
+                  requestId: command.requestId,
+                  operationId: `operation-${command.requestId}`,
+                  node: treeNodes.get(id),
+                  admission: null,
+                });
+              }
+              continue;
+            }
             const after = command.input.query.after;
             assert.deepEqual(command, {
               type: "conversation.subscribe",
@@ -427,6 +640,9 @@ export async function pythonPeer() {
     endpoint,
     observations,
     failures,
+    enableTrees: () => {
+      treeMode = true;
+    },
     setFault: (value: Fault) => {
       fault = value;
     },
