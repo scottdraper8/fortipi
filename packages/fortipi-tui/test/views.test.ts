@@ -66,6 +66,70 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
     await wait(() => controller.connection === "offline");
     terminal.key("/reconnect\r");
     await wait(() => controller.connection === "online");
+    terminal.key("/tree conv_1 conv_B\r");
+    await wait(() => controller.treeConnection === "online" && controller.tree.nodes.size === 2);
+    terminal.key("\u001b[Z");
+    terminal.key(
+      "/tree-actions events.read,conversations.read,trees.read,trees.launch,conversations.create,trees.input,messages.submit,conversations.steer,trees.control,tasks.cancel,trees.reply,tasks.resume,approvals.decide\r",
+    );
+    await wait(
+      () =>
+        controller.treeConnection === "online" && controller.treeActions.includes("trees.launch"),
+    );
+    terminal.key("/focus conv_B\r");
+    await wait(() => controller.tree.focused === "conv_B" && controller.view === "tree");
+    terminal.key("/launch keyboard child\r");
+    await wait(() => service.treeCommands.some((c) => c.type === "tree.launch"));
+    const child = [...service.treeNodes.values()].find((n) => n.parentId === "conv_B")!;
+    await wait(() => controller.tree.nodes.has(child.nodeId));
+    service.treeEvent("conv_B", "tree.feedback", {
+      nodeId: child.nodeId,
+      parentId: "conv_B",
+      sourceSeq: 1,
+      content: "safe\u001b]52;c;hidden\u0007 feedback",
+    });
+    await wait(() => controller.tree.unread.get(child.nodeId) === 1);
+    terminal.key(`/focus ${child.nodeId}\r`);
+    await wait(() => controller.tree.focused === child.nodeId && controller.view === "tree");
+    assert(content(controller).includes("safe feedback"));
+    assert(!content(controller).includes("hidden"));
+    const beforeClose = service.treeCommands.filter(
+      (c) => c.type === "tree.control" && c.input.body.action === "close",
+    ).length;
+    terminal.key("/close-tree\r");
+    await wait(() => controller.detail.includes(`Close subtree ${child.nodeId}`));
+    assert(content(controller).includes(`Close subtree ${child.nodeId}`));
+    assert.equal(
+      service.treeCommands.filter(
+        (c) => c.type === "tree.control" && c.input.body.action === "close",
+      ).length,
+      beforeClose,
+    );
+    terminal.key("/close-tree cancel\r");
+    await wait(() => controller.notice.includes("preview cancelled"));
+    terminal.key("/close-tree\r");
+    await wait(() => controller.notice.includes("explicit named confirmation required"));
+    const confirm = controller.detail
+      .split("\n")
+      .find((line) => line.startsWith("/close-tree confirm "))!;
+    assert(confirm.includes(child.nodeId));
+    terminal.key("/focus conv_1\r");
+    await wait(() => controller.tree.focused === "conv_1" && controller.view === "tree");
+    terminal.key(`${confirm}\r`);
+    await wait(() => controller.tree.nodes.get(child.nodeId)?.state === "closing");
+    assert(content(controller).includes("closing"));
+    assert.equal(service.treeNodes.get("conv_1")!.state, "open");
+    const closeCount = service.treeCommands.filter(
+      (c) => c.type === "tree.control" && c.input.body.action === "close",
+    ).length;
+    terminal.key("/detach\r");
+    await wait(() => controller.treeConnection === "offline");
+    assert.equal(
+      service.treeCommands.filter(
+        (c) => c.type === "tree.control" && c.input.body.action === "close",
+      ).length,
+      closeCount,
+    );
     const entered = Promise.withResolvers<void>();
     const artifact = Promise.withResolvers<Uint8Array>();
     let artifactSignal: AbortSignal | undefined;

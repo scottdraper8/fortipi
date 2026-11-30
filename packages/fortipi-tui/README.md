@@ -132,3 +132,44 @@ clipboard timeout checks run on real local files/processes. Windows ACL behavior
 installed packs, genuine Worker recovery, browser Origin enforcement and deployed/
 PTY acceptance require the respective real environments. A fixture pass never
 substitutes for those release gates.
+
+`/tree ROOT [ROOT ...]` attaches the public duplex tree session. The tree shows
+parent/child nesting, lifetime and active-turn generations, unread feedback and
+pending typed requests. `/focus NODE` changes the conversation in the composer
+without detaching the other roots. Snapshots follow bounded pages; a partial tree
+is explicitly labelled and can be refreshed with `/tree-refresh ROOT`.
+
+Tree sessions start with read permissions. `/tree-actions ACTION,ACTION,...`
+requests an exact action ceiling, subject to the application's existing grants;
+it does not grant permissions. Mutations require both their tree permission and
+ordinary action (for example `trees.launch,conversations.create`). Include
+`events.read,conversations.read,trees.read` for the live view. The help screen
+lists the finite permissions and commands.
+
+- `/launch TITLE` creates a child of the captured focused node.
+- `/queue TEXT` queues input; `/steer TEXT` targets the captured current turn.
+- `/interrupt` interrupts that turn while preserving descendants.
+- `/close-tree` previews the named focused subtree and sends no close. Use the
+  displayed `/close-tree confirm NODE REQUEST` to confirm that exact preview,
+  or `/close-tree cancel`. Changing focus cannot retarget the confirmation;
+  changed authority or node generations require a new preview. Once confirmed,
+  it remains **closing** until the server settles it. Sibling trees stay attached.
+- `/detach`, disconnect and terminal exit end only the local attachment.
+- `/tree-prompts` displays correlated requests; choose a request to review it,
+  then `/tree-reply REQUEST CHOICE [TEXT]` uses one of its advertised choices.
+  Approval replies show and refetch the complete approval context.
+
+Protected profile files retain only scoped public IDs, generations, digests,
+receipt summaries and cursor observations. They never store message/title text
+or credential contents in tree recovery state. A new process takes fresh
+snapshots and does not replay mutations. `/tree-intents` lists tracked actions;
+`/tree-retry REQUEST [ORIGINAL TEXT]` explicitly retries the original identity
+after verifying its scope and text digest. `/tree-forget REQUEST` removes local
+tracking only, without cancelling server work. Changed authority or a stale
+generation is shown as a refusal rather than a request with a new identity.
+
+The controller and keyboard tree cases use the actual public SDK and native local
+HTTP/WebSocket transport. Their service models receipts and public events, but
+omits backend authorization, Pi execution and backend durability. Controller
+recreation exercises local metadata recovery; real process crash, independent
+public clients and installed terminal behavior remain integration requirements.

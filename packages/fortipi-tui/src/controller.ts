@@ -1,7 +1,25 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { ConnectionStatus, CursorScope, Subscription } from "fortipi-client/node";
-import { cursorScopeKey, type FortiPiClient, FortiPiError } from "fortipi-client/node";
+import type {
+  ConnectionStatus,
+  CursorScope,
+  Subscription,
+  TreeCommand,
+  TreeIntent,
+  TreeNode,
+  TreePendingRequest,
+  TreeReceipt,
+  TreeReply,
+  TreeSession,
+  TreeSnapshot,
+  TreeStreamAction,
+} from "fortipi-client/node";
+import {
+  cursorScopeKey,
+  type FortiPiClient,
+  FortiPiError,
+  TreeCommandError,
+} from "fortipi-client/node";
 import type {
   AdmissionReceipt,
   Agent,
@@ -16,7 +34,22 @@ import type {
   WorkspaceTransaction,
 } from "fortipi-contract";
 import { canonicalJson } from "fortipi-contract";
-import { Projection } from "./projection.js";
+import { treeReadPermissions } from "./keys.js";
+import {
+  type TreeRecoveryState,
+  type TreeStateStore,
+  type TreeStoredIntent,
+  validTreeRecoveryState,
+} from "./profiles.js";
+import { Projection, TreeProjection } from "./projection.js";
+
+export interface ControllerOptions {
+  treeState?: TreeStateStore;
+}
+async function hashText(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export type View =
   | "conversation"
@@ -28,7 +61,10 @@ export type View =
   | "workspace"
   | "ids"
   | "help"
-  | "profiles";
+  | "profiles"
+  | "tree"
+  | "tree-prompts"
+  | "tree-intents";
 export interface Choice {
   id: string;
   title: string;
@@ -36,6 +72,11 @@ export interface Choice {
 export class Controller {
   client: FortiPiClient;
   projection = new Projection();
+  readonly tree = new TreeProjection();
+  readonly treeIntents = new Map<string, TreeStoredIntent>();
+  treeConnection: ConnectionStatus = "offline";
+  treeActions: readonly TreeStreamAction[] = treeReadPermissions;
+  treeRoots: string[] = [];
   connection: ConnectionStatus = "offline";
   view: View = "conversation";
   choices: Choice[] = [];
@@ -62,8 +103,33 @@ export class Controller {
     | { conversationId: string; kind: "send" | "steer"; body: MessageSubmit }
     | undefined;
   private readonly listeners = new Set<() => void>();
-  constructor(client: FortiPiClient) {
+  private treeSession: TreeSession | undefined;
+  private treeEpoch = 0;
+  private treeAuthorityEpoch = 0;
+  private treeAgent: string | undefined;
+  private treeIdentity: TicketIdentity | undefined;
+  private readonly treeCheckpoints = new Map<string, Projection>();
+  private readonly treeCursors = new Map<string, number>();
+  private readonly treeScopes = new Map<string, CursorScope>();
+  private readonly treeCommands = new Map<string, TreeCommand>();
+  private treeStore: TreeStateStore | undefined;
+  private treeSaved: readonly TreeRecoveryState[] = [];
+  private treeWrites = Promise.resolve();
+  private selectedTreeRequest: TreePendingRequest | undefined;
+  private selectedTreeApproval: Approval | undefined;
+  private treeClosePreview:
+    | {
+        node: TreeNode;
+        session: TreeSession;
+        intent: TreeIntent;
+        epoch: number;
+        authority: number;
+        scopeKey: string;
+      }
+    | undefined;
+  constructor(client: FortiPiClient, options: ControllerOptions = {}) {
     this.client = client;
+    this.treeStore = options.treeState;
   }
   listen(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -101,6 +167,20 @@ export class Controller {
     return this.generation;
   }
   changeClient(client: FortiPiClient): void {
+    this.stopTrees();
+    this.tree.clear();
+    this.treeIntents.clear();
+    this.treeCommands.clear();
+    this.treeCheckpoints.clear();
+    this.treeScopes.clear();
+    this.treeCursors.clear();
+    this.treeRoots = [];
+    this.treeAgent = undefined;
+    this.treeIdentity = undefined;
+    this.selectedTreeRequest = undefined;
+    this.selectedTreeApproval = undefined;
+    this.treeSaved = [];
+    this.treeActions = treeReadPermissions;
     this.resetSelection();
     this.client = client;
     this.projection = new Projection();
@@ -180,6 +260,8 @@ export class Controller {
       await this.browse("conversations");
     } else if (this.view === "conversations") await this.open(id, this.agentId);
     else if (this.view === "approvals") await this.approval(id);
+    else if (this.view === "tree") await this.focusTree(id);
+    else if (this.view === "tree-prompts") await this.treePrompt(id);
   }
   async create(title = "New conversation"): Promise<void> {
     if (!this.agentId) throw new FortiPiError("select_agent");
@@ -193,6 +275,18 @@ export class Controller {
   }
   async open(conversationId: string, agentId = this.agentId): Promise<void> {
     if (!agentId) throw new FortiPiError("select_agent");
+    if (this.treeAgent && this.treeAgent !== agentId) {
+      await this.detachTrees();
+      this.tree.clear();
+      this.treeRoots = [];
+      this.treeAgent = undefined;
+      this.treeCheckpoints.clear();
+      this.treeScopes.clear();
+      this.treeCursors.clear();
+      this.treeIdentity = undefined;
+      this.treeIntents.clear();
+      this.treeCommands.clear();
+    }
     this.resetSelection();
     this.agentId = agentId;
     this.choices = [];
@@ -336,6 +430,7 @@ export class Controller {
     if (current()) this.cursorScope = subscription.scope;
   }
   async disconnect(): Promise<void> {
+    if (this.treeSession) await this.detachTrees();
     const epoch = ++this.connectionEpoch;
     this.live.abort();
     const subscription = this.subscription;
@@ -349,9 +444,13 @@ export class Controller {
     this.changed();
   }
   async reconnect(): Promise<void> {
+    if (this.treeRoots.length && !this.treeSession) await this.watchTrees();
+    if (!this.conversationId) return;
     await this.connect(true);
   }
   async resnapshot(): Promise<void> {
+    if (this.treeRoots.length) await this.watchTrees(undefined, this.treeActions, false);
+    if (!this.conversationId) return;
     await this.connect(false);
   }
   async send(kind: "send" | "steer" = "send"): Promise<AdmissionReceipt> {
@@ -618,6 +717,637 @@ export class Controller {
     }
     this.changed();
   }
+  setTreeStore(store: TreeStateStore): void {
+    this.treeStore = store;
+    this.treeSaved = [];
+  }
+  private stopTrees(): void {
+    this.treeClosePreview = undefined;
+    this.treeEpoch++;
+    this.treeSession?.detach();
+    this.treeSession = undefined;
+    this.treeConnection = "offline";
+  }
+  async detachTrees(): Promise<void> {
+    const session = this.treeSession;
+    for (const root of this.treeRoots) {
+      const scope = session?.scope(root);
+      if (scope) this.treeScopes.set(root, scope);
+    }
+    this.stopTrees();
+    await session?.done.catch(() => {});
+    this.notice = "Detached locally; durable roots and descendants remain open";
+    await this.saveTreeState();
+    this.changed();
+  }
+  private async saveTreeState(): Promise<void> {
+    const identity = this.treeIdentity,
+      agentId = this.treeAgent;
+    if (!this.treeStore || !identity || !agentId || !this.treeRoots.length) return;
+    const state: TreeRecoveryState = {
+      version: 1,
+      origin: this.client.http.origin,
+      agentId,
+      deploymentId: identity.deploymentId,
+      principalId: identity.principalId,
+      roots: [...this.treeRoots],
+      actions: [...this.treeActions],
+      ...(this.tree.focused ? { focusId: this.tree.focused } : {}),
+      cursors: [...this.treeCursors].map(([rootId, after]) => ({ rootId, after })),
+      pending: structuredClone([...this.treeIntents.values()]),
+    };
+    if (!validTreeRecoveryState(state)) throw new FortiPiError("invalid_tree_recovery");
+    const store = this.treeStore;
+    const write = this.treeWrites.catch(() => {}).then(() => store.write(state));
+    this.treeWrites = write;
+    await write;
+  }
+  async flushTreeState(): Promise<void> {
+    await this.treeWrites;
+  }
+  async restoreTrees(): Promise<boolean> {
+    this.treeSaved = (await this.treeStore?.read()) ?? [];
+    if (!this.treeSaved.every(validTreeRecoveryState))
+      throw new FortiPiError("invalid_tree_recovery");
+    const saved = this.treeSaved
+      .filter(
+        (state) =>
+          state.origin === this.client.http.origin &&
+          (!this.agentId || state.agentId === this.agentId),
+      )
+      .at(-1);
+    if (!saved) return false;
+    this.agentId = saved.agentId;
+    // Persisted cursors are observations only: a new process has no applied projection.
+    await this.watchTrees(saved.roots, saved.actions, false);
+    if (saved.focusId && this.tree.nodes.has(saved.focusId)) await this.focusTree(saved.focusId);
+    this.notice = "Reattached by public IDs; pending actions require explicit retry";
+    this.changed();
+    return true;
+  }
+  async watchTrees(
+    rootIds?: readonly string[],
+    actions: readonly TreeStreamAction[] = this.treeActions,
+    retain = true,
+  ): Promise<void> {
+    const agentId = this.agentId;
+    if (!agentId) throw new FortiPiError("select_agent");
+    const roots = rootIds
+      ? [...rootIds]
+      : this.treeRoots.length
+        ? [...this.treeRoots]
+        : this.conversationId
+          ? [this.tree.nodes.get(this.conversationId)?.rootId ?? this.conversationId]
+          : [];
+    if (!roots.length) throw new FortiPiError("select_conversation");
+    const changedScope =
+      this.treeAgent !== agentId ||
+      canonicalJson(this.treeRoots) !== canonicalJson(roots) ||
+      canonicalJson(this.treeActions) !== canonicalJson(actions);
+    for (const root of this.treeRoots) {
+      const scope = this.treeSession?.scope(root);
+      if (scope) this.treeScopes.set(root, scope);
+    }
+    this.stopTrees();
+    if (changedScope) {
+      this.tree.clear();
+      this.treeCheckpoints.clear();
+      this.treeScopes.clear();
+      this.treeCursors.clear();
+    }
+    if (this.treeAgent !== agentId) {
+      this.treeIntents.clear();
+      this.treeCommands.clear();
+      this.treeIdentity = undefined;
+    }
+    this.treeAgent = agentId;
+    const epoch = this.treeEpoch,
+      client = this.client;
+    this.treeRoots = roots;
+    this.treeActions = [...actions];
+    if (!this.treeSaved.length) this.treeSaved = (await this.treeStore?.read()) ?? [];
+    if (epoch !== this.treeEpoch || client !== this.client) return;
+    const current = () => epoch === this.treeEpoch && client === this.client;
+    let attached = false;
+    let identityIssue: FortiPiError | undefined;
+    const session = client.trees.connect({
+      agentId,
+      roots: roots.map((rootId) => {
+        const scope = this.treeScopes.get(rootId),
+          checkpoint = this.treeCheckpoints.get(rootId);
+        return {
+          rootId,
+          ...(retain && scope && checkpoint ? { after: checkpoint.cursor, scope } : {}),
+        };
+      }),
+      actions,
+      onIdentity: (identity) => {
+        if (!current()) return;
+        if (identity.role !== "client") {
+          this.tree.clear();
+          this.treeIntents.clear();
+          this.treeCommands.clear();
+          this.ticketIdentity = undefined;
+          this.selectedTreeRequest = undefined;
+          this.selectedTreeApproval = undefined;
+          this.treeClosePreview = undefined;
+          identityIssue = new FortiPiError("application_credential_required");
+          throw identityIssue;
+        }
+        if (
+          this.treeIdentity &&
+          canonicalJson({ ...this.treeIdentity, credentialExpiresAt: null }) !==
+            canonicalJson({ ...identity, credentialExpiresAt: null })
+        ) {
+          this.treeAuthorityEpoch++;
+          this.tree.clear();
+          this.treeCheckpoints.clear();
+          this.treeScopes.clear();
+          this.treeCursors.clear();
+          this.treeIntents.clear();
+          this.treeCommands.clear();
+          this.selectedTreeRequest = undefined;
+          this.selectedTreeApproval = undefined;
+        }
+        this.treeIdentity = identity;
+        this.ticketIdentity = identity;
+        const saved = this.treeSaved.find(
+          (state) =>
+            state.origin === client.http.origin &&
+            state.agentId === agentId &&
+            state.deploymentId === identity.deploymentId &&
+            state.principalId === identity.principalId,
+        );
+        if (saved && !this.treeIntents.size)
+          for (const item of saved.pending)
+            this.treeIntents.set(item.requestId, {
+              ...structuredClone(item),
+              status: item.status === "pending" ? "uncertain" : item.status,
+            });
+        this.changed();
+      },
+      onSnapshot: (rootId, snapshot) => {
+        if (!current()) return;
+        const projection = new Projection();
+        projection.replace(snapshot);
+        this.treeCheckpoints.set(rootId, projection);
+        this.treeCursors.set(rootId, snapshot.lastEventSeq);
+        this.changed();
+      },
+      onEvent: (rootId, event) => {
+        if (!current()) return;
+        this.treeCheckpoints.get(rootId)?.apply(event);
+        this.tree.apply(event);
+        if (this.view === "tree") this.treeChoices();
+        this.changed();
+      },
+      onCursor: async (rootId, after) => {
+        if (!current()) return;
+        this.treeCursors.set(rootId, after);
+        await this.saveTreeState();
+      },
+      onStatus: (status, error) => {
+        if (!current()) return;
+        this.treeConnection = status;
+        if (error) this.report(error);
+        if (status === "online" && attached)
+          void this.refreshTrees().catch((error) => {
+            if (current()) this.report(error);
+          });
+        this.changed();
+      },
+    });
+    this.treeSession = session;
+    void session.done.catch((error) => {
+      if (current()) this.report(identityIssue ?? error);
+    });
+    try {
+      await session.ready;
+    } catch (error) {
+      throw identityIssue ?? error;
+    }
+    if (!current()) return;
+    attached = true;
+    for (const root of roots) {
+      const scope = session.scope(root);
+      if (scope) this.treeScopes.set(root, scope);
+    }
+    await this.refreshTrees();
+    this.showTree();
+    await this.saveTreeState();
+  }
+  async refreshTrees(rootId?: string): Promise<void> {
+    const session = this.treeSession,
+      epoch = this.treeEpoch;
+    if (!session) throw new FortiPiError("tree_detached");
+    for (const root of rootId ? [rootId] : this.treeRoots) {
+      const pages: TreeSnapshot[] = [],
+        seen = new Set<string>();
+      let token: string | undefined;
+      for (let count = 0; count < 10; count++) {
+        const page = await session.snapshot(root, {
+          limit: 100,
+          ...(token ? { pageToken: token } : {}),
+        });
+        if (epoch !== this.treeEpoch || session !== this.treeSession) return;
+        pages.push(page);
+        if (!page.hasMore) break;
+        if (!page.nextAfter || seen.has(page.nextAfter))
+          throw new FortiPiError("invalid_pagination");
+        seen.add(page.nextAfter);
+        token = page.nextAfter;
+      }
+      this.tree.replace(root, pages);
+      if (pages.at(-1)?.hasMore)
+        this.notice = "Tree paging paused after 1000 nodes; narrow the selected root";
+    }
+    if (!this.tree.focused || !this.tree.nodes.has(this.tree.focused)) {
+      const first = this.treeRoots[0];
+      if (first && this.tree.nodes.has(first)) this.tree.focus(first);
+    }
+    if (this.view === "tree") this.treeChoices();
+    this.changed();
+  }
+  private treeChoices(): void {
+    this.choices = this.tree.rows().map(({ node, depth, unread, waiting }) => ({
+      id: node.nodeId,
+      title: `${"  ".repeat(depth)}${this.tree.focused === node.nodeId ? "> " : ""}${node.nodeId} ${node.state} g${node.generation}/${node.activeGeneration}${unread ? ` +${unread} feedback` : ""}${waiting ? ` ${waiting} request(s)` : ""}`,
+    }));
+  }
+  showTree(): void {
+    this.view = "tree";
+    this.treeChoices();
+    this.changed();
+  }
+  async focusTree(nodeId: string): Promise<void> {
+    const node = this.tree.nodes.get(nodeId);
+    if (!node) throw new FortiPiError("tree_node_required");
+    this.tree.focus(nodeId);
+    const opening = this.open(nodeId, node.agentId);
+    const generation = this.generation;
+    await opening;
+    if (generation === this.generation) {
+      this.showTree();
+      await this.saveTreeState();
+    }
+  }
+  showTreePrompts(): void {
+    this.view = "tree-prompts";
+    this.choices = [...this.tree.pending.values()].map((p) => ({
+      id: p.requestId,
+      title: `${p.nodeId} ${p.kind}: ${p.allowed.join(" / ")} (v${p.expectedVersion})`,
+    }));
+    this.detail =
+      "Choose a typed request; /tree-reply REQUEST CHOICE [text]. Only its listed choices are valid.";
+    this.changed();
+  }
+  async treePrompt(requestId: string): Promise<void> {
+    const request = this.tree.pending.get(requestId);
+    if (!request) throw new FortiPiError("tree_request_unavailable");
+    const captured = structuredClone(request),
+      epoch = this.treeEpoch,
+      authority = this.treeAuthorityEpoch;
+    const approval =
+      request.kind === "approval" ? await this.client.approvals.get(request.objectId) : undefined;
+    if (
+      epoch !== this.treeEpoch ||
+      authority !== this.treeAuthorityEpoch ||
+      this.tree.pending.get(requestId) !== request
+    )
+      throw new FortiPiError("tree_request_stale");
+    this.selectedTreeRequest = captured;
+    this.selectedTreeApproval = approval;
+    this.view = "tree-prompts";
+    this.detail = JSON.stringify({ request: captured, ...(approval ? { approval } : {}) }, null, 2);
+    this.changed();
+  }
+  showTreeIntents(): void {
+    this.view = "tree-intents";
+    this.choices = [];
+    this.detail =
+      [...this.treeIntents.values()]
+        .map(
+          (p) =>
+            `${p.requestId} ${p.nodeId} ${p.kind} g${p.generation}/${p.activeGeneration}: ${p.status}${p.receipt ? ` receipt ${p.receipt.operationId} (${p.receipt.state})` : ""}`,
+        )
+        .join("\n") || "No tracked tree actions";
+    this.detail +=
+      "\nRetry is explicit and keeps the original IDs and generations. Restored message/title text must match its digest.";
+    this.changed();
+  }
+  async forgetTreeIntent(requestId: string): Promise<void> {
+    this.treeIntents.delete(requestId);
+    this.treeCommands.delete(requestId);
+    await this.saveTreeState();
+    this.notice = "Local tracking removed; server work was not cancelled";
+    this.showTreeIntents();
+  }
+  private treeTarget(): TreeNode {
+    const node = this.tree.focused ? this.tree.nodes.get(this.tree.focused) : undefined;
+    if (!node) throw new FortiPiError("tree_node_required");
+    return structuredClone(node);
+  }
+  private treeCapability(...actions: TreeStreamAction[]): void {
+    if (actions.some((action) => !this.treeActions.includes(action)))
+      throw new FortiPiError("tree_action_not_enabled");
+  }
+  private async runTreeIntent(
+    node: TreeNode,
+    intent: TreeIntent,
+    beforeSend?: () => void,
+  ): Promise<TreeReceipt> {
+    const session = this.treeSession,
+      epoch = this.treeEpoch,
+      authorityEpoch = this.treeAuthorityEpoch,
+      scope = session?.scope(node.rootId);
+    if (!session || !scope) throw new FortiPiError("tree_detached");
+    const command = intent.command,
+      body = command.input.body;
+    const kind: TreeStoredIntent["kind"] =
+      command.type === "tree.launch"
+        ? "launch"
+        : command.type === "tree.input"
+          ? command.input.body.mode
+          : command.type === "tree.control"
+            ? command.input.body.action
+            : "reply";
+    const record: TreeStoredIntent = {
+      requestId: body.requestId,
+      rootId: node.rootId,
+      nodeId: node.nodeId,
+      kind,
+      generation: body.expectedGeneration,
+      activeGeneration:
+        "expectedActiveGeneration" in body ? body.expectedActiveGeneration : node.activeGeneration,
+      digest: await hashText(canonicalJson(command)),
+      scopeDigest: await hashText(cursorScopeKey(scope)),
+      status: "pending",
+      ...(command.type === "tree.reply"
+        ? {
+            pendingRequestId: command.input.body.pendingRequestId,
+            expectedVersion: command.input.body.expectedVersion,
+            reply: command.input.body.reply,
+          }
+        : {}),
+    };
+    if (
+      epoch !== this.treeEpoch ||
+      authorityEpoch !== this.treeAuthorityEpoch ||
+      session !== this.treeSession
+    )
+      throw new FortiPiError("aborted");
+    beforeSend?.();
+    if (!this.treeIntents.has(record.requestId) && this.treeIntents.size >= 32)
+      throw new FortiPiError("tree_intent_tracking_full");
+    this.treeIntents.set(record.requestId, record);
+    this.treeCommands.set(record.requestId, command);
+    await this.saveTreeState(); // Intent identity is durable before sending; no user text is persisted.
+    if (
+      epoch !== this.treeEpoch ||
+      authorityEpoch !== this.treeAuthorityEpoch ||
+      session !== this.treeSession
+    )
+      throw new FortiPiError("aborted");
+    try {
+      beforeSend?.();
+      const receipt = await intent.send();
+      if (
+        epoch === this.treeEpoch &&
+        authorityEpoch === this.treeAuthorityEpoch &&
+        session === this.treeSession
+      ) {
+        record.status = "accepted";
+        record.receipt = {
+          operationId: receipt.operationId,
+          nodeId: receipt.node.nodeId,
+          state: receipt.node.state,
+          taskId: receipt.admission?.taskId ?? null,
+        };
+        this.tree.node(receipt.node);
+        this.notice =
+          kind === "close"
+            ? `Close accepted for ${node.nodeId}; ${receipt.node.state}. Descendants remain visible until settled.`
+            : `${kind} accepted for ${node.nodeId}: ${receipt.operationId}`;
+        await this.saveTreeState();
+        if (this.view === "tree") this.treeChoices();
+        this.changed();
+      }
+      return receipt;
+    } catch (error) {
+      if (
+        epoch === this.treeEpoch &&
+        authorityEpoch === this.treeAuthorityEpoch &&
+        session === this.treeSession
+      ) {
+        record.status =
+          error instanceof TreeCommandError && error.uncertain
+            ? "uncertain"
+            : error instanceof FortiPiError &&
+                (error.code === "conflict" || error.code === "tree_close_confirmation_stale")
+              ? "stale"
+              : "denied";
+        await this.saveTreeState();
+        if (error instanceof FortiPiError && error.code === "conflict")
+          await this.refreshTrees(node.rootId).catch(() => {});
+        this.report(error);
+        this.changed();
+      }
+      throw error;
+    }
+  }
+  async launchTree(title: string): Promise<TreeReceipt> {
+    this.treeCapability("trees.launch", "conversations.create");
+    const node = this.treeTarget();
+    if (!this.treeSession) throw new FortiPiError("tree_detached");
+    return this.runTreeIntent(node, this.treeSession.launch(node, title));
+  }
+  async inputTree(text: string, mode: "queue" | "steer" = "queue"): Promise<TreeReceipt> {
+    this.treeCapability(
+      "trees.input",
+      mode === "steer" ? "conversations.steer" : "messages.submit",
+    );
+    const node = this.treeTarget();
+    if (!this.treeSession) throw new FortiPiError("tree_detached");
+    const intent = this.treeSession.input(node, text, mode);
+    this.composer = "";
+    try {
+      return await this.runTreeIntent(node, intent);
+    } catch (error) {
+      if (this.tree.focused === node.nodeId && !this.composer) this.composer = text;
+      throw error;
+    }
+  }
+  async controlTree(action: "interrupt" | "close"): Promise<TreeReceipt> {
+    if (action === "close") throw new FortiPiError("tree_close_confirmation_required");
+    this.treeCapability("trees.control", "tasks.cancel");
+    const node = this.treeTarget();
+    if (!this.treeSession) throw new FortiPiError("tree_detached");
+    return this.runTreeIntent(node, this.treeSession.interrupt(node));
+  }
+  previewTreeClose(): { nodeId: string; requestId: string } {
+    this.treeCapability("trees.control", "tasks.cancel");
+    const node = this.treeTarget(),
+      session = this.treeSession;
+    const scope = session?.scope(node.rootId);
+    if (!session || !scope) throw new FortiPiError("tree_detached");
+    const intent = session.closeTree(node);
+    this.treeClosePreview = {
+      node,
+      session,
+      intent,
+      epoch: this.treeEpoch,
+      authority: this.treeAuthorityEpoch,
+      scopeKey: cursorScopeKey(scope),
+    };
+    const requestId = intent.command.requestId;
+    this.detail = `Close subtree ${node.nodeId} (root ${node.rootId}, lifetime ${node.generation}, turn ${node.activeGeneration}).\nThis closes this node and ALL its descendants, including children still starting. Other subtrees are unaffected.\nNo close has been sent. Confirm this exact preview with:\n/close-tree confirm ${node.nodeId} ${requestId}\nOr /close-tree cancel. Detach and terminal exit do not confirm.`;
+    this.notice = `Close preview for subtree ${node.nodeId}; explicit named confirmation required`;
+    this.view = "tree-intents";
+    this.choices = [];
+    this.changed();
+    return { nodeId: node.nodeId, requestId };
+  }
+  cancelTreeClose(): void {
+    const pending = this.treeClosePreview !== undefined;
+    this.treeClosePreview = undefined;
+    this.notice = pending
+      ? "Close preview cancelled; no close sent"
+      : "No pending close preview; previously confirmed actions are unchanged";
+    this.showTree();
+  }
+  async confirmTreeClose(nodeId: string, requestId: string): Promise<TreeReceipt> {
+    const preview = this.treeClosePreview;
+    if (!preview) throw new FortiPiError("tree_close_confirmation_required");
+    if (nodeId !== preview.node.nodeId || requestId !== preview.intent.command.requestId)
+      throw new FortiPiError("tree_close_confirmation_mismatch");
+    const valid = () => {
+      const node = this.tree.nodes.get(nodeId),
+        scope = this.treeSession?.scope(preview.node.rootId);
+      if (
+        preview.session !== this.treeSession ||
+        preview.epoch !== this.treeEpoch ||
+        preview.authority !== this.treeAuthorityEpoch ||
+        !scope ||
+        cursorScopeKey(scope) !== preview.scopeKey ||
+        !node ||
+        canonicalJson(node) !== canonicalJson(preview.node)
+      )
+        throw new FortiPiError("tree_close_confirmation_stale");
+    };
+    valid();
+    this.treeClosePreview = undefined;
+    this.showTree();
+    return this.runTreeIntent(preview.node, preview.intent, valid);
+  }
+  async replyTree(
+    requestId: string,
+    reply: TreeReply["reply"],
+    content = "",
+  ): Promise<TreeReceipt> {
+    this.treeCapability(
+      "trees.reply",
+      reply === "resume"
+        ? "tasks.resume"
+        : reply === "next-submit"
+          ? "messages.submit"
+          : "approvals.decide",
+    );
+    const request = this.tree.pending.get(requestId),
+      node = request ? this.tree.nodes.get(request.nodeId) : undefined;
+    if (!request || !node || !this.treeSession) throw new FortiPiError("tree_request_unavailable");
+    const captured = structuredClone(node),
+      selected = structuredClone(request),
+      session = this.treeSession,
+      epoch = this.treeEpoch,
+      authority = this.treeAuthorityEpoch;
+    if (request.kind === "approval") {
+      const shown = this.selectedTreeApproval;
+      if (!shown || this.selectedTreeRequest?.requestId !== requestId) {
+        await this.treePrompt(requestId);
+        throw new FortiPiError("review_tree_approval");
+      }
+      const current = await this.client.approvals.get(request.objectId);
+      if (
+        epoch !== this.treeEpoch ||
+        authority !== this.treeAuthorityEpoch ||
+        session !== this.treeSession ||
+        this.tree.pending.get(requestId) !== request ||
+        current.state !== "pending" ||
+        current.version !== selected.expectedVersion ||
+        current.operation.operationDigest !== selected.operationDigest ||
+        canonicalJson(current.operation) !== canonicalJson(shown.operation) ||
+        current.operation.expiresAt <= Date.now()
+      ) {
+        this.detail = JSON.stringify(current, null, 2);
+        this.changed();
+        throw new FortiPiError("tree_request_stale");
+      }
+    }
+    const intent = session.reply(captured, selected, reply, content);
+    return this.runTreeIntent(captured, intent);
+  }
+  async retryTree(requestId: string, text = ""): Promise<TreeReceipt> {
+    const record = this.treeIntents.get(requestId),
+      session = this.treeSession,
+      epoch = this.treeEpoch,
+      authority = this.treeAuthorityEpoch;
+    const node = record ? this.tree.nodes.get(record.nodeId) : undefined;
+    if (!record || !node || !session) throw new FortiPiError("tree_intent_unavailable");
+    if (record.kind === "close" && record.status !== "uncertain" && record.status !== "accepted")
+      throw new FortiPiError("tree_close_confirmation_required");
+    const scope = session.scope(record.rootId);
+    if (!scope || (await hashText(cursorScopeKey(scope))) !== record.scopeDigest)
+      throw new FortiPiError("tree_intent_scope_changed");
+    let command = this.treeCommands.get(requestId);
+    if (!command) {
+      const common = { requestId, expectedGeneration: record.generation },
+        active = { ...common, expectedActiveGeneration: record.activeGeneration };
+      const type =
+        record.kind === "launch"
+          ? "tree.launch"
+          : record.kind === "queue" || record.kind === "steer"
+            ? "tree.input"
+            : record.kind === "reply"
+              ? "tree.reply"
+              : "tree.control";
+      const operationId =
+        type === "tree.launch"
+          ? "launchSubagent"
+          : type === "tree.input"
+            ? "inputSubagent"
+            : type === "tree.reply"
+              ? "replySubagent"
+              : "controlSubagent";
+      const body =
+        record.kind === "launch"
+          ? { ...common, title: text }
+          : record.kind === "queue" || record.kind === "steer"
+            ? { ...active, mode: record.kind, content: text }
+            : record.kind === "reply"
+              ? {
+                  ...active,
+                  pendingRequestId: record.pendingRequestId!,
+                  expectedVersion: record.expectedVersion!,
+                  reply: record.reply!,
+                  content: text,
+                }
+              : { ...active, action: record.kind };
+      command = {
+        type,
+        requestId,
+        input: { operationId, path: { id: record.nodeId }, query: {}, body },
+      } as TreeCommand;
+    }
+    if ((await hashText(canonicalJson(command))) !== record.digest)
+      throw new FortiPiError("tree_intent_text_mismatch");
+    if (
+      epoch !== this.treeEpoch ||
+      authority !== this.treeAuthorityEpoch ||
+      session !== this.treeSession
+    )
+      throw new FortiPiError("tree_intent_scope_changed");
+    return this.runTreeIntent(structuredClone(node), session.intent(node, command));
+  }
   ids(): string {
     return [
       `origin ${this.client.http.origin}`,
@@ -632,6 +1362,16 @@ export class Controller {
       `agent ${this.agentId ?? "none"}`,
       `conversation ${this.conversationId ?? "none"}`,
       `cursor ${this.projection.cursor}`,
+      ...this.tree
+        .rows()
+        .map(
+          ({ node }) =>
+            `tree ${node.nodeId} root ${node.rootId} parent ${node.parentId ?? "none"} ${node.state} generation ${node.generation}/${node.activeGeneration}`,
+        ),
+      ...[...this.treeIntents.values()].map(
+        (item) =>
+          `tree intent ${item.requestId} ${item.nodeId} ${item.kind} ${item.status}${item.receipt ? ` receipt ${item.receipt.operationId}` : ""}`,
+      ),
       ...[...this.projection.tasks.keys()].map((id) => `task ${id}`),
       ...[...this.projection.jobs.keys()].map((id) => `job ${id}`),
       ...[...this.projection.approvals.keys()].map((id) => `approval ${id}`),
@@ -639,6 +1379,7 @@ export class Controller {
     ].join("\n");
   }
   close(): void {
+    this.stopTrees();
     this.resetSelection();
     this.connection = "closed";
     this.changed();

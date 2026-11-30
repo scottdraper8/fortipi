@@ -1,4 +1,5 @@
 import type { Controller } from "./controller.js";
+import { treePermissions } from "./keys.js";
 /** Remote text never supplies terminal controls, OSC links, bidi overrides or C1 controls. */
 export function sanitize(value: string): string {
   const output: string[] = [];
@@ -45,12 +46,47 @@ export function header(controller: Controller, profile: string, focus: string): 
   const task =
     state?.state === "waiting" ? `waiting: ${state.reason}` : (state?.state ?? "no conversation");
   return sanitize(
-    `FortiPi | ${profile} | ${controller.client.http.origin}\n${who}\n${controller.connection}${controller.projection.snapshot && controller.connection !== "online" ? " (stale)" : ""} | ${task} | ${controller.view} | focus ${focus}\n${controller.notice}${controller.pressure ? `\nCloudflare ${controller.pressure.resource}: ${controller.pressure.action}; ${controller.pressure.measurement} ${controller.pressure.scope.kind}; ${controller.pressure.reason}${controller.pressure.retryAt ? ` retry at ${controller.pressure.retryAt}` : ""}` : ""}`,
+    `FortiPi | ${profile} | ${controller.client.http.origin}\n${who}\n${controller.connection}${controller.projection.snapshot && controller.connection !== "online" ? " (stale)" : ""} | ${task} | ${controller.view} | focus ${focus}${controller.treeRoots.length ? ` | tree ${controller.treeConnection}${controller.treeConnection !== "online" ? " (stale)" : ""}` : ""}\n${controller.notice}${controller.pressure ? `\nCloudflare ${controller.pressure.resource}: ${controller.pressure.action}; ${controller.pressure.measurement} ${controller.pressure.scope.kind}; ${controller.pressure.reason}${controller.pressure.retryAt ? ` retry at ${controller.pressure.retryAt}` : ""}` : ""}`,
   );
 }
 export function content(controller: Controller): string {
   if (controller.view === "ids") return sanitize(controller.ids());
   if (controller.view === "help") return help;
+  if (controller.view === "tree") {
+    const tree = controller.tree,
+      node = tree.focused ? tree.nodes.get(tree.focused) : undefined;
+    const lines = [
+      "Durable tree — Enter or /focus selects a node. Feedback stays with its node.",
+      ...tree
+        .rows()
+        .map(
+          ({ node, depth, unread, waiting }) =>
+            `${"  ".repeat(depth)}${node.nodeId === tree.focused ? "> " : ""}${node.nodeId}: ${node.state} lifetime ${node.generation}, turn ${node.activeGeneration}${unread ? `; ${unread} unread` : ""}${waiting ? `; ${waiting} prompt(s)` : ""}`,
+        ),
+      "",
+      `Focused node: ${node?.nodeId ?? "none"}`,
+      "Launch child / Queue / Steer / Interrupt current turn / Close owned subtree / Detach local client",
+      `Requested actions: ${controller.treeActions.join(", ")}`,
+      "Close remains closing until the server settles it. Detach, terminal exit and network loss do not close agents.",
+    ];
+    if (node) {
+      for (const item of tree.feedback.get(node.nodeId) ?? [])
+        lines.push(`feedback ${item.sourceSeq} from ${item.nodeId}\n${item.content}`);
+      for (const pending of tree.pending.values())
+        if (pending.nodeId === node.nodeId)
+          lines.push(
+            `request ${pending.requestId} (${pending.kind}, v${pending.expectedVersion}): ${pending.allowed.join(" / ")}`,
+          );
+      if (controller.conversationId === node.nodeId)
+        for (const message of controller.projection.snapshot?.messages ?? [])
+          lines.push(`${message.role} [${message.messageId}]\n${message.content}`);
+    }
+    if (tree.more.size)
+      lines.push(
+        "Tree history is paged; current root view is partial. Narrow the root and refresh.",
+      );
+    return sanitize(lines.join("\n"));
+  }
   if (controller.view === "agents" || controller.view === "conversations")
     return sanitize(controller.searchProgress);
   if (controller.view !== "conversation") return sanitize(controller.detail);
@@ -79,6 +115,10 @@ export function content(controller: Controller): string {
 export const help = `Tab / Shift-Tab: cycle composer, list and transcript. Arrows / Enter: select. Escape: dismiss / stop search. PageUp / PageDown: output. Ctrl-C or /quit: exit.
 /agents [search]  /conversations [search]  /more  /new [title]  /open ID [AGENT]
 /steer text  /retry  /discard-intent  /task [ID]  /cancel [ID]  /resume ID continuation
+/tree [ROOT ...]  /tree-actions EXACT,PERMISSIONS  /focus NODE  /launch title  /queue text
+/interrupt  /close-tree  /detach  /tree-refresh [ROOT]  /tree-prompts
+/tree-reply REQUEST approve|reject|resume|next-submit [text]  /tree-intents  /tree-retry REQUEST [original text]  /tree-forget REQUEST
+Tree permissions (exact requested ceiling, subject to existing grants): ${treePermissions.join(",")}
 /approvals [ID]  /approve  /reject
 /reconcile [jobID]  /ack-unknown reason  /ack-failed reason  /discard-staging reason
 /accept-result reason  /new-job newJobID authorizationID reason

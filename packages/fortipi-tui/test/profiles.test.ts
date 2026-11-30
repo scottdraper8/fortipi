@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { applicationCredential, loadProfiles, saveProfiles } from "fortipi-tui";
+import {
+  applicationCredential,
+  loadProfiles,
+  type Profiles,
+  saveProfiles,
+  type TreeRecoveryState,
+} from "fortipi-tui";
 import { protectDirectory, writeProtected } from "../dist/credentials.js";
 
 void test("the actual TUI bin selects a private profiles file with default-home access denied", async () => {
@@ -90,6 +96,61 @@ void test("profiles and credentials use protected real files, bind origin and re
     };
     await saveProfiles(profiles, path);
     assert.deepEqual(await loadProfiles(path), profiles);
+    const recovery: TreeRecoveryState = {
+      version: 1,
+      origin: "https://example.test",
+      agentId: "agent_1",
+      deploymentId: "deployment_1",
+      principalId: "principal_1",
+      roots: ["root_A", "root_B"],
+      focusId: "child_A",
+      actions: ["events.read", "conversations.read", "trees.read"],
+      cursors: [{ rootId: "root_A", after: 19 }],
+      pending: [
+        {
+          requestId: "original_request",
+          rootId: "root_A",
+          nodeId: "child_A",
+          kind: "queue",
+          generation: 2,
+          activeGeneration: 3,
+          digest: "a".repeat(64),
+          scopeDigest: "b".repeat(64),
+          status: "uncertain",
+        },
+      ],
+    };
+    const persisted: Profiles = {
+      ...profiles,
+      profiles: [{ ...profiles.profiles[0]!, treeState: [recovery] }],
+    };
+    await saveProfiles(persisted, path);
+    assert.deepEqual((await loadProfiles(path)).profiles[0]!.treeState, [recovery]);
+    const unchanged = await readFile(path, "utf8");
+    const unsafe = structuredClone(persisted) as unknown as {
+      profiles: { treeState: unknown[] }[];
+    };
+    unsafe.profiles[0]!.treeState = [
+      {
+        ...recovery,
+        pending: [
+          {
+            ...recovery.pending[0]!,
+            content: "must-not-persist-user-text",
+            token: "must-not-persist-credential",
+          },
+        ],
+      },
+    ];
+    await assert.rejects(saveProfiles(unsafe as unknown as Profiles, path), {
+      code: "invalid_profiles",
+    });
+    assert.equal(
+      await readFile(path, "utf8"),
+      unchanged,
+      "Rejected secret/body fields cannot alter the protected recovery metadata",
+    );
+    assert(!unchanged.includes("must-not-persist"));
     await writeProtected(
       credential,
       JSON.stringify({

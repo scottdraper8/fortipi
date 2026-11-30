@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import { FortiPiClient, FortiPiError } from "fortipi-client/node";
 import { Controller } from "./controller.js";
 import { applicationCredential } from "./credentials.js";
-import type { Profile } from "./profiles.js";
+import type { Profile, TreeStateStore } from "./profiles.js";
 import { loadProfiles, saveProfiles } from "./profiles.js";
 import { smoke } from "./smoke.js";
 import { runTerminal } from "./terminal.js";
@@ -59,7 +59,28 @@ async function main(): Promise<void> {
       credentials: ({ endpoint }) => applicationCredential(p.credentialFile, endpoint),
     });
   }
-  const controller = new Controller(client(profile));
+  function treeStore(selected: Profile): TreeStateStore {
+    return {
+      read: async () => structuredClone(selected.treeState ?? []),
+      write: async (state) => {
+        const states = structuredClone(selected.treeState ?? []);
+        const index = states.findIndex(
+          (s) =>
+            s.origin === state.origin &&
+            s.agentId === state.agentId &&
+            s.deploymentId === state.deploymentId &&
+            s.principalId === state.principalId,
+        );
+        if (index < 0) {
+          if (states.length >= 8) throw new FortiPiError("tree_profile_contexts_full");
+          states.push(state);
+        } else states[index] = state;
+        selected.treeState = states;
+        await saveProfiles(profiles, profilesFile);
+      },
+    };
+  }
+  const controller = new Controller(client(profile), { treeState: treeStore(profile) });
   controller.agentId = profile.agentId;
   if (runSmoke) {
     await smoke(controller, {
@@ -88,19 +109,22 @@ async function main(): Promise<void> {
         const selected = profiles.profiles.find((p) => p.name === name);
         if (!selected) throw new FortiPiError("profile_required");
         controller.changeClient(client(selected));
+        controller.setTreeStore(treeStore(selected));
         activeProfile = selected;
         controller.agentId = selected.agentId;
       },
     },
   });
-  void (
-    (conversationId ?? profile.conversationId)
+  void (async () => {
+    if (!conversationId && (await controller.restoreTrees())) return;
+    await ((conversationId ?? profile.conversationId)
       ? controller.open(conversationId ?? (profile.conversationId as string))
-      : controller.browse("agents")
-  ).catch((error) => {
+      : controller.browse("agents"));
+  })().catch((error) => {
     if (!(error instanceof FortiPiError && error.code === "aborted")) controller.report(error);
   });
   await terminal;
+  await controller.flushTreeState();
   if (controller.agentId) activeProfile.agentId = controller.agentId;
   if (controller.conversationId) activeProfile.conversationId = controller.conversationId;
   else delete activeProfile.conversationId;
