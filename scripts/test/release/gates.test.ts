@@ -4,6 +4,11 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { create as createTar } from "tar";
+import {
+  attachWranglerFailure,
+  errorDiagnostic,
+  CliError as SourceCliError,
+} from "../../../packages/fortipi-cli/src/errors.ts";
 import { controlledCompatibility } from "../../../tools/compatibility-watch/fixtures/release.ts";
 import { compatibilityDetail } from "../../../tools/compatibility-watch/release.ts";
 import { repository } from "../../build-workspaces.ts";
@@ -1506,6 +1511,7 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     timedOut: true,
     firstLimit: "deadline",
     cliErrorCode: null,
+    wrangler: null,
   });
   const cliCodes = [
     "command_failed",
@@ -1603,6 +1609,128 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
   assert.equal(
     JSON.parse(deploymentFailureLine("cli", stderrResult, observedCliCode) ?? "null").cliErrorCode,
     observedCliCode,
+  );
+  const wranglerMetadata = {
+    operation: "secret-put",
+    boundary: "close",
+    exitCode: 7,
+    signal: null,
+    aborted: false,
+    outputLimit: false,
+    inputFailed: false,
+  } as const;
+  const structuredCode = "wrangler_failed_or_uncertain";
+  const sourceError = new SourceCliError(structuredCode);
+  attachWranglerFailure(sourceError, wranglerMetadata);
+  const wire = errorDiagnostic(sourceError, true);
+  for (const ending of ["\n", "\r\n"]) {
+    const collector = collectDeploymentCliErrorCode();
+    const encoded = Buffer.from(wire + ending);
+    assert.ok(encoded.length <= 256);
+    for (const byte of encoded) collector.observe(Buffer.from([byte]));
+    assert.deepEqual(collector.finishObservation(), {
+      code: structuredCode,
+      wrangler: wranglerMetadata,
+    });
+    assert.equal(collector.finish(), null);
+    assert.equal(collector.finishObservation(), null);
+    const legacyConsumer = collectDeploymentCliErrorCode();
+    legacyConsumer.observe(encoded);
+    assert.equal(legacyConsumer.finish(), structuredCode);
+    assert.equal(legacyConsumer.finishObservation(), null, "One shared decoder consumes only once");
+  }
+  const legacyObservation = collectDeploymentCliErrorCode();
+  legacyObservation.observe(Buffer.from("command_failed\n"));
+  assert.deepEqual(legacyObservation.finishObservation(), {
+    code: "command_failed",
+    wrangler: null,
+  });
+  const structuredCopy = collectDeploymentCliErrorCode();
+  const structuredBytes = Buffer.from(wire + "\n");
+  structuredCopy.observe(structuredBytes);
+  structuredBytes.fill(0);
+  assert.deepEqual(structuredCopy.finishObservation(), {
+    code: structuredCode,
+    wrangler: wranglerMetadata,
+  });
+  for (const invalid of [
+    wire,
+    "prefix" + wire + "\n",
+    wire + "suffix\n",
+    wire + "\n" + wire + "\n",
+    wire + "\n\n",
+    JSON.stringify({
+      error: { code: structuredCode, wrangler: { ...wranglerMetadata, private: privateValue } },
+    }) + "\n",
+    JSON.stringify({
+      error: { code: structuredCode, wrangler: wranglerMetadata, private: privateValue },
+    }) + "\n",
+    JSON.stringify({ error: { wrangler: wranglerMetadata, code: structuredCode } }) + "\n",
+    JSON.stringify({ error: { code: "command_failed", wrangler: wranglerMetadata } }) + "\n",
+    JSON.stringify({ error: { code: structuredCode, pressure: {} } }) + "\n",
+    JSON.stringify({
+      error: { code: structuredCode, wrangler: { ...wranglerMetadata, operation: privateValue } },
+    }) + "\n",
+    " ".repeat(257),
+  ]) {
+    const collector = collectDeploymentCliErrorCode();
+    collector.observe(Buffer.from(invalid));
+    assert.equal(collector.finishObservation(), null);
+    collector.observe(Buffer.from(wire + "\n"));
+    assert.equal(collector.finishObservation(), null);
+  }
+  for (const phase of ["load", "gate", "cli-receipt", "provider-observation", "identity-save"]) {
+    assert.equal(
+      JSON.parse(deploymentFailureLine(phase, child, structuredCode, wranglerMetadata) ?? "null")
+        .wrangler,
+      null,
+    );
+  }
+  assert.equal(
+    JSON.parse(deploymentFailureLine("cli", child, "command_failed", wranglerMetadata) ?? "null")
+      .wrangler,
+    null,
+  );
+  const structuredStderr = collectDeploymentCliErrorCode();
+  const structuredResult = await execute(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { CliError, attachWranglerFailure, errorDiagnostic } from ${JSON.stringify(new URL("../../../packages/fortipi-cli/src/errors.ts", import.meta.url).href)};
+       const error = new CliError("wrangler_failed_or_uncertain");
+       attachWranglerFailure(error, ${JSON.stringify(wranglerMetadata)});
+       process.stderr.write(errorDiagnostic(error, true) + "\\n");
+       process.exitCode = 1;`,
+    ],
+    repository,
+    {},
+    10000,
+    false,
+    undefined,
+    structuredStderr.observe,
+  );
+  assert.equal(structuredResult.code, 1);
+  assert.equal(structuredResult.timedOut, false);
+  assert.equal(structuredResult.firstLimit, null);
+  assert.equal(structuredResult.stdout, "");
+  const structuredObservation = structuredStderr.finishObservation();
+  assert.deepEqual(
+    structuredObservation?.wrangler,
+    wranglerMetadata,
+    "The same existing stderr callback delivers owned child metadata",
+  );
+  assert.equal(structuredObservation?.code, structuredCode);
+  assert.deepEqual(
+    JSON.parse(
+      deploymentFailureLine(
+        "cli",
+        structuredResult,
+        structuredObservation?.code,
+        structuredObservation?.wrangler,
+      ) ?? "null",
+    ).wrangler,
+    wranglerMetadata,
   );
   assert.equal(deploymentFailureLine("unknown", child), null);
   for (const phase of ["load", "cli-receipt", "provider-observation", "identity-save"]) {

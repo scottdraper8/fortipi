@@ -363,6 +363,7 @@ export async function operateDeployment(
   let phase: DeploymentPhase = "load";
   let processResult: unknown = null;
   let cliErrorCode: string | null = null;
+  let wranglerFailure: unknown = null;
   try {
     const installed = object(await readJson(installationPath));
     const candidatePath = string(installed.candidatePath);
@@ -394,6 +395,7 @@ export async function operateDeployment(
     phase = "load";
     processResult = null;
     cliErrorCode = null;
+    wranglerFailure = null;
     assertTarget(target);
     const _deployment = object(object(target.operator).deployment);
     assert.equal(
@@ -438,13 +440,16 @@ export async function operateDeployment(
         stderr?.observe,
       );
       try {
-        cliErrorCode = stderr?.finish() ?? null;
+        const observation = stderr?.finishObservation();
+        cliErrorCode = observation?.code ?? null;
+        wranglerFailure = observation?.wrangler ?? null;
       } catch {}
       processResult = result;
       assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
       phase = "cli-receipt";
       processResult = null;
       cliErrorCode = null;
+      wranglerFailure = null;
       cli = JSON.parse(result.stdout);
       assert.deepEqual(
         Object.keys(object(cli)).sort(),
@@ -463,11 +468,13 @@ export async function operateDeployment(
       phase = "identity-save";
       processResult = null;
       cliErrorCode = null;
+      wranglerFailure = null;
       await saveJson(`${out}.cli.json`, cli);
     } else {
       phase = "cli-receipt";
       processResult = null;
       cliErrorCode = null;
+      wranglerFailure = null;
       assert.ok(previous, "Verification requires the prior exact retained version receipt");
       cli = await readJson(previous);
       const bytes = await regularBytes(previous);
@@ -503,6 +510,7 @@ export async function operateDeployment(
     phase = "provider-observation";
     processResult = null;
     cliErrorCode = null;
+    wranglerFailure = null;
     const token = process.env.CLOUDFLARE_API_TOKEN;
     assert.ok(token);
     const identity = await observeDeployment(
@@ -518,10 +526,11 @@ export async function operateDeployment(
     phase = "identity-save";
     processResult = null;
     cliErrorCode = null;
+    wranglerFailure = null;
     await saveJson(out, identity);
   } catch (error) {
     try {
-      const line = deploymentFailureLine(phase, processResult, cliErrorCode);
+      const line = deploymentFailureLine(phase, processResult, cliErrorCode, wranglerFailure);
       if (line !== null) process.stderr.write(`${line}\n`);
     } catch {}
     throw error;
