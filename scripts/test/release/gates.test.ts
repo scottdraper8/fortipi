@@ -7,6 +7,7 @@ import { create as createTar } from "tar";
 import {
   attachWranglerCommandFailure,
   attachWranglerFailure,
+  attachWranglerStartupCandidate,
   errorDiagnostic,
   CliError as SourceCliError,
 } from "../../../packages/fortipi-cli/src/errors.ts";
@@ -1621,6 +1622,7 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     inputFailed: false,
     commandFailed: null,
     commandCode: null,
+    startupHelper: null,
   } as const;
   const structuredCode = "wrangler_failed_or_uncertain";
   const sourceError = new SourceCliError(structuredCode);
@@ -1639,6 +1641,7 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
         inputFailed: false,
         commandFailed: true,
         commandCode: 100413,
+        startupHelper: null,
       },
     ],
     [
@@ -1646,14 +1649,33 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
       { ...wranglerMetadata, exitCode: 255, signal: "SIGTERM", aborted: true },
     ],
     ["wrangler_spawn_failed", { ...wranglerMetadata, boundary: "spawn", exitCode: null }],
+    [
+      "wrangler_failed_or_uncertain",
+      {
+        ...wranglerMetadata,
+        operation: "deploy",
+        commandFailed: true,
+        commandCode: 10021,
+        startupHelper: true,
+      },
+    ],
   ] as const) {
     const error = new SourceCliError(code);
-    attachWranglerFailure(error, { ...fields, commandFailed: null, commandCode: null });
+    attachWranglerFailure(error, {
+      ...fields,
+      commandFailed: null,
+      commandCode: null,
+      startupHelper: null,
+    });
+    if (fields.startupHelper === true) attachWranglerStartupCandidate(error, true);
     if (code === "wrangler_failed_or_uncertain")
-      attachWranglerCommandFailure(error, { commandFailed: true, commandCode: 100413 });
+      attachWranglerCommandFailure(error, {
+        commandFailed: true,
+        commandCode: fields.startupHelper === true ? 10021 : 100413,
+      });
     const output = errorDiagnostic(error, true);
     for (const ending of ["\n", "\r\n"]) {
-      assert.ok(Buffer.byteLength(output + ending) <= 256);
+      assert.ok(Buffer.byteLength(output + ending) <= 288);
       const collector = collectDeploymentCliErrorCode();
       collector.observe(Buffer.from(output + ending));
       const observed = collector.finishObservation();
@@ -1661,8 +1683,13 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
       assert.ok(observed?.wrangler);
       assert.equal(
         observed.wrangler.commandCode,
-        code === "wrangler_failed_or_uncertain" ? 100413 : null,
+        code === "wrangler_failed_or_uncertain"
+          ? fields.startupHelper === true
+            ? 10021
+            : 100413
+          : null,
       );
+      assert.equal(observed.wrangler.startupHelper, fields.startupHelper);
       const root = deploymentFailureLine(
         "cli",
         { code: 255, timedOut: false, firstLimit: "deadline" },
@@ -1676,7 +1703,7 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
   for (const ending of ["\n", "\r\n"]) {
     const collector = collectDeploymentCliErrorCode();
     const encoded = Buffer.from(wire + ending);
-    assert.ok(encoded.length <= 256);
+    assert.ok(encoded.length <= 288);
     for (const byte of encoded) collector.observe(Buffer.from([byte]));
     assert.deepEqual(collector.finishObservation(), {
       code: structuredCode,

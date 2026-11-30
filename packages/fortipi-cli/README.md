@@ -11,6 +11,7 @@ After compiling the repository, `node packages/fortipi-cli/dist/bin.js --help` l
 
 With `--json`, Wrangler failures may include bounded operation, child-boundary and outcome metadata; legacy codes, exit statuses, default text and infrastructure-pressure output remain unchanged.
 For an eligible failed deploy, `commandFailed` and `commandCode` summarize one complete same-child output file before cleanup; `null` means unknown, and a documented code is diagnostic data rather than provider-state or root-cause proof.
+`startupHelper: true` additionally identifies the pinned Wrangler startup-helper stderr frame joined to that same failed deploy's complete `10021` record; `null` remains unknown. Private notes are discarded. This does not identify CPU, memory, an exception or position, provider state, or rollback.
 
 Start from [the canonical example](templates/operator-config.example.json), replace its deployment and device selections, then run:
 

@@ -89,9 +89,9 @@ export interface DeploymentCliFailure {
   code: string;
   wrangler: Readonly<WranglerFailure> | null;
 }
-/** One child only; copy at most 256 transient bytes, never retain caller buffers. */
+/** One child only; copy at most 288 transient bytes, never retain caller buffers. */
 export function collectDeploymentCliErrorCode() {
-  const bytes = Buffer.alloc(256);
+  const bytes = Buffer.alloc(288);
   let length = 0;
   let closed = false;
   const clear = () => {

@@ -403,6 +403,53 @@ test("guided setup composes real commands with persisted explicit grants, readin
        let launched = 0, outputPath, reserved, fileWritten = false, reservationStable = false;
        let originalFailure, failure;
        const stamp = '2026-11-30T12:00:00.000Z';
+       const formatterPath = ${JSON.stringify(fileURLToPath(import.meta.resolve("esbuild")))};
+       const formatterProgram = \`
+         const assert = require('node:assert/strict');
+         const { stripVTControlCharacters } = require('node:util');
+         const esbuild = require(FORMATTER_PATH);
+         assert.equal(esbuild.version, '0.28.2');
+         const headline = 'Your Worker failed validation because it exceeded startup limits.';
+         const resource = '/accounts/' + 'a'.repeat(32) + '/workers/scripts/fortipi/versions';
+         const apiText = 'A request to the Cloudflare API (' + resource + ') failed.';
+         assert.ok(apiText.length > 100, 'Use the realistic long upload API error headline');
+         const note = [
+           'Uncaught Error: private-startup-note-canary [code: 10021]',
+           '  at index.js:7:3',
+           '✘ [ERROR] ' + headline,
+           'private-multiline-note-canary',
+         ].join('\\\\n');
+         const helper = [
+           headline, '', apiText, ' - ' + note, '',
+           'To ensure fast responses, there are constraints on Worker startup, such as how much CPU it can use, or how long it can take. Your Worker has hit one of these startup limits. Try reducing the amount of work done during startup (outside the event handler), either by removing code or relocating it inside the event handler.',
+           '', 'Refer to https://developers.cloudflare.com/workers/platform/limits/#worker-startup-time for more details',
+         ].join('\\\\n');
+         const [firstLine, ...otherLines] = helper.split('\\\\n');
+         const helperOutput = esbuild.formatMessagesSync([
+           { text: firstLine, notes: otherLines.map(text => ({ text })) },
+         ], { kind: 'error', color: true, terminalWidth: undefined }).join('\\\\n');
+         const apiOutput = esbuild.formatMessagesSync([
+           { text: apiText, notes: [
+             { text: note },
+             { text: '\\\\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose' },
+           ] },
+         ], { kind: 'error', color: true, terminalWidth: undefined }).join('\\\\n');
+         assert.ok(helperOutput.includes('\\\\x1b[') && apiOutput.includes('\\\\x1b['));
+         const normalizedHelper = stripVTControlCharacters(helperOutput).trimEnd().split('\\\\n');
+         const normalizedApi = stripVTControlCharacters(apiOutput).trimEnd().split('\\\\n');
+         assert.equal(normalizedHelper[0], '✘ [ERROR] ' + headline);
+         assert.equal(normalizedApi[0], '✘ [ERROR] ' + apiText);
+         for (const lines of [normalizedHelper, normalizedApi]) {
+           assert.ok(lines.slice(1).every(line => line === '' || line.startsWith('  ')),
+             'Only the actual pinned formatter root headline may be unindented');
+           assert.ok(lines.some(line => line.startsWith('  ') && line.includes('✘ [ERROR] ' + headline)),
+             'A forged multiline-note headline stays inside the indented note body');
+         }
+         const framed = helperOutput + '\\\\n' + apiOutput + '\\\\n';
+         assert.equal(stripVTControlCharacters(framed).split('\\\\n').filter(line => line.startsWith('✘ [ERROR] ')).length, 2);
+         assert.ok(Buffer.byteLength(framed) < 65536);
+         process.stderr.write(framed);
+       \`.replace('FORMATTER_PATH', JSON.stringify(formatterPath));
        const rows = [
          { type: 'wrangler-session', version: 1, wrangler_version: '4.168.0',
            command_line_args: ['deploy', 'private-argv-canary'], log_file_path: 'private-logpath-canary', timestamp: stamp },
@@ -432,6 +479,8 @@ test("guided setup composes real commands with persisted explicit grants, readin
            assert.ok(reserved.isFile() && !reserved.isSymbolicLink() && reserved.nlink === 1 && reserved.size === 0);
            program = "require('node:fs').appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH," +
              JSON.stringify(rows) + ");process.stdin.resume();process.exitCode=1;";
+           // Real pinned formatter assertions run in this SAME child before its existing JSONL write.
+           program = formatterProgram + program;
          }
          const child = originalSpawn(command, ['-e', program], options);
          child.once('close', (code, signal) => {
@@ -495,6 +544,8 @@ test("guided setup composes real commands with persisted explicit grants, readin
     "private-argv-canary",
     "private-logpath-canary",
     "private-error-canary",
+    "private-startup-note-canary",
+    "private-multiline-note-canary",
     "synthetic-bootstrap-admin-token-at-least-32-bytes",
     "synthetic-cf-role",
     "synthetic-cf-account",
@@ -521,6 +572,7 @@ test("guided setup composes real commands with persisted explicit grants, readin
           exitCode?: number | null;
           commandFailed?: true | null;
           commandCode?: number | null;
+          startupHelper?: true | null;
         };
       };
     };
@@ -555,6 +607,11 @@ test("guided setup composes real commands with persisted explicit grants, readin
     "The same failed deploy child's reserved file supplies only its documented command code",
   );
   assert.equal(failed.diagnostic.error.wrangler?.commandFailed, true);
+  assert.equal(
+    failed.diagnostic.error.wrangler?.startupHelper,
+    true,
+    "Only the same real child, verified formatter frames and original 10021 file may supply the startup helper observation",
+  );
 });
 
 test("resuming an older setup journal preserves its exact conversation scope", async (t) => {

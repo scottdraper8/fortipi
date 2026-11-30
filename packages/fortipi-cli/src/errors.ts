@@ -28,6 +28,7 @@ export interface WranglerFailure {
   inputFailed: boolean | null;
   commandFailed: true | null;
   commandCode: number | null;
+  startupHelper: true | null;
 }
 const commandCodes = new Set([
   10000, 10006, 10007, 10015, 10016, 10021, 10026, 10027, 10035, 10037, 10052, 10054, 10055, 10056,
@@ -39,6 +40,7 @@ export function wranglerCommandCode(value: unknown): number | null {
     : null;
 }
 const wranglerFailures = new WeakMap<CliError, Readonly<WranglerFailure>>();
+const wranglerStartupCandidates = new WeakMap<CliError, true>();
 const wranglerCodes = new Set([
   "wrangler_spawn_failed",
   "wrangler_cancelled_or_timed_out",
@@ -54,6 +56,7 @@ const wranglerKeys = [
   "inputFailed",
   "commandFailed",
   "commandCode",
+  "startupHelper",
 ];
 
 /** Only own scalar data from the existing adapter branches; no error/response text. */
@@ -110,6 +113,24 @@ export function wranglerFailureMetadata(
   if (v.commandFailed !== null && v.commandFailed !== true) return null;
   if (v.commandCode !== null && wranglerCommandCode(v.commandCode) === null) return null;
   if (v.commandCode !== null && v.commandFailed !== true) return null;
+  if (v.startupHelper !== null && v.startupHelper !== true) return null;
+  if (
+    v.startupHelper === true &&
+    !(
+      code === "wrangler_failed_or_uncertain" &&
+      v.operation === "deploy" &&
+      v.boundary === "close" &&
+      typeof v.exitCode === "number" &&
+      v.exitCode > 0 &&
+      v.signal === null &&
+      v.aborted === false &&
+      v.outputLimit === false &&
+      v.inputFailed === false &&
+      v.commandFailed === true &&
+      v.commandCode === 10021
+    )
+  )
+    return null;
   if (
     (v.commandFailed !== null || v.commandCode !== null) &&
     !(
@@ -156,6 +177,7 @@ export function wranglerFailureMetadata(
     inputFailed: v.inputFailed,
     commandFailed: v.commandFailed,
     commandCode: v.commandCode,
+    startupHelper: v.startupHelper,
   } as WranglerFailure);
 }
 /** Associate safe data without changing the original error, message, code or exit. */
@@ -169,6 +191,7 @@ export function attachWranglerFailure(error: unknown, value: unknown): void {
     )
       return;
     wranglerFailures.delete(error as CliError);
+    wranglerStartupCandidates.delete(error as CliError);
     const code = Object.getOwnPropertyDescriptor(error, "code");
     if (!code || !Object.hasOwn(code, "value")) return;
     const metadata = wranglerFailureMetadata(code.value, value);
@@ -201,6 +224,15 @@ export function wranglerDeploymentFailure(error: unknown): Readonly<WranglerFail
     return null;
   }
 }
+/** A private same-child candidate; the owned JSONL observation must still confirm 10021. */
+export function attachWranglerStartupCandidate(error: unknown, value: unknown): void {
+  try {
+    if (value !== true) return;
+    const current = wranglerDeploymentFailure(error);
+    if (!current || current.exitCode === null || current.exitCode <= 0) return;
+    wranglerStartupCandidates.set(error as CliError, true);
+  } catch {}
+}
 /** Invalid observation never removes or replaces existing owned metadata. */
 export function attachWranglerCommandFailure(error: unknown, summary: unknown): void {
   try {
@@ -227,8 +259,18 @@ export function attachWranglerCommandFailure(error: unknown, summary: unknown): 
       ...current,
       commandFailed: failed.value,
       commandCode: code.value,
+      startupHelper:
+        failed.value === true &&
+        code.value === 10021 &&
+        (current.startupHelper === true ||
+          wranglerStartupCandidates.get(error as CliError) === true)
+          ? true
+          : null,
     });
-    if (next) wranglerFailures.set(error as CliError, next);
+    if (next) {
+      wranglerFailures.set(error as CliError, next);
+      wranglerStartupCandidates.delete(error as CliError);
+    }
   } catch {}
 }
 export function errorDiagnostic(error: CliError, json = false): string {
