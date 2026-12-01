@@ -222,6 +222,8 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
     await a.command("hold");
     await assert.rejects(observer.select({ agentId: "must_not_commit" }), {
       code: "tree_state_unavailable",
+      treeStatePhase: "sql",
+      treeStateCheck: null,
     });
     await a.kill();
     assert.deepEqual(

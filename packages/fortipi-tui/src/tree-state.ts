@@ -216,10 +216,14 @@ export async function openTreeStateStore(
     await checkProtected(path);
   }
   const entry = await lstat(path);
-  async function protection() {
+  async function protection(
+    observe?: (check: "files" | "identity" | "journal" | "wal-shm") => void,
+  ) {
+    observe?.("files");
     await checkProtected(dirname(path), true);
     await checkProtected(marker);
     await checkProtected(path);
+    observe?.("identity");
     const current = await lstat(path),
       m = markerValue(await readProtected(marker));
     if (current.dev !== entry.dev || current.ino !== entry.ino || m.id !== identity.id)
@@ -231,6 +235,7 @@ export async function openTreeStateStore(
         if (missing(e)) continue;
         throw e;
       }
+      observe?.(suffix === "-journal" ? "journal" : "wal-shm");
       if (suffix !== "-journal") return fail();
       try {
         await journalProtection(path);
@@ -275,15 +280,28 @@ export async function openTreeStateStore(
       .catch(() => {})
       .then(async () => {
         if (closed) return fail();
+        let phase: "protection-before" | "sql" | "protection-after" = "protection-before";
+        let check: "files" | "identity" | "journal" | "wal-shm" | null = null;
+        const observe = (value: Exclude<typeof check, null>) => {
+          check = value;
+        };
         try {
-          await protection();
+          await protection(observe);
+          phase = "sql";
+          check = null;
           const result = transaction(fn);
-          await protection();
+          phase = "protection-after";
+          await protection(observe);
           if (result.updates) for (const [k, v] of result.updates) observed.set(k, v);
           return result.value;
         } catch (e) {
-          if (e instanceof FortiPiError) throw e;
-          return fail();
+          const error = e instanceof FortiPiError ? e : new FortiPiError("tree_state_unavailable");
+          // Finite local failure context only: never retain SQL, paths, ACLs or the cause.
+          Object.defineProperties(error, {
+            treeStatePhase: { value: phase, enumerable: true },
+            treeStateCheck: { value: check, enumerable: true },
+          });
+          throw error;
         }
       });
     lane = next;

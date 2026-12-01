@@ -81,8 +81,10 @@ test("SIGKILL after actual unused/0 settlement preserves rejection identity and 
       409,
       "A reusable rejected request must reclaim the original Free slot",
     );
-    assert.equal(repeated.body.error.message, "Conversation is idle");
-    assert.equal((await service.api<Growth>(`${probe}/growth`)).body.pending, 0);
+    assert.equal(repeated.body.error.code, "conflict");
+    const afterRetry = (await service.api<Growth>(`${probe}/growth`)).body;
+    assert.equal(afterRetry.pending, 0);
+    assert.deepEqual(afterRetry.rejections, recovered.rejections);
     const sent = await service.api<D.AdmissionReceipt>(`/v1/conversations/${cid}/messages`, {
       clientRequestId: crypto.randomUUID(),
       content: "after-unused-crash",

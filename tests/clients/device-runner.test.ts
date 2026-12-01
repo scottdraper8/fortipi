@@ -531,6 +531,7 @@ test("actual runner recovery predicate requires the complete Free set including 
     "approval-reconcile",
     "cloud-local-portability",
     "models-security",
+    "public-subagents",
     "public-clients",
     "infrastructure-boundaries",
   ].map((id) => ({ id, outcome: "pass" as const }));
@@ -539,6 +540,7 @@ test("actual runner recovery predicate requires the complete Free set including 
   assert.equal(check(rows), true);
   assert.equal(check(rows.filter((row) => row.id !== "ordinary-tools")), false);
   assert.equal(check(rows.filter((row) => row.id !== "selection-acceptance")), false);
+  assert.equal(check(rows.filter((row) => row.id !== "public-subagents")), false);
   assert.equal(check([...rows, { id: "live-execution-role-cleanup", outcome: "fail" }]), false);
   for (const outcome of ["fail", "unavailable", "timeout"])
     assert.equal(
@@ -548,6 +550,11 @@ test("actual runner recovery predicate requires the complete Free set including 
   for (const outcome of ["fail", "unavailable", "timeout"])
     assert.equal(
       check(rows.map((row) => (row.id === "selection-acceptance" ? { ...row, outcome } : row))),
+      false,
+    );
+  for (const outcome of ["fail", "unavailable", "timeout"])
+    assert.equal(
+      check(rows.map((row) => (row.id === "public-subagents" ? { ...row, outcome } : row))),
       false,
     );
   assert.equal(
