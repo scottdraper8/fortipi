@@ -225,6 +225,51 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       treeStatePhase: "sql",
       treeStateCheck: null,
     });
+    if (process.platform === "win32") {
+      const journalAcl = async (operation: "add" | "check" | "remove") => {
+        const helper = windowsAclHelper();
+        const pending = promisify(execFile)(
+          helper.executable,
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop';$p=$env:FORTIPI_ACL_TARGET;" +
+              "$a=[IO.File]::GetAccessControl($p);$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0');" +
+              "$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,'Read','Allow');" +
+              "if($env:FORTIPI_ACL_OPERATION -eq 'add'){$a.AddAccessRule($r)}" +
+              "elseif($env:FORTIPI_ACL_OPERATION -eq 'remove'){$a.RemoveAccessRuleSpecific($r)}" +
+              "else{$found=$false;$read=[int64][Security.AccessControl.FileSystemRights]::Read;foreach($x in $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){if($x.IdentityReference.Value -eq 'S-1-1-0' -and $x.AccessControlType -eq 'Allow' -and ([int64]$x.FileSystemRights -band $read) -eq $read){$found=$true}};if(!$found){throw 'lost-broad-rule'};exit};" +
+              "[IO.File]::SetAccessControl($p,$a)",
+          ],
+          {
+            env: {
+              ...helper.env,
+              FORTIPI_ACL_TARGET: `${path}.tree-state.sqlite-journal`,
+              FORTIPI_ACL_OPERATION: operation,
+            },
+            windowsHide: true,
+            timeout: 3000,
+            maxBuffer: 4096,
+          },
+        );
+        pending.child.stdin?.on("error", () => undefined);
+        pending.child.stdin?.end();
+        await pending;
+      };
+      await journalAcl("add");
+      try {
+        await assert.rejects(observer.selection(), {
+          code: "tree_state_unavailable",
+          treeStatePhase: "protection-before",
+          treeStateCheck: "journal",
+        });
+        await journalAcl("check");
+      } finally {
+        await journalAcl("remove");
+      }
+    }
     await a.kill();
     assert.deepEqual(
       await observer.selection(),

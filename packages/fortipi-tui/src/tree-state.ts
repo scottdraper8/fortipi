@@ -8,9 +8,9 @@ import { FortiPiError } from "fortipi-client/node";
 import { canonicalJson } from "fortipi-contract";
 import {
   checkProtected,
-  helperEnvironment,
   protectDirectory,
   readProtected,
+  windowsAclHelper,
   writeProtected,
 } from "./credentials.js";
 import {
@@ -114,18 +114,22 @@ async function journalProtection(database: string) {
   )
     return fail();
   const script =
-    "$ErrorActionPreference='Stop';$p=$env:FORTIPI_SQLITE_JOURNAL;$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};$a=Get-Acl -LiteralPath $p;if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};if(!$mine){throw 'rights'};if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.Access)){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));Set-Acl -LiteralPath $p -AclObject $a}";
+    "$ErrorActionPreference='Stop';$p=$env:FORTIPI_SQLITE_JOURNAL;$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};$a=[System.IO.File]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Owner,Access');if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};if(!$mine){throw 'rights'};if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));[System.IO.File]::SetAccessControl($p,$a)}";
   try {
-    await promisify(execFile)(
-      "powershell.exe",
+    const helper = windowsAclHelper();
+    const pending = promisify(execFile)(
+      helper.executable,
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
       {
         timeout: 3000,
         maxBuffer: 4096,
         windowsHide: true,
-        env: { ...helperEnvironment(), FORTIPI_SQLITE_JOURNAL: path },
+        env: { ...helper.env, FORTIPI_SQLITE_JOURNAL: path },
       },
     );
+    pending.child.stdin?.on("error", () => undefined);
+    pending.child.stdin?.end();
+    await pending;
   } catch {
     try {
       await lstat(path);
