@@ -124,8 +124,38 @@ void test("the actual TUI bin selects a private profiles file with default-home 
   }
 });
 
+const sharedPhases = [
+  "profile-guards",
+  "win-acl",
+  "shared-open",
+  "actors-ready",
+  "row-contracts",
+  "selection",
+  "hold",
+  "busy",
+  "journal-negative",
+  "kill",
+  "commit-kill",
+  "reopen-bounds",
+  "stop",
+  "close-stores",
+  "missing-corrupt",
+  "cleanup",
+  "done",
+] as const;
+type SharedProgress = (
+  phase: (typeof sharedPhases)[number],
+  event: "enter" | "exit",
+  actor?: "a" | "b" | "c" | null,
+) => void;
+
 /** Real SQLite/OS processes; synthetic metadata, no backend/credential loading. */
-async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState) {
+async function sharedRecoveryOracle(
+  directory: string,
+  legacy: TreeRecoveryState,
+  progress: SharedProgress,
+) {
+  progress("shared-open", "enter");
   const outerDirectory = directory;
   if (process.platform === "win32") {
     const parent = join(directory, "MiXeD-Recovery");
@@ -152,11 +182,14 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
   const originalJson = await readFile(path, "utf8");
   const observer = await openTreeStateStore(path, profile),
     otherObserver = await openTreeStateStore(path, other);
+  progress("shared-open", "exit");
   const actors: ReturnType<typeof sharedProcess>[] = [];
-  const start = async () => {
-    const child = sharedProcess(path, "local");
+  const start = async (actor: "a" | "b" | "c") => {
+    const child = sharedProcess(path, "local", actor, progress);
     actors.push(child);
+    progress("actors-ready", "enter", actor);
     await child.ready;
+    progress("actors-ready", "exit", actor);
     return child;
   };
   const record = (
@@ -173,10 +206,11 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
     pending,
   });
   try {
-    const a = await start(),
-      b = await start();
+    const a = await start("a"),
+      b = await start("b");
     const left = record("writer_A"),
       right = record("writer_B");
+    progress("row-contracts", "enter");
     await Promise.all([a.command("read"), b.command("read")]);
     await a.command("write", { state: state(left), beforeSend: left.requestId });
     await b.command("write", { state: state(right), beforeSend: right.requestId });
@@ -233,6 +267,8 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       (await observer.read())[0]!.pending.find((p) => p.requestId === right.requestId)?.status,
       "uncertain",
     );
+    progress("row-contracts", "exit");
+    progress("selection", "enter");
     await observer.select({ agentId: "stable_selection" });
     await otherObserver.select({ agentId: "other_selection" });
     await a.command("select", { selection: { agentId: "from_A" } });
@@ -244,7 +280,11 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       originalJson,
       "Writes/exits never replace cached profile configuration",
     );
+    progress("selection", "exit");
+    progress("hold", "enter", "a");
     await a.command("hold");
+    progress("hold", "exit", "a");
+    progress("busy", "enter");
     await assert.rejects(observer.select({ agentId: "must_not_commit" }), (error: unknown) => {
       const fields: Record<string, unknown> = Object.create(null);
       try {
@@ -309,6 +349,7 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       }
       return true;
     });
+    progress("busy", "exit");
     if (process.platform === "win32") {
       const journalFailure = (error: unknown, stage: "walk" | "rules") => {
         const value = error as {
@@ -337,6 +378,7 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
         return value;
       };
       const junction = join(outerDirectory, "recovery-intermediate-junction");
+      progress("journal-negative", "enter");
       await symlink(await realpath(dirname(directory)), junction, "junction");
       try {
         await assert.rejects(
@@ -399,6 +441,7 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       } finally {
         await journalAcl("remove");
       }
+      progress("journal-negative", "exit");
     }
     await a.kill();
     assert.deepEqual(
@@ -406,7 +449,8 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       { agentId: "from_B" },
       "Killed uncommitted SQLite transaction rolls back",
     );
-    const c = await start(),
+    progress("commit-kill", "enter", "c");
+    const c = await start("c"),
       survives = record("commit_before_wire");
     await c.command("commit-and-hold", { state: state(survives), beforeSend: survives.requestId });
     await c.kill();
@@ -415,6 +459,8 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       survives,
       "Commit survives writer death before wire",
     );
+    progress("commit-kill", "exit", "c");
+    progress("reopen-bounds", "enter");
     const old = legacy.pending[0]!;
     await observer.forget(legacy, old.requestId, old.digest);
     await saveProfiles({ version: 1, profiles: [profile, other] }, path);
@@ -435,11 +481,17 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       (await observer.read()).find((s) => s.principalId === "bounded_principal")!.pending.length,
       32,
     );
+    progress("reopen-bounds", "exit");
   } finally {
+    progress("stop", "enter");
     await Promise.allSettled(actors.map((a) => a.stop()));
+    progress("stop", "exit");
+    progress("close-stores", "enter");
     await observer.close();
     await otherObserver.close();
+    progress("close-stores", "exit");
   }
+  progress("missing-corrupt", "enter");
   const database = `${path}.tree-state.sqlite`,
     withheld = `${database}.withheld`;
   await rename(database, withheld);
@@ -464,9 +516,15 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       await chmod(database, 0o600);
     }
   }
+  progress("missing-corrupt", "exit");
 }
 
-function sharedProcess(path: string, name: string) {
+function sharedProcess(
+  path: string,
+  name: string,
+  actor: "a" | "b" | "c",
+  progress: SharedProgress,
+) {
   const program = String.raw`
 import {DatabaseSync} from 'node:sqlite';
 const api=await import(process.argv[3]);
@@ -579,15 +637,19 @@ try {
     command,
     async kill() {
       if (!exited) child.kill("SIGKILL");
+      progress("kill", "enter", actor);
       const result = await ended;
       assert.equal(result.signal, "SIGKILL");
       assert.equal(diagnostics, 0);
+      progress("kill", "exit", actor);
     },
     async stop() {
       if (!exited) {
         await command("stop");
+        progress("stop", "enter", actor);
         const result = await ended;
         assert.equal(result.code, 0);
+        progress("stop", "exit", actor);
       }
       assert.equal(diagnostics, 0);
     },
@@ -595,6 +657,34 @@ try {
 }
 
 void test("profiles and credentials use protected real files, bind origin and reject role, permissions and symlink aliases", async () => {
+  let began: bigint | undefined;
+  try {
+    began = process.hrtime.bigint();
+  } catch {}
+  const progress: SharedProgress = (phase, event, actor = null) => {
+    try {
+      if (
+        began === undefined ||
+        !sharedPhases.includes(phase) ||
+        (event !== "enter" && event !== "exit") ||
+        (actor !== null && actor !== "a" && actor !== "b" && actor !== "c")
+      )
+        return;
+      const elapsedMs = Math.max(
+          0,
+          Math.min(120000, Number((process.hrtime.bigint() - began) / 1000000n)),
+        ),
+        line = `${JSON.stringify({
+          diagnostic: "tui-shared-progress",
+          phase,
+          event,
+          elapsedMs,
+          actor,
+        })}\n`;
+      if (Buffer.byteLength(line, "utf8") <= 128) writeSync(2, line);
+    } catch {}
+  };
+  progress("profile-guards", "enter");
   const directory = await mkdtemp(join(tmpdir(), "fortipi-profile-"));
   try {
     await protectDirectory(directory);
@@ -686,7 +776,9 @@ void test("profiles and credentials use protected real files, bind origin and re
       }),
     );
     await assert.rejects(applicationCredential(operator, "https://example.test"));
+    progress("profile-guards", "exit");
     if (process.platform === "win32") {
+      progress("win-acl", "enter");
       const broad = join(directory, "broad"),
         alias = join(directory, "junction");
       await protectDirectory(broad);
@@ -724,7 +816,9 @@ void test("profiles and credentials use protected real files, bind origin and re
       });
       await rm(alias);
       await protectDirectory(broad);
+      progress("win-acl", "exit");
     }
+    progress("profile-guards", "enter");
     if (process.platform !== "win32") {
       await chmod(credential, 0o644);
       await assert.rejects(applicationCredential(credential, "https://example.test"));
@@ -741,8 +835,12 @@ void test("profiles and credentials use protected real files, bind origin and re
       }),
     );
     await assert.rejects(loadProfiles(path), { code: "invalid_profiles" });
-    await sharedRecoveryOracle(directory, recovery);
+    progress("profile-guards", "exit");
+    await sharedRecoveryOracle(directory, recovery, progress);
   } finally {
+    progress("cleanup", "enter");
     await rm(directory, { recursive: true, force: true });
+    progress("cleanup", "exit");
   }
+  progress("done", "exit");
 });

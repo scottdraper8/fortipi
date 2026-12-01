@@ -25,6 +25,7 @@ const stages = new Set([
   "installed-node-client",
   "installed-browser",
   "independent-python",
+  "public-subagents",
   "public-clients",
   "installed-integrity",
   "checkout-integrity",
