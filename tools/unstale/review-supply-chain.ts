@@ -307,7 +307,17 @@ async function main(): Promise<void> {
         expires: new Date(expires).toISOString(),
         integrity: r.integrity,
       };
-    else delete state.exemptions[id];
+    else {
+      // A mature exact release may retain its historical reviewed exclusion.
+      // Never manufacture or carry that audit across changed archive facts.
+      const historical = state.exemptions[id];
+      if (
+        !historical?.reason ||
+        historical.integrity !== r.integrity ||
+        Date.parse(historical.expires) !== expires
+      )
+        delete state.exemptions[id];
+    }
   }
   state.packages = Object.fromEntries(
     Object.entries(state.packages).sort(([a], [b]) => a.localeCompare(b, "en")),

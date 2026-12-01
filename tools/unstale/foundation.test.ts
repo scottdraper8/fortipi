@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { execFile, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { stringify } from "yaml";
 import { repository } from "../../scripts/build-workspaces.ts";
 import { checkLicenses } from "../../scripts/check-licenses.ts";
@@ -60,7 +66,7 @@ test("Windows package-manager locator resolves the installed native binary witho
     await writeFile(resolve(bin, "pnpm.cmd"), "Fixture shim: never executed");
     await writeFile(
       resolve(packageDirectory, "package.json"),
-      JSON.stringify({ name: "pnpm", version: "12.23.0" }),
+      JSON.stringify({ name: "pnpm", version: "12.25.1" }),
     );
     const native = resolve(packageDirectory, "pnpm.exe");
     await writeFile(native, "Fixture binary: path resolution only, never executed");
@@ -71,7 +77,7 @@ test("Windows package-manager locator resolves the installed native binary witho
     await mkdir(optionalDirectory, { recursive: true });
     await writeFile(
       resolve(optionalDirectory, "package.json"),
-      JSON.stringify({ name: optionalName, version: "12.23.0" }),
+      JSON.stringify({ name: optionalName, version: "12.25.1" }),
     );
     const optional = resolve(optionalDirectory, "pnpm.exe");
     await writeFile(optional, "Fixture optional binary: never executed");
@@ -80,18 +86,392 @@ test("Windows package-manager locator resolves the installed native binary witho
       resolve(packageDirectory, "package.json"),
       JSON.stringify({ name: "pnpm", version: "11.0.0" }),
     );
-    await assert.rejects(() => pnpmExecutable("win32", [bin]), /reviewed pnpm 12.23.0/);
+    await assert.rejects(() => pnpmExecutable("win32", [bin]), /reviewed pnpm 12.25.1/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("package-manager verification rejects a real executable with the wrong version", async () => {
+test("package-manager verification rejects a real executable with the wrong version", async (t) => {
   await assert.rejects(
     () => verifyPnpmExecutable(process.execPath),
-    /reviewed pnpm 12.23.0 native installation/,
+    /reviewed pnpm 12.25.1 native installation/,
   );
+  const urlCollision = await managerSafetyOracle(await pnpmExecutable());
+  t.diagnostic(
+    `native-manager-safety: contiguous=exact multi-gzip=exact url-collision=${urlCollision}`,
+  );
+  if (process.platform === "win32") await windowsCrossSpawnOracle();
 });
+
+/** Installed MCP dependency and real Windows children; no remote MCP/provider execution. */
+async function windowsCrossSpawnOracle(): Promise<void> {
+  const worker = createRequire(resolve(repository, "apps/worker/package.json")),
+    mcp = createRequire(worker.resolve("@modelcontextprotocol/client")),
+    spawn = mcp("cross-spawn") as {
+      sync(
+        command: string,
+        args: string[],
+        options: {
+          cwd: string;
+          env: NodeJS.ProcessEnv;
+          encoding: "utf8";
+          timeout: number;
+          maxBuffer: number;
+        },
+      ): SpawnSyncReturns<string>;
+    },
+    root = await mkdtemp(resolve(tmpdir(), "fortipi-windows-batch-"));
+  try {
+    const tools = resolve(root, "owned tools with spaces"),
+      cwd = resolve(root, "different cwd"),
+      marker = resolve(root, "injected-marker"),
+      echo = resolve(root, "echo-args.cjs");
+    await Promise.all([tools, cwd].map((p) => mkdir(p)));
+    await writeFile(echo, "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    await writeFile(
+      resolve(tools, "echo-owned.cmd"),
+      `@echo off\r\n@"${process.execPath}" "${echo}" %*\r\n`,
+    );
+    await writeFile(resolve(tools, "print-own-dir.cmd"), "@echo off\r\n@echo %~dp0\r\n");
+    const env: NodeJS.ProcessEnv = {
+        PATH: `${tools};${process.env.PATH ?? ""}`,
+        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+        PATHEXT: ".COM;.EXE;.BAT;.CMD",
+        FORTIPI_BATCH_VALUE: "owned-value",
+        "FORTIPI_BATCH_VALUE^": "owned-caret-value",
+      },
+      options = { cwd, env, encoding: "utf8" as const, timeout: 10000, maxBuffer: 32768 };
+    const own = spawn.sync("print-own-dir", [], options);
+    assert.equal(own.error, undefined, "PATH batch setup must spawn normally");
+    assert.equal(own.status, 0);
+    assert.equal(
+      own.stdout.trim().toLowerCase(),
+      `${tools}\\`.toLowerCase(),
+      "A PATH-resolved batch must see its own directory, not the current directory",
+    );
+    const slashes = "\\".repeat(2),
+      args = [
+        "ordinary",
+        "two words",
+        'inner"quote',
+        `two${slashes}"quote${slashes}`,
+        "%FORTIPI_BATCH_VALUE% !FORTIPI_BATCH_VALUE!",
+        `" & echo injected > "${marker}" & "`,
+      ];
+    for (const command of ["echo-owned", '"echo-owned.cmd"']) {
+      const child = spawn.sync(command, args, options);
+      assert.equal(child.error, undefined);
+      assert.equal(child.status, 0, "The actual batch must run before argument assertions");
+      assert.deepEqual(JSON.parse(child.stdout), args, "Arguments must remain exact data");
+      await assert.rejects(readFile(marker), { code: "ENOENT" });
+    }
+    assert.throws(() => spawn.sync("echo-owned", ["line\nbreak"], options), TypeError);
+    await assert.rejects(readFile(marker), { code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+/** Actual native extractor, owned offline archives/config/store; no registry or package execution. */
+async function managerSafetyOracle(executable: string): Promise<"refused" | "distinct"> {
+  const root = await mkdtemp(resolve(tmpdir(), "fortipi-manager-safety-"));
+  try {
+    const user = resolve(root, "empty-user-config"),
+      global = resolve(root, "empty-global-config"),
+      config = resolve(root, "config");
+    await mkdir(config);
+    await Promise.all([user, global].map((path) => writeFile(path, "", { mode: 0o600 })));
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+      ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+      ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+      npm_config_userconfig: user,
+      npm_config_globalconfig: global,
+      XDG_CONFIG_HOME: config,
+      PNPM_HOME: resolve(root, "pnpm-home"),
+    };
+    const tar = (name: string, bytes: Buffer, type = "0") => {
+      const head = Buffer.alloc(512);
+      head.write(name, 0, 100);
+      head.write("0000644\0", 100);
+      head.write("0000000\0", 108);
+      head.write("0000000\0", 116);
+      head.write(`${bytes.length.toString(8).padStart(11, "0")}\0`, 124);
+      head.write("00000000000\0", 136);
+      head.fill(32, 148, 156);
+      head.write(type, 156);
+      head.write("ustar\0", 257);
+      head.write("00", 263);
+      const checksum = head.reduce((total, b) => total + b, 0);
+      head.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148);
+      return Buffer.concat([head, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)]);
+    };
+    const pax = (value: string) => {
+      let length = Buffer.byteLength(value) + 3;
+      while (length !== Buffer.byteLength(`${length} ${value}\n`))
+        length = Buffer.byteLength(`${length} ${value}\n`);
+      return `${length} ${value}\n`;
+    };
+    const configure = async (caseName: string) => {
+      const cwd = resolve(root, caseName);
+      await mkdir(cwd);
+      // No packageManager field: the target executable cannot switch away to hide a control.
+      await writeFile(
+        resolve(cwd, "package.json"),
+        JSON.stringify({ name: "safety-host", version: "1.0.0", private: true }),
+      );
+      return cwd;
+    };
+    const install = async (
+      caseName: string,
+      packageName: string,
+      members: Buffer[],
+      splitGzip = false,
+    ) => {
+      const cwd = await configure(caseName);
+      await writeFile(
+        resolve(cwd, "pnpm-workspace.yaml"),
+        stringify({
+          packages: [],
+          minimumReleaseAge: 1440,
+          minimumReleaseAgeStrict: true,
+          trustPolicy: "no-downgrade",
+          trustLockfile: false,
+          strictDepBuilds: true,
+          dangerouslyAllowAllBuilds: false,
+          skills: { dirs: [] },
+          allowBuilds: {},
+        }),
+      );
+      const archive = resolve(cwd, "owned.tgz"),
+        manifest = Buffer.from(
+          JSON.stringify({
+            name: packageName,
+            version: "1.0.0",
+            scripts: {
+              preinstall: "node -e \"require('node:fs').writeFileSync('unexpected-script','ran')\"",
+            },
+          }),
+        );
+      const metadata = tar("package/package.json", manifest),
+        payload = Buffer.concat([...members, Buffer.alloc(1024)]);
+      await writeFile(
+        archive,
+        splitGzip
+          ? Buffer.concat([gzipSync(metadata), gzipSync(payload)])
+          : gzipSync(Buffer.concat([metadata, payload])),
+      );
+      let code = 0,
+        stdout = "",
+        stderr = "";
+      try {
+        ({ stdout, stderr } = await promisify(execFile)(
+          executable,
+          ["add", "--offline", "--ignore-scripts", "--store-dir", resolve(root, "store"), archive],
+          { cwd, env, timeout: 30000, maxBuffer: 32768, encoding: "utf8" },
+        ));
+      } catch (error) {
+        const result = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+        assert.equal(
+          typeof result.code,
+          "number",
+          "The actual child must exit, not time out or fail to spawn",
+        );
+        code = result.code as number;
+        assert.equal(typeof result.stdout, "string");
+        assert.equal(typeof result.stderr, "string");
+        stdout = result.stdout as string;
+        stderr = result.stderr as string;
+      }
+      await assert.rejects(readFile(resolve(cwd, "unexpected-script")), { code: "ENOENT" });
+      return { cwd, code, stdout, stderr };
+    };
+    const expected = Buffer.from("owned expected bytes\n"),
+      ordinary = await install("ordinary", "fixture-safe", [tar("package/value.txt", expected)]);
+    assert.equal(
+      ordinary.code,
+      0,
+      "The offline real-manager setup must work before safety assertions",
+    );
+    assert.deepEqual(
+      await readFile(resolve(ordinary.cwd, "node_modules/fixture-safe/value.txt")),
+      expected,
+    );
+    const ambiguous = await install("pax", "fixture-pax", [
+      tar(
+        "package/extended",
+        Buffer.from(pax("path=package/first.txt") + pax("path=package/value.txt")),
+        "x",
+      ),
+      tar("package/ignored.txt", expected),
+    ]);
+    if (ambiguous.code === 0) {
+      assert.deepEqual(
+        await readFile(resolve(ambiguous.cwd, "node_modules/fixture-pax/value.txt")),
+        expected,
+      );
+      await assert.rejects(readFile(resolve(ambiguous.cwd, "node_modules/fixture-pax/first.txt")), {
+        code: "ENOENT",
+      });
+      await assert.rejects(
+        readFile(resolve(ambiguous.cwd, "node_modules/fixture-pax/ignored.txt")),
+        { code: "ENOENT" },
+      );
+    } else
+      assert.match(
+        ambiguous.stdout + ambiguous.stderr,
+        /(?:tar|pax|archive)/i,
+        "Ambiguity must be rejected by the archive boundary, not an unrelated setup failure",
+      );
+    for (const [caseName, type, splitGzip] of [
+      ["contiguous", "7", false],
+      ["multi-gzip", "0", true],
+    ] as const) {
+      const name = `fixture-${caseName}`,
+        installed = await install(
+          caseName,
+          name,
+          [tar("package/value.txt", expected, type)],
+          splitGzip,
+        );
+      assert.equal(installed.code, 0, `${caseName} is a supported npm-readable archive`);
+      assert.deepEqual(
+        await readFile(resolve(installed.cwd, `node_modules/${name}/value.txt`)),
+        expected,
+      );
+    }
+    let urlCollision: "refused" | "distinct" = "distinct";
+    const remote = new Map([
+      ["/plain.tgz", { name: "fixture-url-plain", value: "owned-plain" }],
+      ["/fixture(1).tgz", { name: "fixture-url-one", value: "owned-one" }],
+      ["/fixture_1_.tgz", { name: "fixture-url-two", value: "owned-two" }],
+    ]);
+    const requests = new Set<string>();
+    const server = createServer((request, response) => {
+      const path = decodeURIComponent(request.url ?? ""),
+        fixture = remote.get(path);
+      if (!fixture || request.method !== "GET") {
+        response.writeHead(404).end();
+        return;
+      }
+      requests.add(path);
+      const manifest = Buffer.from(JSON.stringify({ name: fixture.name, version: "1.0.0" })),
+        bytes = gzipSync(
+          Buffer.concat([
+            tar("package/package.json", manifest),
+            tar("package/value.txt", Buffer.from(fixture.value)),
+            Buffer.alloc(1024),
+          ]),
+        );
+      response
+        .writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": bytes.length,
+        })
+        .end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      assert(address && typeof address === "object");
+      const origin = `http://127.0.0.1:${address.port}`,
+        cwd = await configure("url-collision"),
+        plain = await configure("url-ordinary"),
+        urlEnv = { ...env, npm_config_registry: `${origin}/registry/` };
+      await promisify(execFile)(
+        executable,
+        [
+          "add",
+          "--ignore-scripts",
+          "--store-dir",
+          resolve(root, "store"),
+          `url-plain@${origin}/plain.tgz`,
+        ],
+        { cwd: plain, env: urlEnv, timeout: 30000, maxBuffer: 32768 },
+      );
+      assert.equal(
+        await readFile(resolve(plain, "node_modules/url-plain/value.txt"), "utf8"),
+        "owned-plain",
+      );
+      let rejected = false;
+      try {
+        await promisify(execFile)(
+          executable,
+          [
+            "add",
+            "--ignore-scripts",
+            "--store-dir",
+            resolve(root, "store"),
+            `url-one@${origin}/fixture(1).tgz`,
+            `url-two@${origin}/fixture_1_.tgz`,
+          ],
+          {
+            cwd,
+            env: urlEnv,
+            timeout: 30000,
+            maxBuffer: 32768,
+          },
+        );
+      } catch (error) {
+        const failure = error as {
+          code?: unknown;
+          killed?: unknown;
+          signal?: unknown;
+          stderr?: unknown;
+        };
+        assert.equal(typeof failure.code, "number");
+        assert.equal(failure.killed, false);
+        assert.equal(failure.signal, null);
+        assert.equal(typeof failure.stderr, "string");
+        assert.match(failure.stderr as string, /Resolved dependency path/);
+        assert.match(failure.stderr as string, /(?:parse suffix|collision|lockfile)/);
+        assert.equal(
+          JSON.parse(await readFile(resolve(cwd, "package.json"), "utf8")).dependencies,
+          undefined,
+        );
+        await assert.rejects(readFile(resolve(cwd, "node_modules/url-one/value.txt")), {
+          code: "ENOENT",
+        });
+        await assert.rejects(readFile(resolve(cwd, "node_modules/url-two/value.txt")), {
+          code: "ENOENT",
+        });
+        rejected = true;
+        urlCollision = "refused";
+      }
+      if (!rejected) {
+        assert.deepEqual([...requests].sort(), [...remote.keys()].sort());
+        assert.equal(
+          await readFile(resolve(cwd, "node_modules/url-one/value.txt"), "utf8"),
+          "owned-one",
+        );
+        assert.equal(
+          await readFile(resolve(cwd, "node_modules/url-two/value.txt"), "utf8"),
+          "owned-two",
+        );
+      }
+      await assert.rejects(readFile(resolve(cwd, "unexpected-script")), { code: "ENOENT" });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+    const invalid = await install("invalid-name", "fixture-safe@1.0.0(", []);
+    assert.notEqual(invalid.code, 0);
+    assert.match(invalid.stdout + invalid.stderr, /ERR_PNPM_INVALID_DEPENDENCY_NAME/);
+    const saved = JSON.parse(await readFile(resolve(invalid.cwd, "package.json"), "utf8"));
+    assert.equal(
+      saved.dependencies,
+      undefined,
+      "An invalid identity cannot be recorded as an approved dependency",
+    );
+    return urlCollision;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
 
 test("Windows self-update shim selects the pinned engine instead of its older bootstrap", async () => {
   await mkdir(resolve(repository, "dist/foundation-fixtures"), { recursive: true });
@@ -106,14 +486,14 @@ test("Windows self-update shim selects the pinned engine instead of its older bo
       JSON.stringify({ name: "pnpm", version: "12.17.0" }),
     );
     const manifest = resolve(engine, "package.json");
-    await writeFile(manifest, JSON.stringify({ name: "pnpm", version: "12.23.0" }));
+    await writeFile(manifest, JSON.stringify({ name: "pnpm", version: "12.25.1" }));
     const native = resolve(engine, "pnpm.exe");
     await writeFile(native, "Fixture binary: never executed");
     // Pinned pnpm's generated shim ends in this raw data marker; no shell is evaluated.
     await writeFile(resolve(bin, "pnpm"), `#!/bin/sh\n# cmd-shim-target=${native}\r\n`);
     assert.equal(await pnpmExecutable("win32", [bin]), native);
     await writeFile(manifest, JSON.stringify({ name: "pnpm", version: "12.17.0" }));
-    await assert.rejects(() => pnpmExecutable("win32", [bin]), /reviewed pnpm 12.23.0/);
+    await assert.rejects(() => pnpmExecutable("win32", [bin]), /reviewed pnpm 12.25.1/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -202,8 +582,8 @@ test("reject manager resolution drift in the first pnpm lock document", async ()
   await fixture(async (root) => {
     const path = resolve(root, "pnpm-lock.yaml");
     const text = await readFile(path, "utf8");
-    assert.ok(text.includes("version: 12.23.0"));
-    await writeFile(path, text.replace("version: 12.23.0", "version: 12.17.0"));
+    assert.ok(text.includes("version: 12.25.1"));
+    await writeFile(path, text.replace("version: 12.25.1", "version: 12.17.0"));
   }, /12\.17\.0/);
 });
 

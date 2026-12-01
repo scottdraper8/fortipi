@@ -59,7 +59,7 @@ export async function verifyAssets(
       canonicalJson(manifest.toolchain) ===
         canonicalJson({
           node: "26.13.1",
-          pnpm: "12.23.0",
+          pnpm: "12.25.1",
           wrangler: "4.168.0",
           compiler: "7.0.2",
         }) &&
