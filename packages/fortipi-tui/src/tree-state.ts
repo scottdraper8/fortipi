@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath, rename, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { DatabaseSync as Database } from "node:sqlite";
 import { promisify } from "node:util";
 import { FortiPiError } from "fortipi-client/node";
@@ -95,9 +95,10 @@ function markerValue(raw: string): Marker {
  * No bytes or security metadata from another path are repaired.
  */
 async function journalProtection(database: string) {
-  const path = `${database}-journal`,
-    before = await lstat(path),
+  const original = `${database}-journal`,
+    before = await lstat(original),
     parent = await lstat(dirname(database));
+  let path = original;
   if (
     !database.endsWith(".sqlite") ||
     !before.isFile() ||
@@ -108,13 +109,38 @@ async function journalProtection(database: string) {
   if (process.platform !== "win32") return checkProtected(path);
   await checkProtected(dirname(database), true);
   await checkProtected(database);
+  // Windows case and 8.3 spellings may name the same owned directory. Bind
+  // canonical paths to the checked objects; string equality is not identity.
+  const realParent = await realpath(dirname(database)),
+    canonicalParent = await lstat(realParent),
+    resolvedJournal = await realpath(original),
+    resolvedParent = await lstat(dirname(resolvedJournal)),
+    resolvedEntry = await lstat(resolvedJournal);
+  path = resolve(realParent, basename(original));
+  const canonicalEntry = await lstat(path);
   if (
-    (await realpath(path)) !== resolve(path) ||
-    (await realpath(dirname(database))) !== resolve(dirname(database))
+    !canonicalParent.isDirectory() ||
+    canonicalParent.isSymbolicLink() ||
+    canonicalParent.dev !== parent.dev ||
+    canonicalParent.ino !== parent.ino ||
+    resolvedParent.dev !== parent.dev ||
+    resolvedParent.ino !== parent.ino ||
+    !canonicalEntry.isFile() ||
+    canonicalEntry.isSymbolicLink() ||
+    canonicalEntry.nlink !== 1 ||
+    !resolvedEntry.isFile() ||
+    resolvedEntry.isSymbolicLink() ||
+    resolvedEntry.nlink !== 1 ||
+    canonicalEntry.dev !== before.dev ||
+    canonicalEntry.ino !== before.ino ||
+    resolvedEntry.dev !== before.dev ||
+    resolvedEntry.ino !== before.ino
   )
     return fail();
   const script =
-    "$ErrorActionPreference='Stop';$p=$env:FORTIPI_SQLITE_JOURNAL;$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};$a=[System.IO.File]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Owner,Access');if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};if(!$mine){throw 'rights'};if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));[System.IO.File]::SetAccessControl($p,$a)}";
+    "$ErrorActionPreference='Stop';$p=$env:FORTIPI_SQLITE_JOURNAL;$original=$env:FORTIPI_SQLITE_JOURNAL_ORIGINAL;" +
+    "$cursor=$original;while($cursor){if(([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$next=[IO.Path]::GetDirectoryName($cursor);if($next -eq $cursor){break};$cursor=$next};" +
+    "$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};$a=[System.IO.File]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Owner,Access');if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};if(!$mine){throw 'rights'};if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));[System.IO.File]::SetAccessControl($p,$a)}";
   try {
     const helper = windowsAclHelper();
     const pending = promisify(execFile)(
@@ -124,7 +150,11 @@ async function journalProtection(database: string) {
         timeout: 3000,
         maxBuffer: 4096,
         windowsHide: true,
-        env: { ...helper.env, FORTIPI_SQLITE_JOURNAL: path },
+        env: {
+          ...helper.env,
+          FORTIPI_SQLITE_JOURNAL: path,
+          FORTIPI_SQLITE_JOURNAL_ORIGINAL: original,
+        },
       },
     );
     pending.child.stdin?.on("error", () => undefined);
@@ -140,12 +170,15 @@ async function journalProtection(database: string) {
     return fail();
   }
   const after = await lstat(path),
-    parentAfter = await lstat(dirname(database));
+    parentAfter = await lstat(dirname(database)),
+    canonicalParentAfter = await lstat(realParent);
   if (
     before.dev !== after.dev ||
     before.ino !== after.ino ||
     parent.dev !== parentAfter.dev ||
-    parent.ino !== parentAfter.ino
+    parent.ino !== parentAfter.ino ||
+    parent.dev !== canonicalParentAfter.dev ||
+    parent.ino !== canonicalParentAfter.ino
   )
     return fail();
   await checkProtected(path);

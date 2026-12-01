@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -114,6 +125,19 @@ void test("the actual TUI bin selects a private profiles file with default-home 
 
 /** Real SQLite/OS processes; synthetic metadata, no backend/credential loading. */
 async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState) {
+  const outerDirectory = directory;
+  if (process.platform === "win32") {
+    const parent = join(directory, "MiXeD-Recovery");
+    await protectDirectory(parent);
+    await protectDirectory(join(parent, "private"));
+    directory = join(directory, "MIXED-RECOVERY", "private");
+    const canonical = await realpath(directory),
+      aliasInfo = await lstat(directory),
+      canonicalInfo = await lstat(canonical);
+    assert.notEqual(canonical, resolve(directory), "Exercise a genuine Windows spelling alias");
+    assert.equal(aliasInfo.dev, canonicalInfo.dev);
+    assert.equal(aliasInfo.ino, canonicalInfo.ino);
+  }
   const path = join(directory, "shared-profiles.json");
   const profile: Profile = {
     name: "local",
@@ -226,6 +250,26 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       treeStateCheck: null,
     });
     if (process.platform === "win32") {
+      const junction = join(outerDirectory, "recovery-intermediate-junction");
+      await symlink(await realpath(dirname(directory)), junction, "junction");
+      try {
+        await assert.rejects(
+          openTreeStateStore(join(junction, "private", "shared-profiles.json"), profile),
+          (error: unknown) => {
+            const value = error as { code?: unknown; treeStatePhase?: unknown };
+            assert.equal(value.code, "tree_state_unavailable");
+            assert.equal(
+              value.treeStatePhase,
+              undefined,
+              "Reject the reparse path before opening SQLite",
+            );
+            return true;
+          },
+        );
+        await checkProtected(`${path}.tree-state.sqlite-journal`);
+      } finally {
+        await unlink(junction);
+      }
       const journalAcl = async (operation: "add" | "check" | "remove") => {
         const helper = windowsAclHelper();
         const pending = promisify(execFile)(
