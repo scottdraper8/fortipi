@@ -41,7 +41,8 @@ export interface TreeRecoveryState {
 }
 export interface TreeStateStore {
   read(): Promise<readonly TreeRecoveryState[]>;
-  write(state: TreeRecoveryState): Promise<void>;
+  write(state: TreeRecoveryState, beforeSendIntentId?: string): Promise<void>;
+  forget?(state: TreeRecoveryState, requestId: string, digest: string): Promise<void>;
 }
 const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 const natural = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;

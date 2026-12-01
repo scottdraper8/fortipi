@@ -159,9 +159,25 @@ lists the finite permissions and commands.
   then `/tree-reply REQUEST CHOICE [TEXT]` uses one of its advertised choices.
   Approval replies show and refetch the complete approval context.
 
-Protected profile files retain only scoped public IDs, generations, digests,
-receipt summaries and cursor observations. They never store message/title text
-or credential contents in tree recovery state. A new process takes fresh
+The protected file beside the selected profiles file, named
+`<profiles-file>.tree-state.sqlite`, shares recovery metadata between processes.
+Its separate `.identity.json` marker prevents a missing initialized database from
+silently becoming empty state. SQLite owns its rollback journal. Runtime TUI
+processes update intent rows and per-profile selections rather than replacing the
+startup profile JSON; configuration edits still use `saveProfiles` explicitly.
+Legacy JSON `treeState` is imported once per configuration binding, so an old
+snapshot cannot resurrect forgotten rows. Mutable selections do not change that
+binding; origin/profile configuration and exact requested ceilings remain isolated.
+
+Recovery contains only scoped public IDs, generations, digests, receipt summaries
+and cursor observations. It never stores message/title text or credential
+contents. Before a command is sent, its exact immutable intent must be committed.
+An accepted server receipt stays accepted if a later metadata write fails; the
+TUI reports that storage needs reconciliation instead of replaying the operation.
+The existing eight-context, 32-tracked-intent and 100-root limits remain. Explicit
+forget creates a permanent hidden record (at most 1024 per profile); limits fail
+closed rather than dropping records, stealing stale locks or reclaiming by age.
+A new process takes fresh
 snapshots and does not replay mutations. `/tree-intents` lists tracked actions;
 `/tree-retry REQUEST [ORIGINAL TEXT]` explicitly retries the original identity
 after verifying its scope and text digest. `/tree-forget REQUEST` removes local
@@ -173,3 +189,6 @@ HTTP/WebSocket transport. Their service models receipts and public events, but
 omits backend authorization, Pi execution and backend durability. Controller
 recreation exercises local metadata recovery; real process crash, independent
 public clients and installed terminal behavior remain integration requirements.
+The protected-file case also exercises two actual Node processes, SQLite commit/
+rollback, writer death and stale-writer/forget races using synthetic metadata.
+It establishes local storage mechanics, not backend or provider durability.

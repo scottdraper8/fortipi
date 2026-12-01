@@ -4,13 +4,14 @@ import { FortiPiClient, FortiPiError } from "fortipi-client/node";
 import { Controller } from "./controller.js";
 import { applicationCredential } from "./credentials.js";
 import type { Profile, TreeStateStore } from "./profiles.js";
-import { loadProfiles, saveProfiles } from "./profiles.js";
+import { loadProfiles } from "./profiles.js";
 import { smoke } from "./smoke.js";
 import { runTerminal } from "./terminal.js";
+import { openTreeStateStore, type SharedTreeStateStore } from "./tree-state.js";
 
 const usage = `fortipi-tui [--profiles-file PATH] [--profile NAME] [--conversation ID] [--no-animation] [--smoke]
 Application credentials only. No token arguments. Configure protected profiles.json and a per-origin client credential file; see README.
---profiles-file selects an absolute protected profile file; updates are saved to that same file.
+--profiles-file selects an absolute protected profile file; shared recovery and selections stay beside it.
 --smoke performs ticket subscribe, committed completion, offline activity and cursor replay with a 120-second deadline.`;
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -59,25 +60,21 @@ async function main(): Promise<void> {
       credentials: ({ endpoint }) => applicationCredential(p.credentialFile, endpoint),
     });
   }
+  const stores = new Map<string, Promise<SharedTreeStateStore>>();
+  function shared(selected: Profile): Promise<SharedTreeStateStore> {
+    let value = stores.get(selected.name);
+    if (!value) {
+      value = openTreeStateStore(profilesFile, selected);
+      stores.set(selected.name, value);
+    }
+    return value;
+  }
   function treeStore(selected: Profile): TreeStateStore {
     return {
-      read: async () => structuredClone(selected.treeState ?? []),
-      write: async (state) => {
-        const states = structuredClone(selected.treeState ?? []);
-        const index = states.findIndex(
-          (s) =>
-            s.origin === state.origin &&
-            s.agentId === state.agentId &&
-            s.deploymentId === state.deploymentId &&
-            s.principalId === state.principalId,
-        );
-        if (index < 0) {
-          if (states.length >= 8) throw new FortiPiError("tree_profile_contexts_full");
-          states.push(state);
-        } else states[index] = state;
-        selected.treeState = states;
-        await saveProfiles(profiles, profilesFile);
-      },
+      read: async () => (await shared(selected)).read(),
+      write: async (state, beforeSendId) => (await shared(selected)).write(state, beforeSendId),
+      forget: async (state, requestId, digest) =>
+        (await shared(selected)).forget(state, requestId, digest),
     };
   }
   const controller = new Controller(client(profile), { treeState: treeStore(profile) });
@@ -94,41 +91,49 @@ async function main(): Promise<void> {
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new FortiPiError("interactive_terminal_required");
-  const observeFd =
-    process.env.FORTIPI_TUI_OBSERVE_FD === undefined
-      ? undefined
-      : Number(process.env.FORTIPI_TUI_OBSERVE_FD);
-  // Mount keyboard handling before potentially slow network activity, so switching/cancel remains available.
-  const terminal = runTerminal(controller, {
-    profileName: profile.name,
-    noAnimation,
-    ...(observeFd === undefined ? {} : { observeFd }),
-    profiles: {
-      names: profiles.profiles.map((p) => p.name),
-      select: async (name) => {
-        const selected = profiles.profiles.find((p) => p.name === name);
-        if (!selected) throw new FortiPiError("profile_required");
-        controller.changeClient(client(selected));
-        controller.setTreeStore(treeStore(selected));
-        activeProfile = selected;
-        controller.agentId = selected.agentId;
+  try {
+    const remembered = await (await shared(profile)).selection();
+    controller.agentId = remembered.agentId ?? profile.agentId;
+    const initialConversation =
+      conversationId ?? remembered.conversationId ?? profile.conversationId;
+    const observeFd =
+      process.env.FORTIPI_TUI_OBSERVE_FD === undefined
+        ? undefined
+        : Number(process.env.FORTIPI_TUI_OBSERVE_FD);
+    // Mount keyboard handling before potentially slow network activity, so switching/cancel remains available.
+    const terminal = runTerminal(controller, {
+      profileName: profile.name,
+      noAnimation,
+      ...(observeFd === undefined ? {} : { observeFd }),
+      profiles: {
+        names: profiles.profiles.map((p) => p.name),
+        select: async (name) => {
+          const selected = profiles.profiles.find((p) => p.name === name);
+          if (!selected) throw new FortiPiError("profile_required");
+          controller.changeClient(client(selected));
+          controller.setTreeStore(treeStore(selected));
+          activeProfile = selected;
+          controller.agentId = selected.agentId;
+        },
       },
-    },
-  });
-  void (async () => {
-    if (!conversationId && (await controller.restoreTrees())) return;
-    await ((conversationId ?? profile.conversationId)
-      ? controller.open(conversationId ?? (profile.conversationId as string))
-      : controller.browse("agents"));
-  })().catch((error) => {
-    if (!(error instanceof FortiPiError && error.code === "aborted")) controller.report(error);
-  });
-  await terminal;
-  await controller.flushTreeState();
-  if (controller.agentId) activeProfile.agentId = controller.agentId;
-  if (controller.conversationId) activeProfile.conversationId = controller.conversationId;
-  else delete activeProfile.conversationId;
-  await saveProfiles(profiles, profilesFile);
+    });
+    void (async () => {
+      if (!conversationId && (await controller.restoreTrees())) return;
+      await (initialConversation
+        ? controller.open(initialConversation)
+        : controller.browse("agents"));
+    })().catch((error) => {
+      if (!(error instanceof FortiPiError && error.code === "aborted")) controller.report(error);
+    });
+    await terminal;
+    await controller.flushTreeState();
+    await (await shared(activeProfile)).select({
+      ...(controller.agentId ? { agentId: controller.agentId } : {}),
+      ...(controller.conversationId ? { conversationId: controller.conversationId } : {}),
+    });
+  } finally {
+    await Promise.allSettled([...stores.values()].map(async (value) => (await value).close()));
+  }
 }
 void main().catch((error) => {
   console.error(error instanceof FortiPiError ? error.message : "FortiPi: startup_failed");

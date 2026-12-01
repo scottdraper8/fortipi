@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { FortiPiError, type TreeStreamAction } from "fortipi-client/node";
 import type { Approval, TreePendingRequest } from "fortipi-contract";
-import { Controller, type TreeRecoveryState, type TreeStateStore } from "fortipi-tui";
+import {
+  Controller,
+  openTreeStateStore,
+  saveProfiles,
+  type TreeRecoveryState,
+  type TreeStateStore,
+} from "fortipi-tui";
 import { FixtureService } from "./fixtures/service.ts";
 
 export const approval: Approval = {
@@ -59,11 +70,293 @@ void test("busy preserves composer and never steers; uncertain send reuses the o
     assert.equal(controller.connection, "offline");
     assert.equal(controller.projection.snapshot?.conversation.taskState.state, "completed");
     await treeControllerOracle(service);
+    await sharedControllerOracle();
   } finally {
     controller.close();
     await service.close();
   }
 });
+
+async function sharedControllerOracle() {
+  // Real SQLite/files and actual SDK/native socket to the controlled service.
+  // This checks persistence-before-wire; it does not establish backend durability.
+  const directory = await mkdtemp(join(tmpdir(), "fortipi-shared-controller-")),
+    service = new FixtureService();
+  await service.start();
+  const path = join(directory, "profiles.json"),
+    profile = {
+      name: "shared",
+      endpoint: service.client().http.origin,
+      credentialFile: join(directory, "unused-client.json"),
+      allowLoopbackHttp: true,
+    };
+  await saveProfiles({ version: 1, profiles: [profile] }, path);
+  const store = await openTreeStateStore(path, profile),
+    peer = await openTreeStateStore(path, profile);
+  const controller = new Controller(service.client(), { treeState: store });
+  controller.agentId = "agent_1";
+  const actions = [
+    "events.read",
+    "conversations.read",
+    "trees.read",
+    "trees.launch",
+    "conversations.create",
+    "trees.input",
+    "messages.submit",
+  ] as const;
+  let ackController: Controller | undefined, lock: DatabaseSync | undefined;
+  try {
+    await controller.watchTrees(["conv_1", "conv_B"], actions);
+    const original = await controller.inputTree("persisted original");
+    const state = (await peer.read())[0]!,
+      record = state.pending.find((p) => p.requestId === original.requestId)!;
+    await peer.forget(state, record.requestId, record.digest);
+    const before = service.treeCommands.length;
+    await assert.rejects(controller.retryTree(record.requestId), { code: "tree_intent_forgotten" });
+    assert.equal(
+      service.treeCommands.length,
+      before,
+      "A tombstone rejects the exact critical row before any retry frame",
+    );
+    assert.equal(
+      controller.treeIntents.get(record.requestId)?.status,
+      "accepted",
+      "Known prior ACK cannot be downgraded by a failed retry persistence check",
+    );
+    await controller.forgetTreeIntent(record.requestId);
+    const legitimate = await controller.launchTree("legitimate after forgotten refusal");
+    assert.equal(legitimate.node.parentId, "conv_1");
+    lock = new DatabaseSync(`${path}.tree-state.sqlite`, { timeout: 100 });
+    lock.exec("BEGIN IMMEDIATE");
+    const count = service.treeCommands.length;
+    await assert.rejects(controller.launchTree("cannot pass busy persistence"), {
+      code: "tree_state_unavailable",
+    });
+    assert.equal(
+      service.treeCommands.length,
+      count,
+      "A real held SQLite writer prevents an unpersisted command from reaching the socket",
+    );
+    lock.exec("ROLLBACK");
+    lock.close();
+    lock = undefined;
+    controller.close();
+    await controller.flushTreeState().catch(() => {});
+    let acknowledgedId: string | undefined;
+    const failingAck: TreeStateStore = {
+      read: () => store.read(),
+      write: async (s, beforeSend) => {
+        if (beforeSend) acknowledgedId = beforeSend;
+        if (s.pending.some((p) => p.requestId === acknowledgedId && p.status === "accepted"))
+          throw new FortiPiError("tree_state_unavailable");
+        await store.write(s, beforeSend);
+      },
+    };
+    ackController = new Controller(service.client(), { treeState: failingAck });
+    ackController.agentId = "agent_1";
+    await ackController.watchTrees(["conv_1", "conv_B"], actions);
+    const commands = service.treeCommands.length;
+    const acknowledged = await ackController.launchTree("ACK must survive storage failure");
+    assert.equal(
+      service.treeCommands.length,
+      commands + 1,
+      "Metadata reconciliation must not resend the operation",
+    );
+    assert.equal(ackController.treeIntents.get(acknowledged.requestId)?.status, "accepted");
+    assert.equal(
+      ackController.treeIntents.get(acknowledged.requestId)?.receipt?.operationId,
+      acknowledged.operationId,
+    );
+    assert(ackController.notice.includes("accepted receipt retained locally"));
+    await assert.rejects(ackController.flushTreeState());
+    await sharedScopeOracle(service, path, profile, actions);
+  } finally {
+    if (lock) {
+      try {
+        lock.exec("ROLLBACK");
+      } finally {
+        lock.close();
+      }
+    }
+    controller.close();
+    ackController?.close();
+    await Promise.allSettled([store.close(), peer.close()]);
+    await service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function sharedScopeOracle(
+  service: FixtureService,
+  path: string,
+  profile: Parameters<typeof openTreeStateStore>[1],
+  actions: readonly TreeStreamAction[],
+) {
+  const a = await openTreeStateStore(path, { ...profile, name: "switch-A" }),
+    b = await openTreeStateStore(path, { ...profile, name: "switch-B" }),
+    ackWrite = Promise.withResolvers<void>(),
+    releaseAckWrite = Promise.withResolvers<void>(),
+    ackRead = Promise.withResolvers<void>(),
+    releaseAckRead = Promise.withResolvers<void>(),
+    queuedWrite = Promise.withResolvers<void>(),
+    releaseQueuedWrite = Promise.withResolvers<void>(),
+    forgotten = Promise.withResolvers<void>(),
+    releaseForget = Promise.withResolvers<void>(),
+    inputWrite = Promise.withResolvers<void>(),
+    releaseInputWrite = Promise.withResolvers<void>();
+  let failAck = true,
+    reconciling = false,
+    holdWrite = false,
+    holdInput = false,
+    readEntered = false,
+    forgetEntered = false;
+  const bForgot: string[] = [],
+    bStore: TreeStateStore = {
+      read: () => b.read(),
+      write: (state, critical) => b.write(state, critical),
+      forget: (state, id, digest) => {
+        bForgot.push(id);
+        return b.forget(state, id, digest);
+      },
+    },
+    aStore: TreeStateStore = {
+      read: async () => {
+        if (reconciling) {
+          reconciling = false;
+          readEntered = true;
+          ackRead.resolve();
+          await releaseAckRead.promise;
+        }
+        return a.read();
+      },
+      write: async (state, critical) => {
+        if (holdInput && critical) {
+          holdInput = false;
+          inputWrite.resolve();
+          await releaseInputWrite.promise;
+          throw new FortiPiError("tree_state_unavailable");
+        }
+        if (failAck && state.pending.some((p) => p.status === "accepted")) {
+          failAck = false;
+          ackWrite.resolve();
+          await releaseAckWrite.promise;
+          reconciling = true;
+          throw new FortiPiError("tree_state_unavailable");
+        }
+        if (holdWrite) {
+          holdWrite = false;
+          queuedWrite.resolve();
+          await releaseQueuedWrite.promise;
+          throw new FortiPiError("tree_state_unavailable");
+        }
+        await a.write(state, critical);
+      },
+      forget: async (state, id, digest) => {
+        await a.forget(state, id, digest);
+        forgetEntered = true;
+        forgotten.resolve();
+        await releaseForget.promise;
+      },
+    },
+    controller = new Controller(service.client(), { treeState: aStore }),
+    operations: Promise<unknown>[] = [];
+  const track = <T>(operation: Promise<T>) => {
+    operations.push(operation);
+    void operation.catch(() => {});
+    return operation;
+  };
+  const attach = (store: TreeStateStore) => {
+    controller.changeClient(service.client());
+    controller.setTreeStore(store);
+    controller.agentId = "agent_1";
+    return track(controller.watchTrees(["conv_1", "conv_B"], actions));
+  };
+  try {
+    controller.agentId = "agent_1";
+    await controller.watchTrees(["conv_1", "conv_B"], actions);
+    const commands = service.treeCommands.length,
+      sending = track(controller.launchTree("A receipt stays in A"));
+    await ackWrite.promise;
+    const attachedB = attach(bStore);
+    releaseAckWrite.resolve();
+    await treeWait(() => readEntered);
+    await ackRead.promise;
+    await attachedB;
+    controller.notice = "B owns the current view";
+    releaseAckRead.resolve();
+    const accepted = await sending,
+      aState = (await a.read())[0]!;
+    assert.equal(service.treeCommands.length, commands + 1);
+    assert.equal(
+      aState.pending.find((p) => p.requestId === accepted.requestId)?.status,
+      "accepted",
+      "An A ACK reconciles only its captured A store after B has attached",
+    );
+    assert(
+      !(await b.read()).some((s) => s.pending.some((p) => p.requestId === accepted.requestId)),
+    );
+    assert(!controller.treeIntents.has(accepted.requestId));
+    assert.equal(controller.notice, "B owns the current view");
+
+    await attach(aStore);
+    assert(controller.treeIntents.has(accepted.requestId));
+    holdWrite = true;
+    const draining = track(controller.detachTrees());
+    await queuedWrite.promise;
+    const forgetting = track(controller.forgetTreeIntent(accepted.requestId)),
+      reattachedB = attach(bStore);
+    releaseQueuedWrite.resolve();
+    await assert.rejects(draining, { code: "tree_state_unavailable" });
+    await treeWait(() => forgetEntered);
+    await forgotten.promise;
+    await reattachedB;
+    controller.notice = "B still owns the current view";
+    controller.showTree();
+    releaseForget.resolve();
+    await forgetting;
+    assert.deepEqual(bForgot, [], "An A forget cannot create a B tombstone");
+    assert(
+      !(await b.read()).some((s) => s.pending.some((p) => p.requestId === accepted.requestId)),
+    );
+    assert.equal(controller.notice, "B still owns the current view");
+    assert.equal(controller.view, "tree", "A completed forget cannot switch B's view");
+    await assert.rejects(a.write(aState, accepted.requestId), { code: "tree_intent_forgotten" });
+
+    await attach(aStore);
+    const publicRoot = structuredClone(controller.tree.nodes.get("conv_1")!),
+      commandsBeforeInput = service.treeCommands.length;
+    holdInput = true;
+    controller.composer = "A private composer must not move to B";
+    const input = track(controller.inputTree(controller.composer));
+    await inputWrite.promise;
+    const inputAttachedB = attach(bStore);
+    // Attachment waits for the old write. Focus the same already-public node
+    // in B's UI while it waits; this changes no backend/native state.
+    controller.tree.node(publicRoot);
+    controller.tree.focus(publicRoot.nodeId);
+    assert.equal(controller.composer, "");
+    releaseInputWrite.resolve();
+    await assert.rejects(input, { code: "tree_state_unavailable" });
+    await inputAttachedB;
+    assert.equal(controller.tree.focused, publicRoot.nodeId);
+    assert.equal(controller.composer, "", "A rejected input cannot restore private text into B");
+    assert.equal(
+      service.treeCommands.length,
+      commandsBeforeInput,
+      "Rejected prewire input never sends",
+    );
+  } finally {
+    releaseAckWrite.resolve();
+    releaseAckRead.resolve();
+    releaseQueuedWrite.resolve();
+    releaseForget.resolve();
+    releaseInputWrite.resolve();
+    await Promise.allSettled(operations);
+    controller.close();
+    await controller.flushTreeState().catch(() => {});
+    await Promise.allSettled([a.close(), b.close()]);
+  }
+}
 
 /** Real public SDK/native HTTP/WebSocket; fixture omits backend authorization, Pi execution and durability. */
 async function treeControllerOracle(service: FixtureService) {

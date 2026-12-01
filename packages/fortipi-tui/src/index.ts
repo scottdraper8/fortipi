@@ -13,3 +13,5 @@ export { Projection, TreeProjection } from "./projection.js";
 export { smoke } from "./smoke.js";
 export type { TerminalOptions } from "./terminal.js";
 export { runTerminal } from "./terminal.js";
+export type { SharedTreeStateStore, TreeSelection } from "./tree-state.js";
+export { openTreeStateStore } from "./tree-state.js";

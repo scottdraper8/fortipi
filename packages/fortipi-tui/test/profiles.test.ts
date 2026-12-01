@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   applicationCredential,
   loadProfiles,
+  openTreeStateStore,
+  type Profile,
   type Profiles,
   saveProfiles,
   type TreeRecoveryState,
@@ -83,6 +86,311 @@ void test("the actual TUI bin selects a private profiles file with default-home 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+/** Real SQLite/OS processes; synthetic metadata, no backend/credential loading. */
+async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState) {
+  const path = join(directory, "shared-profiles.json");
+  const profile: Profile = {
+    name: "local",
+    endpoint: legacy.origin,
+    credentialFile: join(directory, "unused-client.json"),
+    treeState: [legacy],
+  };
+  const { treeState: _legacy, ...plainProfile } = profile;
+  const other: Profile = { ...plainProfile, name: "other" };
+  await saveProfiles({ version: 1, profiles: [profile, other] }, path);
+  const originalJson = await readFile(path, "utf8");
+  const observer = await openTreeStateStore(path, profile),
+    otherObserver = await openTreeStateStore(path, other);
+  const actors: ReturnType<typeof sharedProcess>[] = [];
+  const start = async () => {
+    const child = sharedProcess(path, "local");
+    actors.push(child);
+    await child.ready;
+    return child;
+  };
+  const record = (
+    requestId: string,
+    status: TreeRecoveryState["pending"][number]["status"] = "pending",
+  ) => ({
+    ...legacy.pending[0]!,
+    requestId,
+    digest: createHash("sha256").update(requestId).digest("hex"),
+    status,
+  });
+  const state = (...pending: TreeRecoveryState["pending"]) => ({
+    ...structuredClone(legacy),
+    pending,
+  });
+  try {
+    const a = await start(),
+      b = await start();
+    const left = record("writer_A"),
+      right = record("writer_B");
+    await Promise.all([a.command("read"), b.command("read")]);
+    await a.command("write", { state: state(left), beforeSend: left.requestId });
+    await b.command("write", { state: state(right), beforeSend: right.requestId });
+    const snapshot = (await observer.read())[0]!;
+    assert.deepEqual(
+      snapshot.pending.map((p) => p.requestId).sort(),
+      [legacy.pending[0]!.requestId, "writer_A", "writer_B"].sort(),
+    );
+    await Promise.all([a.command("read"), b.command("read")]);
+    const accepted = {
+      ...left,
+      status: "accepted" as const,
+      receipt: { operationId: "ack_A", nodeId: left.nodeId, state: "open" as const, taskId: null },
+    };
+    await a.command("write", { state: state(accepted) });
+    await b.command("write", { state: state({ ...left, status: "uncertain" }) });
+    assert.deepEqual(
+      (await observer.read())[0]!.pending.find((p) => p.requestId === left.requestId),
+      accepted,
+      "Stale uncertainty cannot replace another process's committed ACK",
+    );
+    await a.command("forget", {
+      state: state(accepted),
+      requestId: left.requestId,
+      digest: left.digest,
+    });
+    await b.command("write", { state: state(left, right) });
+    assert(
+      !(await observer.read())[0]!.pending.some((p) => p.requestId === left.requestId),
+      "A stale snapshot cannot resurrect explicit forget",
+    );
+    await assert.rejects(b.command("write", { state: state(left), beforeSend: left.requestId }), {
+      code: "tree_intent_forgotten",
+    });
+    const legitimate = record("legitimate_after_refusal");
+    await b.command("write", { state: state(legitimate), beforeSend: legitimate.requestId });
+    assert(
+      (await observer.read())[0]!.pending.some((p) => p.requestId === legitimate.requestId),
+      "Legitimate other-row work survives a refused stale send",
+    );
+    await assert.rejects(
+      b.command("write", {
+        state: state({ ...right, nodeId: "forged_node" }),
+        beforeSend: right.requestId,
+      }),
+      { code: "tree_state_conflict" },
+    );
+    await Promise.all([a.command("read"), b.command("read")]);
+    await a.command("write", { state: state({ ...right, status: "uncertain" }) });
+    await assert.rejects(b.command("write", { state: state({ ...right, status: "denied" }) }), {
+      code: "tree_state_conflict",
+    });
+    assert.equal(
+      (await observer.read())[0]!.pending.find((p) => p.requestId === right.requestId)?.status,
+      "uncertain",
+    );
+    await observer.select({ agentId: "stable_selection" });
+    await otherObserver.select({ agentId: "other_selection" });
+    await a.command("select", { selection: { agentId: "from_A" } });
+    await b.command("select", { selection: { agentId: "from_B" } });
+    assert.deepEqual(await observer.selection(), { agentId: "from_B" });
+    assert.deepEqual(await otherObserver.selection(), { agentId: "other_selection" });
+    assert.equal(
+      await readFile(path, "utf8"),
+      originalJson,
+      "Writes/exits never replace cached profile configuration",
+    );
+    await a.command("hold");
+    await assert.rejects(observer.select({ agentId: "must_not_commit" }), {
+      code: "tree_state_unavailable",
+    });
+    await a.kill();
+    assert.deepEqual(
+      await observer.selection(),
+      { agentId: "from_B" },
+      "Killed uncommitted SQLite transaction rolls back",
+    );
+    const c = await start(),
+      survives = record("commit_before_wire");
+    await c.command("commit-and-hold", { state: state(survives), beforeSend: survives.requestId });
+    await c.kill();
+    assert.deepEqual(
+      (await observer.read())[0]!.pending.find((p) => p.requestId === survives.requestId),
+      survives,
+      "Commit survives writer death before wire",
+    );
+    const old = legacy.pending[0]!;
+    await observer.forget(legacy, old.requestId, old.digest);
+    await saveProfiles({ version: 1, profiles: [profile, other] }, path);
+    const reopened = await openTreeStateStore(path, profile);
+    try {
+      assert(!(await reopened.read())[0]!.pending.some((p) => p.requestId === old.requestId));
+    } finally {
+      await reopened.close();
+    }
+    const filled = Array.from({ length: 32 }, (_, n) => record(`bounded_${n}`));
+    const bounded = { ...legacy, principalId: "bounded_principal", pending: filled };
+    await observer.write(bounded);
+    await assert.rejects(
+      observer.write({ ...bounded, pending: [record("over_capacity")] }, "over_capacity"),
+      { code: "tree_intent_tracking_full" },
+    );
+    assert.equal(
+      (await observer.read()).find((s) => s.principalId === "bounded_principal")!.pending.length,
+      32,
+    );
+  } finally {
+    await Promise.allSettled(actors.map((a) => a.stop()));
+    await observer.close();
+    await otherObserver.close();
+  }
+  const database = `${path}.tree-state.sqlite`,
+    withheld = `${database}.withheld`;
+  await rename(database, withheld);
+  try {
+    await assert.rejects(openTreeStateStore(path, profile), { code: "tree_state_unavailable" });
+    await assert.rejects(lstat(database), { code: "ENOENT" });
+  } finally {
+    await rename(withheld, database);
+  }
+  const bytes = await readFile(database);
+  try {
+    await writeFile(database, "not a SQLite database");
+    await assert.rejects(openTreeStateStore(path, profile), { code: "tree_state_unavailable" });
+  } finally {
+    await writeFile(database, bytes);
+  }
+  if (process.platform !== "win32") {
+    await chmod(database, 0o644);
+    try {
+      await assert.rejects(openTreeStateStore(path, profile));
+    } finally {
+      await chmod(database, 0o600);
+    }
+  }
+}
+
+function sharedProcess(path: string, name: string) {
+  const program = String.raw`
+import {DatabaseSync} from 'node:sqlite';
+const api=await import(process.argv[3]);
+const path=process.argv[1],name=process.argv[2];
+let store,held;
+try {
+ const p=(await api.loadProfiles(path)).profiles.find(p=>p.name===name);
+ store=await api.openTreeStateStore(path,p);process.send({ready:true});
+ process.on('message',async m=>{
+  try {
+   let result;
+   if(m.op==='read')result=await store.read();
+   else if(m.op==='write'||m.op==='commit-and-hold'){await store.write(m.data.state,m.data.beforeSend);result='committed';}
+   else if(m.op==='forget')await store.forget(m.data.state,m.data.requestId,m.data.digest);
+   else if(m.op==='select')await store.select(m.data.selection);
+   else if(m.op==='hold'){
+    held=new DatabaseSync(path+'.tree-state.sqlite',{timeout:100});held.exec('BEGIN IMMEDIATE');
+    held.prepare('UPDATE selections SET data=? WHERE profile=(SELECT id FROM profiles WHERE name=? LIMIT 1)').run(JSON.stringify({agentId:'uncommitted'}),name);result='held';
+   }else if(m.op==='stop'){await store.close();process.send({seq:m.seq,result:null},()=>process.disconnect());return;}
+   else throw Error('unexpected');
+   process.send({seq:m.seq,result:result??null});
+  }catch(e){const code=typeof e?.code==='string'&&/^tree_[a-z_]+$/.test(e.code)?e.code:'child_failed';process.send({seq:m.seq,error:code});}
+ });
+}catch{process.send({ready:false});process.exitCode=1;process.disconnect();}
+`;
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      program,
+      path,
+      name,
+      pathToFileURL(resolve(import.meta.dirname, "../dist/index.js")).href,
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    },
+  );
+  let seq = 0,
+    diagnostics = 0,
+    exited = false;
+  const ready = Promise.withResolvers<void>(),
+    waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  const startup = setTimeout(() => {
+    ready.reject(Error("Shared store startup deadline"));
+    child.kill("SIGKILL");
+  }, 15000);
+  void ready.promise.then(
+    () => clearTimeout(startup),
+    () => clearTimeout(startup),
+  );
+  child.stdout!.on("data", (data: Buffer) => {
+    diagnostics += data.length;
+  });
+  child.stderr!.on("data", (data: Buffer) => {
+    diagnostics += data.length;
+  });
+  child.on("message", (message) => {
+    const m = message as { ready?: boolean; seq?: number; result?: unknown; error?: string };
+    if (m.ready !== undefined) {
+      if (m.ready) ready.resolve();
+      else ready.reject(Error("Shared store child setup failed"));
+      return;
+    }
+    const pending = waiting.get(m.seq!);
+    waiting.delete(m.seq!);
+    if (m.error) pending?.reject(Object.assign(Error(m.error), { code: m.error }));
+    else pending?.resolve(m.result);
+  });
+  child.once("error", (e) => {
+    ready.reject(e);
+    for (const w of waiting.values()) w.reject(e);
+  });
+  const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.once("exit", (code, signal) => {
+      exited = true;
+      ready.reject(Error("Shared store child exited"));
+      for (const w of waiting.values()) w.reject(Error("Shared store child exited"));
+      resolve({ code, signal });
+    }),
+  );
+  function command(op: string, data: object = {}) {
+    return new Promise<unknown>((resolve, reject) => {
+      const request = ++seq,
+        timer = setTimeout(() => {
+          waiting.delete(request);
+          child.kill("SIGKILL");
+          reject(Error("Shared store child deadline"));
+        }, 15000);
+      waiting.set(request, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      child.send({ seq: request, op, data });
+    });
+  }
+  return {
+    ready: ready.promise,
+    command,
+    async kill() {
+      if (!exited) child.kill("SIGKILL");
+      const result = await ended;
+      assert.equal(result.signal, "SIGKILL");
+      assert.equal(diagnostics, 0);
+    },
+    async stop() {
+      if (!exited) {
+        await command("stop");
+        const result = await ended;
+        assert.equal(result.code, 0);
+      }
+      assert.equal(diagnostics, 0);
+    },
+  };
+}
 
 void test("profiles and credentials use protected real files, bind origin and reject role, permissions and symlink aliases", async () => {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-profile-"));
@@ -192,6 +500,7 @@ void test("profiles and credentials use protected real files, bind origin and re
       }),
     );
     await assert.rejects(loadProfiles(path), { code: "invalid_profiles" });
+    await sharedRecoveryOracle(directory, recovery);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
