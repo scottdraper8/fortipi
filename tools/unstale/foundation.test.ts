@@ -143,7 +143,7 @@ async function windowsCrossSpawnOracle(): Promise<void> {
       },
       options = { cwd, env, encoding: "utf8" as const, timeout: 10000, maxBuffer: 32768 };
     const own = spawn.sync("print-own-dir", [], options);
-    assert.equal(own.error, undefined, "PATH batch setup must spawn normally");
+    assert.ifError(own.error);
     assert.equal(own.status, 0);
     assert.equal(
       own.stdout.trim().toLowerCase(),
@@ -161,7 +161,7 @@ async function windowsCrossSpawnOracle(): Promise<void> {
       ];
     for (const command of ["echo-owned", '"echo-owned.cmd"']) {
       const child = spawn.sync(command, args, options);
-      assert.equal(child.error, undefined);
+      assert.ifError(child.error);
       assert.equal(child.status, 0, "The actual batch must run before argument assertions");
       assert.deepEqual(JSON.parse(child.stdout), args, "Arguments must remain exact data");
       await assert.rejects(readFile(marker), { code: "ENOENT" });

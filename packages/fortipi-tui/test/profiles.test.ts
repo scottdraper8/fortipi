@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { writeSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { promisify, types } from "node:util";
 import {
   applicationCredential,
   loadProfiles,
@@ -244,10 +245,69 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       "Writes/exits never replace cached profile configuration",
     );
     await a.command("hold");
-    await assert.rejects(observer.select({ agentId: "must_not_commit" }), {
-      code: "tree_state_unavailable",
-      treeStatePhase: "sql",
-      treeStateCheck: null,
+    await assert.rejects(observer.select({ agentId: "must_not_commit" }), (error: unknown) => {
+      const fields: Record<string, unknown> = Object.create(null);
+      try {
+        if (error && typeof error === "object" && !types.isProxy(error)) {
+          for (const key of [
+            "code",
+            "treeStatePhase",
+            "treeStateCheck",
+            "treeStateJournalExitCode",
+            "treeStateJournalKilled",
+            "treeStateJournalStage",
+          ]) {
+            const descriptor = Object.getOwnPropertyDescriptor(error, key);
+            if (descriptor && "value" in descriptor) fields[key] = descriptor.value;
+          }
+        }
+      } catch {}
+      try {
+        // Keep all three original exact-value oracles. Boolean assertions never
+        // render an unexpected error property or invoke its coercion hooks.
+        assert.equal(fields.code === "tree_state_unavailable", true, "Expected closed store error");
+        assert.equal(fields.treeStatePhase === "sql", true, "The held writer must reach SQL");
+        assert.equal(fields.treeStateCheck === null, true, "No protection check may block SQL");
+      } catch (verdict) {
+        try {
+          const closed = (value: unknown, allowed: readonly string[]) =>
+              allowed.find((candidate) => candidate === value) ?? null,
+            exit = fields.treeStateJournalExitCode,
+            killed = fields.treeStateJournalKilled,
+            line = `${JSON.stringify({
+              diagnostic: "tui-shared-journal-failure",
+              code: closed(fields.code, [
+                "tree_state_unavailable",
+                "unsafe_credential_file",
+                "unsafe_credential_permissions",
+              ]),
+              phase: closed(fields.treeStatePhase, [
+                "protection-before",
+                "sql",
+                "protection-after",
+              ]),
+              check: closed(fields.treeStateCheck, ["files", "identity", "journal", "wal-shm"]),
+              childExit:
+                typeof exit === "number" && Number.isSafeInteger(exit) && exit >= 0 && exit <= 255
+                  ? exit
+                  : null,
+              childKilled: typeof killed === "boolean" ? killed : null,
+              childStage: closed(fields.treeStateJournalStage, [
+                "walk",
+                "identity",
+                "entry",
+                "acl",
+                "owner",
+                "rules",
+                "rights",
+                "protect",
+              ]),
+            })}\n`;
+          if (Buffer.byteLength(line, "utf8") <= 512) writeSync(2, line);
+        } catch {}
+        throw verdict;
+      }
+      return true;
     });
     if (process.platform === "win32") {
       const journalFailure = (error: unknown, stage: "walk" | "rules") => {

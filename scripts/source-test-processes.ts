@@ -147,8 +147,14 @@ const failureNames = new Set<string>([
   "Workspace samples use the existing exact logical export grant, share one pool across rebinds, and cannot cover another actor's growth",
   "sample body reader accepts a delayed complete body and bounds actual abort/deadline despite a nonsettling source cancellation",
   "freshness samples cannot spend retained completion repair headroom",
+  "cancelling a completed actual Pi task retains an already-terminal receipt and uncertain external effects",
+  "kept input resumes its actual Pi transcript and public task without another user message",
+  "cancellation durably stops an unapproved actual Pi child and retains one control receipt",
+  "durable trees use real native delegation and concurrent duplex clients; interrupt and detach preserve descendants",
+  "two authorized same-tree clients race typed kept-input replies with one durable Pi effect",
 ]);
 const failurePaths = new Set<string>([
+  "apps/worker/test/agent/controls.test.ts",
   "apps/worker/test/agent/runtime-reentry.test.ts",
   "apps/worker/test/agent/reentry-worker.ts",
   "apps/worker/test/agent/pi-fixed-wake.test.ts",
@@ -419,10 +425,25 @@ export function sourceFailureLines(emit: (line: string) => void): (line: string)
   };
 }
 
-/** Accept only the fixed nonsecret records emitted above, never raw stderr. */
+const subagentControlMilestones = new Set([
+  "# subagent-core:setup",
+  "# subagent-core:duplex-connected",
+  "# subagent-core:delegated-feedback",
+  "# subagent-core:three-generation-admissions",
+  "# subagent-core:parent-interrupted",
+  "# subagent-core:feedback-recovered",
+  "# subagent-core:subtree-closed",
+  "# subagent-core:reply-single-winner",
+  "# subagent-core:before-afterRun-idle",
+  "# subagent-core:afterRun-hook-held",
+  "# subagent-core:distinct-native-run-held",
+]);
+
+/** Accept only the fixed nonsecret records and milestones, never raw stderr. */
 export function sourceTestDiagnostic(line: string): boolean {
   if (line.length > 512) return false;
   return (
+    subagentControlMilestones.has(line) ||
     (/^# \{"diagnostic":"source-native-artifact-response","phase":"wrong-declared-hash","status":[1-5]\d{2}\}$/.test(
       line,
     ) &&
