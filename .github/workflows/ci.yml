@@ -360,6 +360,11 @@ jobs:
         run: |
           node scripts/build-workspaces.ts build:evidence
           node --require ./scripts/source-test-processes.ts --test --test-reporter=tap --test-timeout=900000 --test-name-pattern='^native artifact index is atomic and immutable; a different reader streams real retained bytes and bounded ranges after job authority expires$' apps/worker/test/control/native-artifacts.test.ts
+      - name: Verify protected multi-process TUI recovery on the native filesystem
+        timeout-minutes: 3
+        run: |
+          node scripts/build-workspaces.ts build:evidence
+          node --test --test-reporter=tap --test-timeout=120000 packages/fortipi-tui/test/profiles.test.ts
       - run: pnpm run test:executor
       - name: Require runner hardener health
         if: always()
