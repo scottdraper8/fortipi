@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { DatabaseSync as Database } from "node:sqlite";
-import { promisify } from "node:util";
+import { promisify, types } from "node:util";
 import { FortiPiError } from "fortipi-client/node";
 import { canonicalJson } from "fortipi-contract";
 import {
@@ -139,8 +139,16 @@ async function journalProtection(database: string) {
     return fail();
   const script =
     "$ErrorActionPreference='Stop';$p=$env:FORTIPI_SQLITE_JOURNAL;$original=$env:FORTIPI_SQLITE_JOURNAL_ORIGINAL;" +
-    "$cursor=$original;while($cursor){if(([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$next=[IO.Path]::GetDirectoryName($cursor);if($next -eq $cursor){break};$cursor=$next};" +
-    "$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};$a=[System.IO.File]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Owner,Access');if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};if(!$mine){throw 'rights'};if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));[System.IO.File]::SetAccessControl($p,$a)}";
+    "$stage='walk';try{$cursor=$original;while($cursor){if(([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'};$next=[IO.Path]::GetDirectoryName($cursor);if($next -eq $cursor){break};$cursor=$next};" +
+    "$stage='identity';$i=[System.Security.Principal.WindowsIdentity]::GetCurrent();$sid=$i.User.Value;$ok=@($sid,'S-1-5-18','S-1-5-32-544');" +
+    "$stage='entry';if(([int][System.IO.File]::GetAttributes($p) -band 1024) -ne 0){throw 'entry'};" +
+    "$stage='acl';$a=[System.IO.File]::GetAccessControl($p,[System.Security.AccessControl.AccessControlSections]'Owner,Access');" +
+    "$stage='owner';if($ok -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'};" +
+    "$stage='rules';$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));$mine=$false;foreach($r in $rules){if($r.AccessControlType -ne 'Allow' -or $ok -notcontains $r.IdentityReference.Value){throw 'rules'};if($r.IdentityReference.Value -eq $sid -and ([int64]$r.FileSystemRights -band 2032127) -eq 2032127){$mine=$true}};" +
+    "$stage='rights';if(!$mine){throw 'rights'};" +
+    "$stage='protect';if(!$a.AreAccessRulesProtected){$a.SetAccessRuleProtection($true,$false);foreach($r in @($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){$a.RemoveAccessRuleSpecific($r)};$a.SetOwner($i.User);$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($i.User,'FullControl','Allow'));[System.IO.File]::SetAccessControl($p,$a)}" +
+    "}catch{try{[Console]::Out.WriteLine('FORTIPI_SQLITE_JOURNAL_STAGE:'+$stage)}catch{};throw}";
+  let child: ChildProcess | undefined;
   try {
     const helper = windowsAclHelper();
     const pending = promisify(execFile)(
@@ -157,17 +165,64 @@ async function journalProtection(database: string) {
         },
       },
     );
+    child = pending.child;
     pending.child.stdin?.on("error", () => undefined);
     pending.child.stdin?.end();
     await pending;
-  } catch {
+  } catch (cause) {
     try {
       await lstat(path);
     } catch (e) {
       if (missing(e)) return;
       throw e;
     }
-    return fail();
+    const error = new FortiPiError("tree_state_unavailable");
+    // Only owned child scalars and an exact finite token survive. Killed is
+    // not a timeout observation; stderr and the original error stay private.
+    try {
+      const exitCode = child?.exitCode,
+        killed = child?.killed,
+        output =
+          cause && typeof cause === "object" && !types.isProxy(cause)
+            ? Object.getOwnPropertyDescriptor(cause, "stdout")?.value
+            : undefined,
+        stages = [
+          "walk",
+          "identity",
+          "entry",
+          "acl",
+          "owner",
+          "rules",
+          "rights",
+          "protect",
+        ] as const,
+        stage =
+          typeof output === "string" && output.length <= 80
+            ? (stages.find(
+                (value) =>
+                  output === `FORTIPI_SQLITE_JOURNAL_STAGE:${value}\n` ||
+                  output === `FORTIPI_SQLITE_JOURNAL_STAGE:${value}\r\n`,
+              ) ?? null)
+            : null;
+      Object.defineProperties(error, {
+        treeStateJournalExitCode: {
+          value:
+            typeof exitCode === "number" &&
+            Number.isSafeInteger(exitCode) &&
+            exitCode >= 0 &&
+            exitCode <= 255
+              ? exitCode
+              : null,
+          enumerable: true,
+        },
+        treeStateJournalKilled: {
+          value: typeof killed === "boolean" ? killed : null,
+          enumerable: true,
+        },
+        treeStateJournalStage: { value: stage, enumerable: true },
+      });
+    } catch {}
+    throw error;
   }
   const after = await lstat(path),
     parentAfter = await lstat(dirname(database)),

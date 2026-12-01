@@ -250,14 +250,39 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       treeStateCheck: null,
     });
     if (process.platform === "win32") {
+      const journalFailure = (error: unknown, stage: "walk" | "rules") => {
+        const value = error as {
+          code?: unknown;
+          treeStatePhase?: unknown;
+          treeStateCheck?: unknown;
+          treeStateJournalExitCode?: unknown;
+          treeStateJournalKilled?: unknown;
+          treeStateJournalStage?: unknown;
+        };
+        assert.equal(value.code, "tree_state_unavailable");
+        assert.equal(value.treeStateJournalStage, stage);
+        assert(
+          value.treeStateJournalExitCode === null ||
+            (typeof value.treeStateJournalExitCode === "number" &&
+              Number.isSafeInteger(value.treeStateJournalExitCode) &&
+              value.treeStateJournalExitCode >= 0 &&
+              value.treeStateJournalExitCode <= 255),
+          "Only an actual bounded child exit code or null is retained",
+        );
+        assert(
+          value.treeStateJournalKilled === null ||
+            typeof value.treeStateJournalKilled === "boolean",
+          "Killed is a child scalar, not evidence of a timeout",
+        );
+        return value;
+      };
       const junction = join(outerDirectory, "recovery-intermediate-junction");
       await symlink(await realpath(dirname(directory)), junction, "junction");
       try {
         await assert.rejects(
           openTreeStateStore(join(junction, "private", "shared-profiles.json"), profile),
           (error: unknown) => {
-            const value = error as { code?: unknown; treeStatePhase?: unknown };
-            assert.equal(value.code, "tree_state_unavailable");
+            const value = journalFailure(error, "walk");
             assert.equal(
               value.treeStatePhase,
               undefined,
@@ -304,10 +329,11 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
       };
       await journalAcl("add");
       try {
-        await assert.rejects(observer.selection(), {
-          code: "tree_state_unavailable",
-          treeStatePhase: "protection-before",
-          treeStateCheck: "journal",
+        await assert.rejects(observer.selection(), (error: unknown) => {
+          const value = journalFailure(error, "rules");
+          assert.equal(value.treeStatePhase, "protection-before");
+          assert.equal(value.treeStateCheck, "journal");
+          return true;
         });
         await journalAcl("check");
       } finally {
