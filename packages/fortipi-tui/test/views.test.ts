@@ -36,7 +36,7 @@ void test("remote terminal controls and links are stripped; offline state remain
     await service.close();
   }
 });
-void test("actual Pi renderer handles keyboard navigation, composer send, focus, disconnect and cleanup through shared controller", async () => {
+void test("actual Pi renderer handles keyboard navigation, composer send, focus, disconnect and cleanup through shared controller", async (t) => {
   const service = new FixtureService();
   await service.start();
   const controller = new Controller(service.client());
@@ -81,7 +81,25 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
     terminal.key("/launch keyboard child\r");
     await wait(() => service.treeCommands.some((c) => c.type === "tree.launch"));
     const child = [...service.treeNodes.values()].find((n) => n.parentId === "conv_B")!;
-    await wait(() => controller.tree.nodes.has(child.nodeId));
+    try {
+      await wait(() => controller.tree.nodes.has(child.nodeId));
+    } catch (error) {
+      t.diagnostic(
+        JSON.stringify({
+          stage: "launched-child-projection",
+          serverHasChild: service.treeNodes.has(child.nodeId),
+          projectedHasChild: controller.tree.nodes.has(child.nodeId),
+          treeConnection: controller.treeConnection,
+          projectedNodes: controller.tree.nodes.size,
+          intents: [...controller.treeIntents.values()].slice(-8).map((intent) => ({
+            kind: intent.kind,
+            status: intent.status,
+            hasReceipt: !!intent.receipt,
+          })),
+        }),
+      );
+      throw error;
+    }
     service.treeEvent("conv_B", "tree.feedback", {
       nodeId: child.nodeId,
       parentId: "conv_B",

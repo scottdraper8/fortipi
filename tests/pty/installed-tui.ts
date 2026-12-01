@@ -269,6 +269,18 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
   const module = (await import(
     pathToFileURL(installed.resolveExport(`@${installed.candidate.scope}/fortipi-tui`)).href
   )) as typeof import("../../packages/fortipi-tui/dist/index.js");
+  async function savedTreeState() {
+    const selected = (await module.loadProfiles(profile.profilePath)).profiles.find(
+      (p) => p.name === "evidence",
+    );
+    assert.ok(selected);
+    const store = await module.openTreeStateStore(profile.profilePath, selected);
+    try {
+      return await store.read();
+    } finally {
+      await store.close();
+    }
+  }
   async function snapshot(root: string) {
     const page = await client.trees.snapshot(root, { limit: 100 });
     assert.equal(page.hasMore, false, "The finite owned proof tree must fit this public snapshot");
@@ -341,7 +353,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     assert.ok(grand);
     pty.write(`/focus ${grand.nodeId}\r`);
     await pty.wait((s) => s.includes(`Focused node: ${grand!.nodeId}`));
-    const prior = (await module.loadProfiles(profile.profilePath)).profiles[0]!.treeState;
+    const prior = await savedTreeState();
     assert.ok(prior);
     const tracked = prior.flatMap((s) =>
       s.pending.map((p) => ({
@@ -363,7 +375,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
       (s) => s.includes("tree online") && s.includes(`Focused node: ${grand!.nodeId}`),
     );
     assert.deepEqual((await snapshot(rootA)).nodes.map((n) => n.nodeId).sort(), beforeRestart);
-    const restored = (await module.loadProfiles(profile.profilePath)).profiles[0]!.treeState;
+    const restored = await savedTreeState();
     for (const original of tracked)
       assert.ok(
         restored?.some((s) =>
