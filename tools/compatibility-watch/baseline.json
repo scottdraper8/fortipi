@@ -205,10 +205,10 @@
         "paths": {}
       },
       "pins": {
-        "package.json#packageManager": "pnpm@12.23.0"
+        "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-01T02:40:25.000Z",
-      "reviewNote": "Reviewed12.23.0..12.25.1 official release interval; annotated tag resolves96c737. Security: npm-equivalent tar/PAX parsing, no implicit approve permissions, invalid package/lock/URL/JSR identity rejection, verified-directory Unix store locks, runtime hash validation. Also frozen/shared-store, signals, binary patches, CA/XDG/HTTP-auth and global skills/Rust changes. Installed12.23.0 stays pinned and still extracts packages/uses shared storage: applicability OPEN, not waived by SRI/ignore-scripts/OSV or this ACK. Strict trust/build/release-age policy unchanged. Compare143commits/300files truncated; release-pointer review, not full code audit. Old12.23 archive/signature/notice proof stays byte-specific; cold three-platform/product/old-new-kit gates remain. No upgrade/new-binary acceptance/reproducibility claim; final security/adoption assessment required."
+      "reviewedAt": "2026-12-01T05:51:44.127Z",
+      "reviewNote": "Installed12.25.1 now pins root/tools/CI and embedded CLI assets (source96c737). New17-archive closure:34 standard publish/SLSA attestations and4 tamper rejects; fresh installed-byte/license/component mapping reviewed. Same-case old12.23 control fails intended PAX payload oracle; new28 foundation+4 notices/Mac native pass, including contiguous/multi-gzip/URL identities. MCP cross-spawn7.1.2 separately addresses GHSA-ghv9-86vm-4v8m and PATH-batch regression; native Windows oracle pending. Strict trust/release-age/build denial unchanged. Original143-commit/300-file comparison truncated; not full source audit. Prior archive proof remains version-specific; no blanket security/reproducibility or three-platform installed/current-candidate clearance. Journal child cause UNKNOWN; full protected-CI/provider/release gates remain."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
@@ -274,18 +274,18 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "064b822f85b03aeb66f014e54c346104f9f2b9b08f84affd0596e9c75039bd9d",
-      "rootLock": "184be358afc1aee9c5318a5629f200a395414b39f1fcc4f986fd51e1ab9af1a4",
-      "workspaceInputs": "3dedf79f02c1752b2c1acf2d4c4dbd1e35b407a77b59553c9400e0466e78a8df",
-      "toolingLock": "1ef9a93f0d970ffc6e4196ed52e039f74e9cb6d7a1548c1f9c0d0e587a8ed812",
-      "sourcePolicyInputs": "8bc41ea62e3a77ae41819d8e8627bc834a2ae8b44ce1c96950deaf52748b41c8",
+      "rootManifest": "39162f58486dfac39218abc984b25d9292505779b35c463619bcf0d0a13f42b6",
+      "rootLock": "076e64aa979d8f7e0263d2f8410b6851049ac9f385245ba9de15077e4c8d0d98",
+      "workspaceInputs": "dae5d3fafb939220a288e358ef6c45e3d1e6d3f3460c27ae0166de626ec96930",
+      "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
+      "sourcePolicyInputs": "7a761577ff5a01ac93b257e0c33a92b9c4f3f0ed3b787abc14cedeb6953dcbb5",
       "patchReview": "104a43724cee5616a39ad2417104197c10c3aaa3e6d7423be5cd7bddc854bbee",
       "patchTree": "cfec8038802723b4b6b67320841c77bce827cac6",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "26c68fe30ce68c7727fe03e2b3ed27d5998ee25a",
-        "packages": "1f70d4b5baf1be2501dd1240ba89b80b1ca8de75"
+        "worker": "301821e72281014c735518c3577466f45d0ffa2d",
+        "packages": "b84fd56cef8ed039d245f3a71e05ecb50577bb37"
       },
       "image": {
         "sourceCommit": "121dda16792a81d4756e597b395a9f287b8e10d3",
@@ -294,12 +294,12 @@
         "sourceKitSha256": "4312309f85325c23c422b081c2c81b78e36493d2567deb7c66670284b2eabc40"
       }
     },
-    "cohortSha256": "eeeb36bb766130bd9c2da6352336024aac43caa74477d2c6a12bb824679585f1",
+    "cohortSha256": "c8d15ba32b5eb268d30a77a1fa2581c98a5e1e40b6a8da4baa234748f8f8386d",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T03:23:59.466Z",
+        "basisReviewedAt": "2026-12-01T05:51:44.127Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,24 +330,24 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "TUI/Pi host review for cohorteeeb36: the Node TUI ACL helper now uses guarded OS PowerShell and direct BCL/SIDs. TUI self/SYSTEM/Admin policy,3s/16KiB and closed errors remain. Pi durable loop and earlier bounded core/SDK/Python evidence are unchanged. Independent CODEPASS, Mac profiles2/types/build and ordinary hooks/commit passed; Windows native repair efficacy remains UNKNOWN after the pre-SQLite failure. Mjournal unchanged; installed/current-candidate LOCAL/LIVE gates remain. Pi1.6.0 source/archive facts and the real PiHarness durable loop are unchanged; Worker-side approval, cancellation, idempotency and wake/recovery oracles remain. CLI ACL code moves from provider cmdlets/account names to direct .NET/BCL attributes and SID ACLs; owner/current-user-only/reparse checks, fixed helper/environment, 10s/4096 bounds, closed diagnostics and fail-closed exit3 remain. This host change reopens installed CLI and Wrangler/Miniflare/workerd scheduling/RPC/recovery exposure; it does not establish Windows success or identify the stalled component. Phase transitions imply neither success nor request duration; prior cleanup/startup failures remain unattributed and are not joined causally. No direct Miniflare listDurableObjectIds caller was found. Build/types/Mac pure checks are bounded evidence; native, durable wake/recovery, hosted/Paid/provider and deployed acceptance remain required."
+        "limitation": "Pi/TUI host ACK for cohortc8d15b: pnpm12.25.1 changes tooling/embedded CLI assets; pinned Pi1.6.0 facts remain. Journal canonical-parent/file identities and finite child exit/killed/stage preserve ACL/SQL policy and3s/4KiB; killed is not timeout evidence. Source CODEPASS, Mac profiles2 and retained38SDK/TUI+12Python checks are bounded; Mac does not execute PowerShell. Current Windows cause and installed/current-candidate/native/fullrelease acceptance remain pending. Pi1.6.0 source/archive facts and the real PiHarness durable loop are unchanged; Worker-side approval, cancellation, idempotency and wake/recovery oracles remain. CLI ACL code moves from provider cmdlets/account names to direct .NET/BCL attributes and SID ACLs; owner/current-user-only/reparse checks, fixed helper/environment, 10s/4096 bounds, closed diagnostics and fail-closed exit3 remain. This host change reopens installed CLI and Wrangler/Miniflare/workerd scheduling/RPC/recovery exposure; it does not establish Windows success or identify the stalled component. Phase transitions imply neither success nor request duration; prior cleanup/startup failures remain unattributed and are not joined causally. No direct Miniflare listDurableObjectIds caller was found. Build/types/Mac pure checks are bounded evidence; native, durable wake/recovery, hosted/Paid/provider and deployed acceptance remain required."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T03:23:59.466Z",
+        "basisReviewedAt": "2026-12-01T05:51:44.127Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "TUI/Agents host review: only protected-directory startup and its existing tests change; role/origin, POSIX/nofollow/single-link and private DACL checks remain. Worker/DO/Lifecycle/tree authority, schemas and recovery bytes are unchanged. Mac2/types/build and ordinary hooks/commit are bounded host evidence. Windows Everyone/junction negatives are authored but native efficacy is UNKNOWN; Mjournal unchanged. No lifecycle repair or hosted clearance follows. Agents0.34.0 facts/bytes and DO/Lifecycle/alarm/SQLite/RPC contracts are unchanged. The CLI direct BCL/SID ACL change affects the local deployment/credential-protection host, not agent authority or lifecycle logic; owner/current-user-only/reparse checks and finite failure bounds remain. No current Lifecycle/SQLite migration is identified. Wrangler still resolves Miniflare owning-worker class listings; FortiPi has no direct listDurableObjectIds caller. Compatibility date2026-11-10 and flags remain; hosted autogates are unknown. Existing assertions and cleanup remain authoritative. Optional diagnostics and strict types/build/Mac pure checks do not establish Windows ACL success, eviction/recovery or runtime/native/hosted/Paid/provider/deployed qualification."
+        "limitation": "Agents/tree host ACK: new manager/lock closure and MCP cross-spawn7.1.2 change host dependencies, without an Agents version/source-fact migration. SQL lifetime, authority/fence and native Pi contracts remain the reviewed design. pnpm17 archives have34 standard publish/SLSA checks+4 tamper rejects; bounded foundation/Mac/SDK/Python results do not establish eviction/hosted recovery. Passive journal observation is no lifecycle repair; Windows cause/current installed/fullrelease gates remain open. Agents0.34.0 facts/bytes and DO/Lifecycle/alarm/SQLite/RPC contracts are unchanged. The CLI direct BCL/SID ACL change affects the local deployment/credential-protection host, not agent authority or lifecycle logic; owner/current-user-only/reparse checks and finite failure bounds remain. No current Lifecycle/SQLite migration is identified. Wrangler still resolves Miniflare owning-worker class listings; FortiPi has no direct listDurableObjectIds caller. Compatibility date2026-11-10 and flags remain; hosted autogates are unknown. Existing assertions and cleanup remain authoritative. Optional diagnostics and strict types/build/Mac pure checks do not establish Windows ACL success, eviction/recovery or runtime/native/hosted/Paid/provider/deployed qualification."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T03:23:59.466Z",
+        "basisReviewedAt": "2026-12-01T05:51:44.127Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/computer/-/computer-0.11.4.tgz",
@@ -358,12 +358,12 @@
             "sha256": "2df412cef0d8359ce190e34d5f0962209019667af393b7703c3f93aa7f4ce27a"
           }
         ],
-        "limitation": "TUI/Computer host review: guarded OS executable/modules, direct BCL ACLs and owned stdin close change metadata-host setup only. No FUSE/device/workspace/executor/image behavior changes. Source checks reject reparse targets before ACL mutation; Windows broad-DACL/junction oracles remain unobserved. Mac profiles2 passed, not installed/native/provider acceptance. Mjournal unchanged; image121 limits and separate08 evidence remain. Computer0.11.4 source/client facts, FUSE/workspace/device/synchronization contracts and selected image121 metadata/source-kit identities are unchanged: runtimeVerified=false/licenseReviewRequired=true; original08 evidence remains separate. CLI direct BCL/SID ACL code affects the local configuration/deployment/credential-protection host while retaining owner/current-user-only/reparse checks and finite failure behavior. No source/config/FUSE migration is identified. No observed current-config billing operation follows from Wrangler helper/consent paths. Local bytes/build/licenses/Mac pure checks do not clear image runtime/legal/provenance limits or qualify Windows ACLs, daemon/FUSE ABI, replacement/relink, device synchronization, cloud Linux/Paid or deployed workspace continuity; genuine installed/native/deployed checks remain required."
+        "limitation": "Computer/FUSE host ACK: pnpm12.25.1 tooling, new bundled-component notices and compatible MCP cross-spawn7.1.2 change packaged host bytes. Image121 metadata/source kit and separate08 evidence remain exact; no image/FUSE/device migration follows. Fresh byte proofs,28foundation/4notices and Mac native checks are bounded. Native Windows batch/device/FUSE and same-candidate cloud/Paid checks remain pending; passive journal stages establish neither workspace continuity nor provider writes. Computer0.11.4 source/client facts, FUSE/workspace/device/synchronization contracts and selected image121 metadata/source-kit identities are unchanged: runtimeVerified=false/licenseReviewRequired=true; original08 evidence remains separate. CLI direct BCL/SID ACL code affects the local configuration/deployment/credential-protection host while retaining owner/current-user-only/reparse checks and finite failure behavior. No source/config/FUSE migration is identified. No observed current-config billing operation follows from Wrangler helper/consent paths. Local bytes/build/licenses/Mac pure checks do not clear image runtime/legal/provenance limits or qualify Windows ACLs, daemon/FUSE ABI, replacement/relink, device synchronization, cloud Linux/Paid or deployed workspace continuity; genuine installed/native/deployed checks remain required."
       },
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T03:23:59.466Z",
+        "basisReviewedAt": "2026-12-01T05:51:44.127Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -394,7 +394,7 @@
             "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
           }
         ],
-        "limitation": "TUI/Windows host review: two real Windows profiles cases failed permissions before SQLite. Direct BCL/SID setup preserves3s/16KiB/TUI owner+Allow policy and closed errors; source CODEPASS, Mac2/types/build/hooks/commit passed. Windows native efficacy UNKNOWN; Mjournal unchanged. Real10021 cause/provider writes/rollback remain UNKNOWN; pnpm12.23 security/adoption OPEN. Renderer failure and full-source CI/current-candidate LOCAL/LIVE/public/native/Paid/npm/GitHub gates remain. Pinned4.168.0/MF5.20261123.1-beta/types5.20261124.2/workerd1.20261123.1/utils0.57.0/Undici7.30.2 facts are unchanged. CLI ACL code replaces provider cmdlets/name translation with direct BCL/SID APIs; fixed helper/env/10s/4096, owner/reparse/protected/current-user-only policy, closed observer and exit3 remain. Local10s termination is established; stalled component and repair efficacy still need Windows evidence. Patch e27 binds original301c to effective241c; outer notices carry it, but final npm-consumer byte/notice proof remains required. XML/Minimatch/Smithy patch scope and method-specific UUID/buffer limits remain. SRI/signatures/DSSE leaf and component-byte matches do not prove full Sigstore, reproducibility or complete provenance. Standard login retains billing:write consent; current config does not reach Images settings PUT. No direct Miniflare class-list caller or current migration identified; hosted autogates remain unknown. Build/types/licenses/Mac pure checks do not establish native/runtime/Windows/hosted/Paid/provider/deployed qualification."
+        "limitation": "CLI/Wrangler host ACK: pnpm12.25.1 is embedded in CLI assets;17 new archives have34 standard publish/SLSA checks+4 tamper rejects. MCP cross-spawn7.1.2 separately repairs the advisory/PATH batch regression;425-identity OSV[] is time-bound, not blanket clearance. Finite TUI journal exit/killed/stage preserves3s/4KiB and no timeout inference. Source/Mac checks pass; Windows/nativeinstalled/protected fullbuild/current-candidate gates and real10021 cause remain pending. Those pnpm trust results do not extend to Wrangler reproducibility or provenance. Pinned4.168.0/MF5.20261123.1-beta/types5.20261124.2/workerd1.20261123.1/utils0.57.0/Undici7.30.2 facts are unchanged. CLI ACL code replaces provider cmdlets/name translation with direct BCL/SID APIs; fixed helper/env/10s/4096, owner/reparse/protected/current-user-only policy, closed observer and exit3 remain. Local10s termination is established; stalled component and repair efficacy still need Windows evidence. Patch e27 binds original301c to effective241c; outer notices carry it, but final npm-consumer byte/notice proof remains required. XML/Minimatch/Smithy patch scope and method-specific UUID/buffer limits remain. SRI/signatures/DSSE leaf and component-byte matches do not prove full Sigstore, reproducibility or complete provenance. Standard login retains billing:write consent; current config does not reach Images settings PUT. No direct Miniflare class-list caller or current migration identified; hosted autogates remain unknown. Build/types/licenses/Mac pure checks do not establish native/runtime/Windows/hosted/Paid/provider/deployed qualification."
       }
     }
   }
