@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -16,13 +27,38 @@ import {
   saveProfiles,
   type TreeRecoveryState,
 } from "fortipi-tui";
-import { protectDirectory, writeProtected } from "../dist/credentials.js";
+import {
+  checkProtected,
+  protectDirectory,
+  windowsAclHelper,
+  writeProtected,
+} from "../dist/credentials.js";
 
 void test("the actual TUI bin selects a private profiles file with default-home access denied", async () => {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-profile-bin-"));
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const bin = resolve(root, "packages/fortipi-tui/dist/bin.js");
   try {
+    const helper = windowsAclHelper("C:\\Windows", "C:\\Users\\FortiPi");
+    assert.equal(
+      helper.executable,
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    assert.equal(
+      helper.env.PATH,
+      "C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+    );
+    assert.equal(
+      helper.env.PSModulePath,
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+    );
+    for (const systemRoot of ["", ".", "Windows", "C:Windows", "C:\\fake", "\\\\server\\Windows"])
+      assert.throws(() => windowsAclHelper(systemRoot, "C:\\Users\\FortiPi"), {
+        code: "unsafe_credential_permissions",
+      });
+    assert.throws(() => windowsAclHelper("C:\\Windows", "relative"), {
+      code: "unsafe_credential_permissions",
+    });
     await protectDirectory(directory);
     const path = join(directory, "profiles.json");
     await saveProfiles(
@@ -89,6 +125,19 @@ void test("the actual TUI bin selects a private profiles file with default-home 
 
 /** Real SQLite/OS processes; synthetic metadata, no backend/credential loading. */
 async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState) {
+  const outerDirectory = directory;
+  if (process.platform === "win32") {
+    const parent = join(directory, "MiXeD-Recovery");
+    await protectDirectory(parent);
+    await protectDirectory(join(parent, "private"));
+    directory = join(directory, "MIXED-RECOVERY", "private");
+    const canonical = await realpath(directory),
+      aliasInfo = await lstat(directory),
+      canonicalInfo = await lstat(canonical);
+    assert.notEqual(canonical, resolve(directory), "Exercise a genuine Windows spelling alias");
+    assert.equal(aliasInfo.dev, canonicalInfo.dev);
+    assert.equal(aliasInfo.ino, canonicalInfo.ino);
+  }
   const path = join(directory, "shared-profiles.json");
   const profile: Profile = {
     name: "local",
@@ -197,7 +246,74 @@ async function sharedRecoveryOracle(directory: string, legacy: TreeRecoveryState
     await a.command("hold");
     await assert.rejects(observer.select({ agentId: "must_not_commit" }), {
       code: "tree_state_unavailable",
+      treeStatePhase: "sql",
+      treeStateCheck: null,
     });
+    if (process.platform === "win32") {
+      const junction = join(outerDirectory, "recovery-intermediate-junction");
+      await symlink(await realpath(dirname(directory)), junction, "junction");
+      try {
+        await assert.rejects(
+          openTreeStateStore(join(junction, "private", "shared-profiles.json"), profile),
+          (error: unknown) => {
+            const value = error as { code?: unknown; treeStatePhase?: unknown };
+            assert.equal(value.code, "tree_state_unavailable");
+            assert.equal(
+              value.treeStatePhase,
+              undefined,
+              "Reject the reparse path before opening SQLite",
+            );
+            return true;
+          },
+        );
+        await checkProtected(`${path}.tree-state.sqlite-journal`);
+      } finally {
+        await unlink(junction);
+      }
+      const journalAcl = async (operation: "add" | "check" | "remove") => {
+        const helper = windowsAclHelper();
+        const pending = promisify(execFile)(
+          helper.executable,
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop';$p=$env:FORTIPI_ACL_TARGET;" +
+              "$a=[IO.File]::GetAccessControl($p);$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0');" +
+              "$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,'Read','Allow');" +
+              "if($env:FORTIPI_ACL_OPERATION -eq 'add'){$a.AddAccessRule($r)}" +
+              "elseif($env:FORTIPI_ACL_OPERATION -eq 'remove'){$a.RemoveAccessRuleSpecific($r)}" +
+              "else{$found=$false;$read=[int64][Security.AccessControl.FileSystemRights]::Read;foreach($x in $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){if($x.IdentityReference.Value -eq 'S-1-1-0' -and $x.AccessControlType -eq 'Allow' -and ([int64]$x.FileSystemRights -band $read) -eq $read){$found=$true}};if(!$found){throw 'lost-broad-rule'};exit};" +
+              "[IO.File]::SetAccessControl($p,$a)",
+          ],
+          {
+            env: {
+              ...helper.env,
+              FORTIPI_ACL_TARGET: `${path}.tree-state.sqlite-journal`,
+              FORTIPI_ACL_OPERATION: operation,
+            },
+            windowsHide: true,
+            timeout: 3000,
+            maxBuffer: 4096,
+          },
+        );
+        pending.child.stdin?.on("error", () => undefined);
+        pending.child.stdin?.end();
+        await pending;
+      };
+      await journalAcl("add");
+      try {
+        await assert.rejects(observer.selection(), {
+          code: "tree_state_unavailable",
+          treeStatePhase: "protection-before",
+          treeStateCheck: "journal",
+        });
+        await journalAcl("check");
+      } finally {
+        await journalAcl("remove");
+      }
+    }
     await a.kill();
     assert.deepEqual(
       await observer.selection(),
@@ -484,6 +600,45 @@ void test("profiles and credentials use protected real files, bind origin and re
       }),
     );
     await assert.rejects(applicationCredential(operator, "https://example.test"));
+    if (process.platform === "win32") {
+      const broad = join(directory, "broad"),
+        alias = join(directory, "junction");
+      await protectDirectory(broad);
+      const helper = windowsAclHelper();
+      const pending = promisify(execFile)(
+        helper.executable,
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference='Stop';$p=$env:FORTIPI_ACL_TARGET;" +
+            "$a=[IO.Directory]::GetAccessControl($p);" +
+            "$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'Read','Allow'));" +
+            "[IO.Directory]::SetAccessControl($p,$a)",
+        ],
+        {
+          env: { ...helper.env, FORTIPI_ACL_TARGET: broad },
+          windowsHide: true,
+          timeout: 3000,
+          maxBuffer: 16384,
+        },
+      );
+      pending.child.stdin?.on("error", () => undefined);
+      pending.child.stdin?.end();
+      await pending;
+      await assert.rejects(checkProtected(broad, true), {
+        code: "unsafe_credential_permissions",
+      });
+      await symlink(broad, alias, "junction");
+      await assert.rejects(checkProtected(alias, true), { code: "unsafe_credential_file" });
+      await assert.rejects(protectDirectory(alias), { code: "unsafe_credential_permissions" });
+      await assert.rejects(checkProtected(broad, true), {
+        code: "unsafe_credential_permissions",
+      });
+      await rm(alias);
+      await protectDirectory(broad);
+    }
     if (process.platform !== "win32") {
       await chmod(credential, 0o644);
       await assert.rejects(applicationCredential(credential, "https://example.test"));

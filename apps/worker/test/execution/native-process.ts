@@ -28,7 +28,7 @@ import { eventually, pause } from "../agent/harness.ts";
 import { processHarness } from "../agent/process-harness.ts";
 
 /** Pin the effectful wrapper itself; other read-only tools may independently declare SAFE. */
-export function assertDispatchSafe(source: string): void {
+function dispatchDefinition(source: string): ObjectExpression {
   const definitions: ObjectExpression[] = [];
   const fields = (object: ObjectExpression, name: string) =>
     object.properties.filter(
@@ -92,6 +92,10 @@ export function assertDispatchSafe(source: string): void {
       property.value.value === "safe",
     "The production fortipi_dispatch wrapper must remain SAFE",
   );
+  return definition;
+}
+export function assertDispatchSafe(source: string): void {
+  dispatchDefinition(source);
 }
 
 export interface View {
@@ -249,14 +253,20 @@ export async function nativeProcessRecovery(
             });
             builder.onLoad({ filter: /src\/execution\/registry\.ts$/ }, async (args) => {
               const source = await readFile(args.path, "utf8");
-              assertDispatchSafe(source);
+              const definition = dispatchDefinition(source);
               wrappers++;
               let contents = source;
               if (mode === "attached") {
-                const attached = "context.abortSignal?.throwIfAborted();";
-                assert.equal(contents.split(attached).length, 2);
-                contents = contents.replace(
-                  attached,
+                const attached =
+                    "context.abortSignal?.throwIfAborted();\n      const child = await api.waitForTask(childId, context);",
+                  start = definition.start,
+                  end = definition.end;
+                assert.ok(typeof start === "number" && typeof end === "number" && start < end);
+                const wrapper = source.slice(start, end);
+                assert.equal(wrapper.split(attached).length, 2);
+                const position = start + wrapper.indexOf(attached);
+                contents =
+                  source.slice(0, position) +
                   `
                   if (await jobs.store.get("fixture", "fault") === "after-attach") {
                     await jobs.store.transaction(async tx => {
@@ -265,8 +275,8 @@ export async function nativeProcessRecovery(
                     });
                     await new Promise(resolve => setTimeout(resolve, 300000));
                   }
-                  ${attached}`,
-                );
+                  ${attached}` +
+                  source.slice(position + attached.length);
               }
               return { loader: "ts", contents };
             });
