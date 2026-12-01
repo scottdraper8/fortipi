@@ -16,13 +16,38 @@ import {
   saveProfiles,
   type TreeRecoveryState,
 } from "fortipi-tui";
-import { protectDirectory, writeProtected } from "../dist/credentials.js";
+import {
+  checkProtected,
+  protectDirectory,
+  windowsAclHelper,
+  writeProtected,
+} from "../dist/credentials.js";
 
 void test("the actual TUI bin selects a private profiles file with default-home access denied", async () => {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-profile-bin-"));
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const bin = resolve(root, "packages/fortipi-tui/dist/bin.js");
   try {
+    const helper = windowsAclHelper("C:\\Windows", "C:\\Users\\FortiPi");
+    assert.equal(
+      helper.executable,
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    assert.equal(
+      helper.env.PATH,
+      "C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+    );
+    assert.equal(
+      helper.env.PSModulePath,
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+    );
+    for (const systemRoot of ["", ".", "Windows", "C:Windows", "C:\\fake", "\\\\server\\Windows"])
+      assert.throws(() => windowsAclHelper(systemRoot, "C:\\Users\\FortiPi"), {
+        code: "unsafe_credential_permissions",
+      });
+    assert.throws(() => windowsAclHelper("C:\\Windows", "relative"), {
+      code: "unsafe_credential_permissions",
+    });
     await protectDirectory(directory);
     const path = join(directory, "profiles.json");
     await saveProfiles(
@@ -484,6 +509,45 @@ void test("profiles and credentials use protected real files, bind origin and re
       }),
     );
     await assert.rejects(applicationCredential(operator, "https://example.test"));
+    if (process.platform === "win32") {
+      const broad = join(directory, "broad"),
+        alias = join(directory, "junction");
+      await protectDirectory(broad);
+      const helper = windowsAclHelper();
+      const pending = promisify(execFile)(
+        helper.executable,
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference='Stop';$p=$env:FORTIPI_ACL_TARGET;" +
+            "$a=[IO.Directory]::GetAccessControl($p);" +
+            "$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'Read','Allow'));" +
+            "[IO.Directory]::SetAccessControl($p,$a)",
+        ],
+        {
+          env: { ...helper.env, FORTIPI_ACL_TARGET: broad },
+          windowsHide: true,
+          timeout: 3000,
+          maxBuffer: 16384,
+        },
+      );
+      pending.child.stdin?.on("error", () => undefined);
+      pending.child.stdin?.end();
+      await pending;
+      await assert.rejects(checkProtected(broad, true), {
+        code: "unsafe_credential_permissions",
+      });
+      await symlink(broad, alias, "junction");
+      await assert.rejects(checkProtected(alias, true), { code: "unsafe_credential_file" });
+      await assert.rejects(protectDirectory(alias), { code: "unsafe_credential_permissions" });
+      await assert.rejects(checkProtected(broad, true), {
+        code: "unsafe_credential_permissions",
+      });
+      await rm(alias);
+      await protectDirectory(broad);
+    }
     if (process.platform !== "win32") {
       await chmod(credential, 0o644);
       await assert.rejects(applicationCredential(credential, "https://example.test"));
