@@ -161,13 +161,14 @@ export async function publicTreeContext(input: {
     ...(input.releaseLocalCompletion
       ? { releaseLocalCompletion: input.releaseLocalCompletion }
       : {}),
-    canary: (child) =>
+    canary: (child, diagnostic) =>
       childRecoveryCanary({
         client,
         child,
         workspace,
         target: { kind: "executor", executorId, generation: 1 },
         requestId: randomUUID(),
+        ...(diagnostic ? { diagnostic } : {}),
       }),
   };
 }

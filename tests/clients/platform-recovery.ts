@@ -306,8 +306,9 @@ export function childRecoveryCanary(input: {
   workspace: RecoveryWorkspaceCanary;
   target: BackendRef;
   requestId: string;
+  diagnostic?: (stage: string) => void;
 }) {
-  const { client, child, workspace, target, requestId } = input;
+  const { client, child, workspace, target, requestId, diagnostic } = input;
   assert.ok(child.parentId && child.nodeId !== child.rootId);
   const message = submission(child.nodeId, workspace, target, requestId);
   return {
@@ -323,6 +324,7 @@ export function childRecoveryCanary(input: {
         message,
         submit,
         sanitize: () => {},
+        ...(diagnostic ? { diagnostic } : {}),
       }),
   };
 }
@@ -336,10 +338,23 @@ async function seedCanary(input: {
   message: ReturnType<typeof submission>;
   submit: () => Promise<AdmissionReceipt>;
   sanitize: (value: PublicRecoveryCanary) => void;
+  diagnostic?: (stage: string) => void;
 }): Promise<PublicRecoveryCanary> {
-  const { client, agentId, conversationId, workspace, target, message, submit, sanitize } = input;
+  const {
+    client,
+    agentId,
+    conversationId,
+    workspace,
+    target,
+    message,
+    submit,
+    sanitize,
+    diagnostic,
+  } = input;
   const requestId = message.body.clientRequestId;
+  diagnostic?.("workspace-hashes");
   await workspaceHashes(client, workspace);
+  diagnostic?.("workspace-hashes-complete");
   const events: DurableEvent[] = [];
   const subscription = client.conversations.subscribe(conversationId, {
     agentId,
@@ -350,13 +365,17 @@ async function seedCanary(input: {
     },
   });
   try {
+    diagnostic?.("subscription-open");
     await subscription.ready;
+    diagnostic?.("subscription-ready");
     const admission = await submit();
+    diagnostic?.("submitted");
     await until(() =>
       events.some(
         (event) => event.type === "approval.requested" && event.taskId === admission.taskId,
       ),
     );
+    diagnostic?.("approval-event");
     const requested = events.filter((event) => event.type === "approval.requested");
     assert.equal(
       requested.length,
@@ -379,6 +398,7 @@ async function seedCanary(input: {
     if (task.status.state === "waiting") assert.equal(task.status.reason, "human-approval");
     const snapshot = await client.conversations.get(conversationId);
     const history = await prefix(client, conversationId, snapshot.lastEventSeq);
+    diagnostic?.("public-state");
     const result: PublicRecoveryCanary = {
       agentId,
       conversationId,
@@ -393,6 +413,7 @@ async function seedCanary(input: {
       workspace,
     };
     sanitize(result);
+    diagnostic?.("complete");
     return result;
   } finally {
     subscription.close();
