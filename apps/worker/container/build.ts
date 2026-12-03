@@ -565,10 +565,10 @@ async function sourceNotices(pin: Freeze): Promise<void> {
       await rm(extracted, { recursive: true, force: true });
       await mkdir(extracted, { recursive: true });
       const files: string[] = [];
-      const extraction = (input?: AsyncIterable<Uint8Array>) =>
+      const extraction = (file = path) =>
         extractTar({
           cwd: extracted,
-          ...(input ? { input } : { file: path }),
+          file,
           filter: (name, entry) => {
             const selected =
               entry.type === "File" &&
@@ -586,22 +586,30 @@ async function sourceNotices(pin: Freeze): Promise<void> {
           },
         });
       if (header[0] === 0xfd && header[1] === 0x37) {
-        const unpack = spawn("xz", ["--decompress", "--stdout", path], {
-          stdio: ["ignore", "pipe", "ignore"],
-        });
-        const extractedNotices = extraction(unpack.stdout).catch((error) => {
-          unpack.kill("SIGKILL");
-          throw error;
-        });
-        await Promise.all([
-          extractedNotices,
-          new Promise<void>((resolve, reject) => {
+        const decompressed = resolve(extracted, ".source.tar");
+        await rm(decompressed, { force: true });
+        const target = await open(decompressed, "wx", 0o600);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const unpack = spawn("xz", ["--decompress", "--stdout", path], {
+              stdio: ["ignore", target.fd, "ignore"],
+            });
             unpack.on("error", reject);
             unpack.on("exit", (code) =>
               code === 0 ? resolve() : reject(new Error("Source notice decompression failed")),
             );
-          }),
-        ]);
+          });
+        } catch (error) {
+          await rm(decompressed, { force: true });
+          throw error;
+        } finally {
+          await target.close();
+        }
+        try {
+          await extraction(decompressed);
+        } finally {
+          await rm(decompressed, { force: true });
+        }
       } else await extraction(); // .dsc/diff sources remain in the complete matching source kit.
       for (const name of files.sort()) {
         const bytes = await readFile(resolve(extracted, name));

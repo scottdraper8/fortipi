@@ -67,75 +67,75 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "d6e410edfd35c3f8a16e6d866d1abad0416e50b8",
+        "commit": "9fa52fe0954de472349dfb94645bfcbdad4b1926",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "75ff45156f5b9e9f52fd21a6436e81eed468e3650b26eabb897b37256bbce04c"
+          "src/content/compatibility-flags": "6c078abd06ea31141d8230990d63a63112933f7a450d8e98df040406e07faf2b"
         },
-        "sha256": "baf73f7a64d950ceffa5bb853f9f6ee2c666edc8227111e4c4d0ec8b9f7ad879"
+        "sha256": "1e6353a432e640f7baa55562c67dc1692bd4704399399ac65f9d871aeb76e043"
       },
       "pins": {},
-      "reviewedAt": "2026-12-01T02:40:25.000Z",
-      "reviewNote": "Reviewed87468cd..d6e410ed: two overviews and138 prior flag entries exact; only udp-ingress.md added. Docs enable udp_ingress from2026-11-26: connect() receives Datagram chunks; socket.protocol distinguishes udp/tcp. Earlier experimental UDP users must add explicit flag. FortiPi exports fetch only; date2026-11-10 and nodejs_compat/enable_request_signal/request_signal_passthrough unchanged, no experimental/UDP opt-in or date migration. Prior fetch_redirect_error2026-12-22 opt-in/out and Python snapshot-cache caveat retained; Python client is not Python Worker. Hosted activation, wire/SSRF/security and installed-runtime behavior unqualified. Docs ACK only, no binary adoption/native/Paid/deployed/provenance clearance. Current cohort7fb529/releaseReference, other13watch/facts/pins/image121(false,true)+08/four installed future alerts unchanged."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewedd6e410ed..9fa52fe: compatibility-dates and compatibility-flags overviews are byte-identical. The complete flag listing grows 139 to 140 only by webcrypto-ed25519-spec-verify.md. webcrypto_ed25519_spec_verify enables 2027-01-12; Ed25519 subtle.verify then returns false for small-order points and non-64-byte signatures. node:crypto is unaffected. FortiPi date2026-11-10 and flags nodejs_compat/enable_request_signal/request_signal_passthrough stay; owned code uses SHA-256 digest and AES-GCM, not Ed25519 verify. No date, flag or opt-in migration. Prior udp_ingress and fetch_redirect_error2026-12-22 notes remain. Docs acknowledgment only; not hosted/runtime/security clearance."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
       "snapshot": {
-        "commit": "cd0146b2875b224b54fb56384f642c6416ad910a",
+        "commit": "748c0378d55a5ee6d76425a2a2a18656264059d5",
         "version": "0.11.4",
         "paths": {
-          "packages": "41e9e35ffdb79da1306f1e44da63515fef3cfcc7a43ffb6ee281c55a205e91c0",
-          "docs": "c03fe5ca1d5bfefee33fc6370db868e5fdbad0ab592c7bdd70487de9846ef87c",
+          "packages": "ccbef25d0915da5974fe7cc76451aadebdefa534ed07f0528b1b40a37329f650",
+          "docs": "9a83d72f36728c4e4d2908227a6eae4d86aff83d29650ea3d1484b20cb4394ec",
           "packages/computer/package.json": "766c97f0c9453258908890d88420b1afca6294bf1ae95084afd4526ab6a57c8a",
           "packages/computerd/package.json": "12a42f3e5c561d9b456543863f2873bf9585374f4886dcf80013b2d90c7b990c"
         },
-        "sha256": "d884d6565656e40303524afdc0f6c675aa78cd1b852e20f62035ebba27ac23e8"
+        "sha256": "4acb69f26eb0e5a17fb2e5eb8645af2755256e8d02acd418c6c1fb7353e3993f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@cloudflare/computer": "0.11.4"
       },
-      "reviewedAt": "2026-11-21T05:36:33.085Z",
-      "reviewNote": "Current exact client pin0.11.4 and its authenticated published source cd0146b2875b224b54fb56384f642c6416ad910a now match this unchanged watched main snapshot. Update the old local-pin acknowledgment; no new upstream interval exists. Published package/companion manifests, exports and source identities are bound. A companion manifest is not the actual daemon/native image identity. Parent owns the separately reviewed storage/forward changes and pending genuine new Computer image/source-kit qualification. No old0.11.1 installed assumption, provider/native/deployed equivalence or automatic migration is retained. Evidence: current-lookahead-review/report.md and receipt.json."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewedcd0146b..748c037:10 commits,9 watched,30 files, complete diff. Version stays0.11.4; computer/computerd manifests unchanged. computerd and container-backend paths do not change, so FUSE/native ABI and container protocol are unchanged. npm0.11.4 gitHead remains cd0146b; integrity matches archive1d98bb4c; image source stays cd0146b. Main adds experimental codemode detach/attach/pending/pause/resume, exec-tool detach, routed-container CA env and artifacts/browser text. FortiPi uses egress none, onInterrupt fail, no detach, and does not import those modules. Same-version main is not the published package. No pin/code/image change; not daemon/FUSE/runtime/release clearance."
     },
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "90a22d8d611233c435ad5b5aec7e9984bf0a969b",
-        "version": "0.34.0",
+        "commit": "8e40923c124628379f84f5936ef09c7e1e430e5d",
+        "version": "0.34.1",
         "paths": {
-          "packages/agents": "f71b38324079a1b654a4df4e463db818de86b12e610ff7b8778969d021a91e30",
-          "packages/agents/package.json": "1bcc8ff9ad014b4a73c303e64c8e3a6e1a17562aa975864746e1209a420099ab",
-          "docs/agents/harnesses/pi.md": "0f1bd86f6c404f053c250a33b1c98cb073b4cd4d47b5ec0faf5f62f2ba44e417"
+          "packages/agents": "88818dc947e901ee0a54c8fda9fc8c9a5ca139cafe988bffe94958d4091fea8f",
+          "packages/agents/package.json": "2c465dee7db9fb6af68f534e69e428522d2a6c94ff0fb1d459f75b0f0c96274b",
+          "docs/agents/harnesses/pi.md": "8e3dd9aef2b5cca607263e5634dd61b60009ed7e1a6aa1d52d57e82c0e293764"
         },
-        "sha256": "47d4ad86750bb20b2e04f8eef76a325f8ad34750d5ba2a458b2654ed489a2e0e"
+        "sha256": "e66d5be2e5a6eb41476bf78c9823326fb90886fca07a8d9e7d24b24e43a04162"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-11-22T12:29:02.075Z",
-      "reviewNote": "Reviewed2ddd6f16..90a22d8d: complete10-commit/61-path comparison,24watched files with verified before/after blobs. Agent/Fibers delegation, facet migration, shared-chat return/representation and MCP initialize-read changes reviewed; substantive future-upgrade/replay risks remain. All9critical PiHarness/SQLite/Lifecycle/WebSockets/pi-ai/retries/manifest/Pi-doc identities unchanged. Installed four-entrypoint graph20chunks/52mappedSources has no changed-source intersections; four mapless chunks and computed/external limits explicit. No installed-impact blocker identified; no upgrade/runtime approval. Frozen pins/facts/cohort/image retained. Evidence /tmp/fortipi-agents-90a22-review.md/.json and parent identity/import receipts."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewed90a22d8..8e40923:675 commits,399 watched paths; compare API truncated at300, complete git diff used. Observed version0.34.1/8e40923 is not published agents0.34.1 tag9802cee, whose peers require Pi~1.6.1; tip peers/docs require~1.7.0. Published changes are Pi1.6.1 park shape plus pi-ai finish_reason/rawStopReason/onResponse/SSE. harness/pi implementation is identical across the interval; Lifecycle/WebSockets/retries/sql-error are identical through published9802cee. Lost-alarm restore and later Lifecycle/schema/wake edits are unreleased. Installed agents0.34.0 still matches Pi~1.6.0/archive40936009; advisories stop below0.3.10. No pin/code change; not runtime/release clearance."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "780bf31fcaeb252fa9b68df3964c735eae75bde3",
-        "version": "1.6.0",
+        "commit": "c4031cfac9e6cea7141c73dc2548c5c2eef301fd",
+        "version": "1.7.0",
         "paths": {
-          "packages/agent": "58ea5ce32b6fe780826e3d8c6f3494dfd4159ec8bfe8158e4f2b52000cb6a474",
-          "packages/ai": "f89c49d6efc53567a535abde5625e001d59872d2bf63ae6111c68f280d09a5dd",
-          "packages/chord": "47343c4886af5942776cdd61c83bad886e6195cf09f04297a033a86c810752e6",
-          "packages/codemode": "fc89b511907b1f0730ec8e75e1a30af4decabd5114383030c12e6bf4474d70fc",
-          "packages/durable": "695fe47285c5d1eb4f1d9fe9db89c4016f519d89b83e893c344ef6b7df3ced83",
-          "packages/env": "07d6f04a2a9c013f1fe5ac6e0f593c29f27c6750cb2d9fa9015694e0eb6a5cdd",
-          "packages/mcp": "cbda0b71e0234208c155c0c472e7244cc56b243e459c79735a66bea7e1df3845",
-          "packages/schema": "5ebc08e71afdac42c88ac8656c35028af92f9b7ba012b2e3d0d6685456566b6a",
-          "packages/telemetry": "3055ffb3a317c6d4b6690a513eb992a862cfc507b6a06246eae3677dfcfd99a1",
-          "packages/tui": "ac6c6d57fae658726d3e747799dcb96918d40644a1b4d4d21af0379e48ba8bb0",
-          "packages/durable/package.json": "8c5c0c99a1b0585c03c117bf57a23e3ea345a049af2a898782860248584cee83"
+          "packages/agent": "171b9c7717082d9f83789a59440c913565982aa22b67b31108bdd9a614ce7c94",
+          "packages/ai": "f477090bae6043e05ffc290515781680e8dec14ea56a07fe0d3a682cfd6493cf",
+          "packages/chord": "0ff5b3a114ab8e788ae46a267262f46837ce2377fe9f08a5f2cf69c19979e895",
+          "packages/codemode": "b61c7614b6e3ed8549d4173f2993b5522c4cc1b95df9135f776e4b0b6fd71dde",
+          "packages/durable": "87135fb5d678e9e57a0c85820a0398e8f00b82ad86cc62b941ec76b0b151af08",
+          "packages/env": "6846d144d1bf38179893e2ea583fa38903315cc4b448fcd1e682d93d13575505",
+          "packages/mcp": "aa7b8df2fd25d8cd33c61556cd41b217b6bb1c1001639c954bc0418305c19d28",
+          "packages/schema": "0a7357030826d0a682ddb55f3fce6360cb33f88c7c7dfc02bd4148256914d80a",
+          "packages/telemetry": "7a289c3cbf3302306830d352aa3de2479ab4f474a0803dfe92493877c2e3de3b",
+          "packages/tui": "e929a3d4b78db790ac3e2fa7b6188f52fffaa48724159ff5ba9978db71b92917",
+          "packages/durable/package.json": "79bb436f0b1f0cbbd1c10d9e7a77f13f2ca6518ddf2f4a2ed91e4fd6faa2d79a"
         },
-        "sha256": "edeaab5c9178b3e68ab15e82c53c301fc18578b52073291da2e3dc9c33361476"
+        "sha256": "37e50c441307f2c18d4228a52ef5263a17b67b85e8172b0f4ea7de9b0e45ad6e"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,40 +147,40 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-11-21T05:36:33.085Z",
-      "reviewNote": "Current exact Pi1.6.0 archives remain bound to published tag/source faac585884ae2c013a6b1400f3e9e77f10b34bac. Watched780bf31f is43commits later despite the same manifest version:425changed blob paths/150watched, complete366-section diff acquired; selected contract semantics only. Unreleased parks/wraps/onYield/beforeCompact/signals/CommitResult gain tags; only transaction-form submit becomes admit, ordinary submit stays. Current hookTask already belongs to published1.6.0; piStorageWatermark delegates the original commit result and receipts. Acknowledge future-main drift without changing fixed pins or requiring unpublished API adoption. No reproducible build, complete semantic audit or runtime/image/release clearance. Evidence: current-lookahead-review/report.md."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewed780bf31..c4031cf. Observed main says1.7.0 but is1250 commits after published v1.7.0/fb0fe823; full compare2103 commits and truncated, so this is bounded changelog/path review, not a blob audit. Published1.6.1 tags parks/wraps/onYield/beforeCompact/SignalState/CommitResult and renames transaction submit(tx) to admit; ordinary submit stays. FortiPi steering calls conversation.submit(tx) and watermark returns the original commit, so the family is not drop-in. Later main also requires FileSystem.flushDir and SqliteStorage schema3; Chord1.7 removes remote variants/protocol2. No advisory on pinned durable/ai/tui. Residual:1.6.0 pi-ai can rescan large Anthropic/Codex SSE quadratically, but the fix is not separable. Keep exact1.6.0 pins; no runtime clearance."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "b00799168dc2580013ea3c9b7d4f4505e120afa2",
-        "version": "4.166.0",
+        "commit": "2e19c17f9f2a160ff19b698b4a06b79aea3a2b00",
+        "version": "4.170.0",
         "paths": {
-          "packages/wrangler": "445bfc06808ee479a9075a3e9ff2f8b45308ad2913e2662e07a3302cb60d35d8",
-          "packages/wrangler/package.json": "d83b9ef3de2276467924a05c3bf70124a05e784a66eac73d4f3276d7ce24de37"
+          "packages/wrangler": "cfaf90e7e45f8cf2e7d56891e0874b1bb070e80e6149837d29748a89627722e7",
+          "packages/wrangler/package.json": "847656c71227e6d4f6c47dbd1c3749ab69245251c712969ba28a396ecb7d295e"
         },
-        "sha256": "7426becf650f2bcd8a457614ad3f3fae94f72f8096485cbc3891088cee3193d2"
+        "sha256": "2f16b157b001daeff01e32acfc705d4d15e6149718bd18bbf2a4461a704f3085"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
       },
-      "reviewedAt": "2026-11-24T21:42:17.643Z",
-      "reviewNote": "Prior exact4.166.0 pins resolve to published source27b3f7150991e1208e5b3dd139953d9f7be389b5. Watchedb0079916 keeps version4.166.0 but adds two post-release commits: remove dispatch-namespace rename and recover missing scripts after interrupted deploy. Do not attribute these to installed4.166.0. Baselinef3f7bbc1..b0079916 is12commits/146paths; release retry/config changes are separate from later main. Maintained deploy uses legacy deploy --config/no_bundle and no dispatch rename/new Images setting. Retain fixed Wrangler/Miniflare/workerd closure and explicit date/flags; no future-main port or image/provider equivalence inferred. Evidence: current-lookahead-review/report.md. Local4.168.0 pins are now separately reviewed against cohortc17249ee; watchedb007 snapshot remains unchanged and future-main lookahead unresolved."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewedb007991..2e19c17. Baseline b007991 shipped in4.167 while manifest said4.166; observed2e19c17 says4.170 but is14 commits after published b1e0183. Installed pin stays4.168.0 at4dff55a with workerd1.20261123.1, miniflare5.20261123.1-beta and patch e27e97d7. Published4.167-4.170 default-date/workerd bumps do not apply because FortiPi sets2026-11-10. Config has no images.url_transformations, D1, OIDC or RealtimeKit; container builds remain linux/amd64; billing:write is already in4.168. Wrangler advisories do not affect4.168. Do not adopt4.170 or unpublished main. No deploy/config migration; existing patch and closure limits remain."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "3f342899a405764e1ed4b504412aab06dc08f001",
-        "version": "v1.20261129.1",
-        "sha256": "f633dd6149e2167af2d82de75174765ce402f3b2db1653a7dd594734796ef733",
+        "commit": "d37a9a309131fec5c6c3a6ea6db15fe42904cd6a",
+        "version": "v1.20261201.1",
+        "sha256": "b0822c8cb98b2fde2f05d402ec3a370966b5404f8948fd627696d05e53104d59",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-11-29T06:07:10.093Z",
-      "reviewNote": "Reviewed25f2..3f342/v1.20261129.1:18 commits/30 API paths(<300),targeted patches. RpcWorkerInterface HTTP/CONNECT uses pipeline-only getHttpService. zlib growth respects maxOutputLength; ERR_BUFFER_TOO_LARGE stays but text changes. MIMEType.parse returns null for invalid input; Symbol/throwing ToString still throws. Rust capnp/rand/notify/SWC,JSG parameter/build changes are upstream-only. Maximum date12-06; current11-10/flags unchanged. No mandatory current migration identified; hosted gates,RPC,persisted/wire/error compatibility/security unproven. Prior27 security-labelled/28 stream/output-lock/UDP cautions remain bound; installed23 exposure/remediation unknown. Pointer only: workerd1.20261123.1/types5.20261124.2,pins/facts/cohort8813/image121(false,true)+08 unchanged. No package/binary adoption or native/hosted/Paid/deployed/legal/provenance clearance. Other15/four lookaheads unchanged."
+      "reviewedAt": "2026-12-03T09:20:00.000Z",
+      "reviewNote": "Reviewed3f34289..d37a9a3/v1.20261201.1:46 commits; compare truncated at300 files, API paths reviewed per commit. Max date moves2026-12-06 to12-15. fetch_redirect_error defaults2026-12-22; FortiPi date2026-11-10/three flags stay, Worker fetch uses redirect manual and CLI redirect error is Node. Hibernatable-WebSocket fix#7595 addresses close reporting OPEN after two hibernations, but the bug existed at prior reviewed release and the fix is absent from installed1.20261123.1 and Wrangler4.170's1.20261129.1; do not detach workerd. form-urlencoded is now text; TS_TEXT_ENCODER is an autogate; FortiPi does not use Access. No advisory covers installed workerd; workers-types5.20261124.2 unchanged. No pin/date/flag change; installed-hosted equivalence unproven."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
