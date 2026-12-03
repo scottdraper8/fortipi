@@ -102,20 +102,20 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "f49782fc2c29b35ebf2593e9628c4d699ffee191",
+        "commit": "67f842e8a21a9170d7a9f6da26697b015544be3a",
         "version": "0.34.1",
         "paths": {
-          "packages/agents": "8a4e753f286ca672f60c45d12febb0836da25cb102331765fd7db660a647a616",
+          "packages/agents": "254bf433aaf5c43c210197e19772a6959d0eca758fdb33fda5506bf007ab06f8",
           "packages/agents/package.json": "2c465dee7db9fb6af68f534e69e428522d2a6c94ff0fb1d459f75b0f0c96274b",
           "docs/agents/harnesses/pi.md": "8e3dd9aef2b5cca607263e5634dd61b60009ed7e1a6aa1d52d57e82c0e293764"
         },
-        "sha256": "2625d824b87bfee1d750b75bb1946078e47e4f79ce49d3252e6fc0bc4607a54c"
+        "sha256": "be006ae8234b2cbdda677e2a17dad7414ac091519b4fc3342d8fd23f08e10b59"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T11:45:00.000Z",
-      "reviewNote": "Reviewedf61f0fd..f49782f:18 commits/23 files. Watched changes are unreleased Chat hook recovery, dynamic-agent socket-broadcast exclusion, Think recovery and tests. packages/agents/package.json and docs/agents/harnesses/pi.md are byte-identical; no harness/pi, Lifecycle, models/pi-ai or WebSockets path changes. FortiPi imports those unchanged surfaces and does not import chat/react, dynamic-agents or Think; FortiPi public application trees are not the upstream dynamic-agents module. Observed version stays0.34.1 and is not an adoption signal; installed agents0.34.0 remains Pi~1.6.0/archive40936009. No pin/code/runtime migration or release clearance."
+      "reviewedAt": "2026-12-03T11:50:00.000Z",
+      "reviewNote": "Reviewedf61f0fd..67f842e:22 commits/31 files. Watched changes remain unreleased Chat hook/host recovery, dynamic-agent socket-broadcast exclusion, Think recovery and tests. The final four commits add duplicate-delivery completion handling only in chat/chat-host plus Chat/Think tests and docs. packages/agents/package.json and docs/agents/harnesses/pi.md are byte-identical; no harness/pi, Lifecycle, models/pi-ai or WebSockets path changes. FortiPi imports those unchanged surfaces and not Chat, dynamic-agents or Think. Installed agents0.34.0 remains Pi~1.6.0/archive40936009. No pin/code/runtime migration or release clearance."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
@@ -147,7 +147,7 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T12:05:00.000Z",
+      "reviewedAt": "2026-12-03T11:50:00.000Z",
       "reviewNote": "Reviewed01425a1..833139f:50 commits. Aggregate Chord and Durable hashes change only because tests, test support and vitest configuration changed; no production source or package manifest in any watched Pi package changed. The interval otherwise changes p2/p3/p4 applications, docs, tests and coding-agent metadata. Exact Pi1.6.0 pins and archive identities remain; published1.6.1 transaction/park forms and later FileSystem.flushDir/SQLite3/Chord2 incompatibilities remain unadopted. Test timeout refactors do not establish FortiPi runtime behavior. No pin/code migration or release clearance."
     },
     "wrangler": {
@@ -207,7 +207,7 @@
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-03T12:05:00.000Z",
+      "reviewedAt": "2026-12-03T11:50:00.000Z",
       "reviewNote": "Reviewed stable12.26.0 releaseefe9d4f. Security changes hard-code the platform shell for lifecycle scripts, align malformed tar termination with npm and sanitize human pnpm-view metadata; install/node-gyp, filtered lock, package-manager switching and workspace fixes also land. The exact reviewed graph has no dependency-provided sh command, malformed retained tarball or pnpm-view automation, and lifecycle/build scripts remain allowlisted with strict trust/release-age controls. Aqua tools, split supportedArchitectures and sideEffectsCache keys are unadopted. Retain exact installed12.25.1 for the authenticated candidate cohort rather than changing the manager during acceptance; this is a bounded non-adoption review, not a claim that12.25.1 has every12.26 hardening. Three-platform/current-candidate and publication gates remain."
     },
     "typescript": {
@@ -299,7 +299,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T12:05:00.000Z",
+        "basisReviewedAt": "2026-12-03T11:50:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -335,14 +335,14 @@
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T11:45:00.000Z",
+        "basisReviewedAt": "2026-12-03T11:50:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. Reviewed tipf49782f changes unreleased Chat, dynamic-agent socket broadcast, Think recovery and tests only; package metadata, PiHarness docs/implementation, Lifecycle, models/pi-ai and WebSockets paths are unchanged, and FortiPi imports none of the changed modules. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
+        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. Reviewed tip67f842e changes unreleased Chat, dynamic-agent socket broadcast, Think recovery and tests only; package metadata, PiHarness docs/implementation, Lifecycle, models/pi-ai and WebSockets paths are unchanged, and FortiPi imports none of the changed modules. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
