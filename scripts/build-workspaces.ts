@@ -14,6 +14,9 @@ export const publicPackages = ["contract", "client", "tui", "executor", "cli"] a
 export const packagePaths = publicPackages.map((name) => `packages/fortipi-${name}`);
 export const projects = [...packagePaths, "apps/worker"];
 export const FULL_SOURCE_TEST_TIMEOUT_MS = 40 * 60_000;
+// Source files can each own Wrangler/Miniflare runtimes. Cap concurrent files
+// so those child runtimes and cleanup retain CPU and memory headroom.
+export const SOURCE_TEST_CONCURRENCY = Math.min(3, availableParallelism());
 // Local acceptance includes serial durability/infrastructure scenarios and
 // installed clients; Chromium runs alongside them. Bound the complete run and
 // leave its caller time for candidate validation and final payload checks.
@@ -153,7 +156,7 @@ export async function tests(
         [
           ...diagnostics,
           ...(observeProcesses && selected.length > 1
-            ? [`--test-concurrency=${availableParallelism()}`]
+            ? [`--test-concurrency=${SOURCE_TEST_CONCURRENCY}`]
             : []),
           "--test",
           "--test-reporter=tap",
