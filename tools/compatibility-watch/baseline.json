@@ -102,20 +102,20 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "f398cd3a02a27f1573f2e72860cd09132eff2d5a",
+        "commit": "1ae459be81798d331b2b26bfa80412eafa331de7",
         "version": "0.34.1",
         "paths": {
-          "packages/agents": "5cecac12338b2925b5c694b7b657a2602d278ae2a118b934ba80482051bae976",
+          "packages/agents": "c96c2db89f72e5b81b347e1b2074f5a1c76f7f21346119050f3d6c1898ef82d7",
           "packages/agents/package.json": "c92a0e278176435e9a9741ee16111dfe4f78b96ac16afc142bf6c173a7291c0c",
           "docs/agents/harnesses/pi.md": "2e0145b3be8ebfefc8ff46485e19ad8863dff7ea0ac6b58045bbc222856f03c6"
         },
-        "sha256": "d1d6d45e566c71ee9242bee2dc3d930b5c72955d54ef0655f993aa78a9703133"
+        "sha256": "c65c9408a9259d22f7f4d6ed6c88c48403ea0dd711ed99cefe3ac42ad9bd480f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T14:02:00.000Z",
-      "reviewNote": "Reviewed22faa1b..f398cd3: seven commits. Agents0.34.1 adds experimental Pi GenAI tracing, an optional pi-telemetry~1.7 peer, observability/pi exports and instrumentation around the Pi harness; Chat/Think changes document rollback completion and milestone behavior. The final commit adds only Think harness tests for stored system-message prefix hashing. PiHarness remains the actual durable integration, but the new package targets Pi~1.7 and its tracing surfaces are not imported by FortiPi. Installed agents0.34.0 remains paired with exact Pi1.6.0. Do not adopt0.34.1 or enable content tracing during the release cohort. No pin, code, telemetry, runtime migration or release approval."
+      "reviewedAt": "2026-12-03T15:13:00.000Z",
+      "reviewNote": "Reviewed22faa1b..1ae459b. Agents0.34.1 adds experimental Pi GenAI tracing, an optional pi-telemetry~1.7 peer, observability/pi exports and PiHarness instrumentation; one Think test covers stored system-message prefix hashing. The latest four commits change Chat approval/reset/re-delivery and React reconnect behavior plus nightly Think performance fixtures only. PiHarness documentation, package metadata and the imported lifecycle surface are unchanged in that interval. Installed agents0.34.0 remains paired with exact Pi1.6.0; the new package targets Pi~1.7 and its tracing and Chat surfaces are not imported. Do not adopt0.34.1 or enable content tracing during the release cohort. No pin, code, telemetry, runtime migration or release approval."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
