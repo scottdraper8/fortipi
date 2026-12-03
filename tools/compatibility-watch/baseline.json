@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "01425a1ad43806773b2c1e2d99926d5545b4bbe3",
+        "commit": "833139f753058a683f6b30196010e879a91fdaae",
         "version": "1.7.0",
         "paths": {
           "packages/agent": "171b9c7717082d9f83789a59440c913565982aa22b67b31108bdd9a614ce7c94",
           "packages/ai": "d072dad00ca4345e5b7a6abca6d6b7a688a2726b4278dd940a77e6a28c8a16fe",
-          "packages/chord": "c2e8b7246b95346e47048f4cd37a535524b754e2e0de76b9eba5b2d3989f0ab2",
+          "packages/chord": "658fc7352789853c35471fe193ed47a2e498b4c31dce22b8ba2148879f7a4862",
           "packages/codemode": "b61c7614b6e3ed8549d4173f2993b5522c4cc1b95df9135f776e4b0b6fd71dde",
-          "packages/durable": "87135fb5d678e9e57a0c85820a0398e8f00b82ad86cc62b941ec76b0b151af08",
+          "packages/durable": "7cb94d0c2d6b84011398432d20dd3389f8ae188451bf36242b8c669154b0a3e5",
           "packages/env": "6846d144d1bf38179893e2ea583fa38903315cc4b448fcd1e682d93d13575505",
           "packages/mcp": "aa7b8df2fd25d8cd33c61556cd41b217b6bb1c1001639c954bc0418305c19d28",
           "packages/schema": "0a7357030826d0a682ddb55f3fce6360cb33f88c7c7dfc02bd4148256914d80a",
@@ -135,7 +135,7 @@
           "packages/tui": "e929a3d4b78db790ac3e2fa7b6188f52fffaa48724159ff5ba9978db71b92917",
           "packages/durable/package.json": "79bb436f0b1f0cbbd1c10d9e7a77f13f2ca6518ddf2f4a2ed91e4fd6faa2d79a"
         },
-        "sha256": "68b061822369607539240874b3982fc5d39649366fcd6bb97c90f7862c5bb8cc"
+        "sha256": "ef6c3d6374de82ee59acb7733811646f4e741c8d1ecf7fd6a6c59703ba8e3f6c"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T10:35:00.000Z",
-      "reviewNote": "Reviewed780bf31..01425a1. The prior bounded main review remains; the new c4031cf..01425a1 interval is50 commits with a GitHub300-file truncation, independently completed for all watched package trees from exact archives. Only packages/ai model catalog/provider/readme/tests and one Chord Linux-only watcher test changed; package manifests, durable, tui, schema, agent and other watched runtime trees are unchanged. New OpenCode model entries and classifier-image coverage are unadopted with exact1.6.0 pins. The published1.6.1 transaction/park family and later FileSystem.flushDir/SQLite3/Chord2 incompatibilities remain. No pin/code change; no runtime clearance."
+      "reviewedAt": "2026-12-03T12:05:00.000Z",
+      "reviewNote": "Reviewed01425a1..833139f:50 commits. Aggregate Chord and Durable hashes change only because tests, test support and vitest configuration changed; no production source or package manifest in any watched Pi package changed. The interval otherwise changes p2/p3/p4 applications, docs, tests and coding-agent metadata. Exact Pi1.6.0 pins and archive identities remain; published1.6.1 transaction/park forms and later FileSystem.flushDir/SQLite3/Chord2 incompatibilities remain unadopted. Test timeout refactors do not establish FortiPi runtime behavior. No pin/code migration or release clearance."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -199,16 +199,16 @@
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
       "snapshot": {
-        "commit": "96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
-        "version": "v12.25.1",
-        "sha256": "68ff41fc57a8ae62cfcbeee46f03bc5b8a897db03512543a02d11ec3464e7fda",
+        "commit": "efe9d4f9042f73c46217a1810ea246d625d670c1",
+        "version": "v12.26.0",
+        "sha256": "59275832378c6ba2bcaba622e47d1a549c76170f3c327570c4041668d1bde1c9",
         "paths": {}
       },
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-01T05:51:44.127Z",
-      "reviewNote": "Installed12.25.1 now pins root/tools/CI and embedded CLI assets (source96c737). New17-archive closure:34 standard publish/SLSA attestations and4 tamper rejects; fresh installed-byte/license/component mapping reviewed. Same-case old12.23 control fails intended PAX payload oracle; new28 foundation+4 notices/Mac native pass, including contiguous/multi-gzip/URL identities. MCP cross-spawn7.1.2 separately addresses GHSA-ghv9-86vm-4v8m and PATH-batch regression; native Windows oracle pending. Strict trust/release-age/build denial unchanged. Original143-commit/300-file comparison truncated; not full source audit. Prior archive proof remains version-specific; no blanket security/reproducibility or three-platform installed/current-candidate clearance. Journal child cause UNKNOWN; full protected-CI/provider/release gates remain."
+      "reviewedAt": "2026-12-03T12:05:00.000Z",
+      "reviewNote": "Reviewed stable12.26.0 releaseefe9d4f. Security changes hard-code the platform shell for lifecycle scripts, align malformed tar termination with npm and sanitize human pnpm-view metadata; install/node-gyp, filtered lock, package-manager switching and workspace fixes also land. The exact reviewed graph has no dependency-provided sh command, malformed retained tarball or pnpm-view automation, and lifecycle/build scripts remain allowlisted with strict trust/release-age controls. Aqua tools, split supportedArchitectures and sideEffectsCache keys are unadopted. Retain exact installed12.25.1 for the authenticated candidate cohort rather than changing the manager during acceptance; this is a bounded non-adoption review, not a claim that12.25.1 has every12.26 hardening. Three-platform/current-candidate and publication gates remain."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
@@ -299,7 +299,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T10:35:00.000Z",
+        "basisReviewedAt": "2026-12-03T12:05:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,7 +330,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip01425a1 changes only unadopted AI model catalog/provider surfaces and a Chord Linux-only test within the new interval; durable, TUI, schema and manifests are unchanged. Pi1.7-tip remains incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
+        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip833139f changes watched Chord and Durable identities only through tests, test support and vitest configuration; watched production source and manifests are unchanged. Pi1.7-tip remains incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
