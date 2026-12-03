@@ -274,18 +274,18 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "39162f58486dfac39218abc984b25d9292505779b35c463619bcf0d0a13f42b6",
-      "rootLock": "076e64aa979d8f7e0263d2f8410b6851049ac9f385245ba9de15077e4c8d0d98",
-      "workspaceInputs": "dae5d3fafb939220a288e358ef6c45e3d1e6d3f3460c27ae0166de626ec96930",
+      "rootManifest": "c37b24400971e986123fc274380558194bceee007735ba5da35a0d101fcc904a",
+      "rootLock": "9596bbafbbbb26eeb6ff61f8299ff2b44fcf2f31d9f028c30b14801c5d70f532",
+      "workspaceInputs": "01e7b2fb50018536712fe74204db38050c3b1b905060ee9f2984b6b8fa48fc65",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
-      "sourcePolicyInputs": "7a761577ff5a01ac93b257e0c33a92b9c4f3f0ed3b787abc14cedeb6953dcbb5",
+      "sourcePolicyInputs": "ea4b4ac49b0833c52c4fa114b765201ede72610a5e57f4e0ee17d58194ca5792",
       "patchReview": "104a43724cee5616a39ad2417104197c10c3aaa3e6d7423be5cd7bddc854bbee",
       "patchTree": "cfec8038802723b4b6b67320841c77bce827cac6",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "301821e72281014c735518c3577466f45d0ffa2d",
-        "packages": "6fdca1bc699bb53a3f9c5cd8ad0c110fd4a3c536"
+        "worker": "abfc37e6eba27f0abd8562bf39f414a342130155",
+        "packages": "1ef4a14ec11880ef6f96c94a1754b2d4158108ff"
       },
       "image": {
         "sourceCommit": "121dda16792a81d4756e597b395a9f287b8e10d3",
@@ -294,12 +294,12 @@
         "sourceKitSha256": "4312309f85325c23c422b081c2c81b78e36493d2567deb7c66670284b2eabc40"
       }
     },
-    "cohortSha256": "21623343de673ce28927263df191a83d3a23de4c72d96545ac632e534fc8a417",
+    "cohortSha256": "f90eb0659b8a4e85ab6894c3d5b890720e21ab6ce862762a4dac98e46b772828",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T07:31:06.287Z",
+        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,24 +330,24 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI host ACK for cohort216233: fixture/reporting changes retain the exact held-writer tree_state_unavailable/sql/null oracle. A mismatch emits one bounded finite journal-child record, not private errors. Independent source review, Mac profiles2/local controls5 and reporter controls passed; direct callback privacy vectors omit Nodeassert preprocessing, while real owned errors use actual TAP. No production runtime repair; native Windows and source-CI timeout causes/current installed/fullrelease gates remain UNKNOWN. Pi1.6.0 source/archive facts and the real PiHarness durable loop are unchanged; Worker-side approval, cancellation, idempotency and wake/recovery oracles remain. CLI ACL code moves from provider cmdlets/account names to direct .NET/BCL attributes and SID ACLs; owner/current-user-only/reparse checks, fixed helper/environment, 10s/4096 bounds, closed diagnostics and fail-closed exit3 remain. This host change reopens installed CLI and Wrangler/Miniflare/workerd scheduling/RPC/recovery exposure; it does not establish Windows success or identify the stalled component. Phase transitions imply neither success nor request duration; prior cleanup/startup failures remain unattributed and are not joined causally. No direct Miniflare listDurableObjectIds caller was found. Build/types/Mac pure checks are bounded evidence; native, durable wake/recovery, hosted/Paid/provider and deployed acceptance remain required."
+        "limitation": "Pi/TUI cohort f90eb0 ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Independent reviews passed; tar8 source-notice extraction now awaits complete xz decompression before parsing and still requires authenticated source hashes and exact notice inventory. Pi1.7-tip is not a compatible upgrade: transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes remain unadopted. No runtime repair or native/hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T07:31:06.287Z",
+        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/lifecycle host ACK: only package test/reporting tree6fdca1 changes this cohort; Worker301821, lock identities and four source facts remain exact. Existing native commands now fail fast after a failure; their deadlines and authority remain unchanged. Local lifecycle controls are bounded evidence; first journal busy check still requires SQL and strict null. No DO/native admission/lifetime repair is inferred. Windows/source-timeout causes, eviction/hosted/current-candidate qualification remain open. Agents0.34.0 facts/bytes and DO/Lifecycle/alarm/SQLite/RPC contracts are unchanged. The CLI direct BCL/SID ACL change affects the local deployment/credential-protection host, not agent authority or lifecycle logic; owner/current-user-only/reparse checks and finite failure bounds remain. No current Lifecycle/SQLite migration is identified. Wrangler still resolves Miniflare owning-worker class listings; FortiPi has no direct listDurableObjectIds caller. Compatibility date2026-11-10 and flags remain; hosted autogates are unknown. Existing assertions and cleanup remain authoritative. Optional diagnostics and strict types/build/Mac pure checks do not establish Windows ACL success, eviction/recovery or runtime/native/hosted/Paid/provider/deployed qualification."
+        "limitation": "Agents/Lifecycle cohort f90eb0 ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. PiHarness implementation is unchanged through the reviewed interval; later lost-alarm, schema, facet-wake and WebSocket edits are unreleased main. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, native/hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T07:31:06.287Z",
+        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/computer/-/computer-0.11.4.tgz",
@@ -358,12 +358,12 @@
             "sha256": "2df412cef0d8359ce190e34d5f0962209019667af393b7703c3f93aa7f4ce27a"
           }
         ],
-        "limitation": "Computer/FUSE host ACK: test/reporting and native failure sequencing change evidence visibility, not FUSE/workspace/executor/image behavior. Windows batch no-error checks accept only null/undefined; status0, own-directory, exact argv and injection refusals remain mandatory and native outcomes unobserved. Image121 metadata/source kit and original08 separation remain exact. Mac profiles/local controls do not qualify device/FUSE, same-candidate hosted continuity or Paid behavior; no native cause is identified. Computer0.11.4 source/client facts, FUSE/workspace/device/synchronization contracts and selected image121 metadata/source-kit identities are unchanged: runtimeVerified=false/licenseReviewRequired=true; original08 evidence remains separate. CLI direct BCL/SID ACL code affects the local configuration/deployment/credential-protection host while retaining owner/current-user-only/reparse checks and finite failure behavior. No source/config/FUSE migration is identified. No observed current-config billing operation follows from Wrangler helper/consent paths. Local bytes/build/licenses/Mac pure checks do not clear image runtime/legal/provenance limits or qualify Windows ACLs, daemon/FUSE ABI, replacement/relink, device synchronization, cloud Linux/Paid or deployed workspace continuity; genuine installed/native/deployed checks remain required."
+        "limitation": "Computer/FUSE cohort f90eb0 ACK: exact Computer0.11.4 client archive/source facts, image metadata/source-kit identity and FUSE/workspace/device contracts remain unchanged. The reviewed same-version main additions are unpublished detach/pause/routed-CA and text changes; computerd, container backend, FUSE/native ABI and package manifests do not change. FortiPi uses egress none, onInterrupt fail and no detach. Tar8 notice extraction changes source-kit preparation only and remains hash/inventory checked; Linux rootless proof must establish the new path. No source/config/image migration is identified. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance, cloud Linux/Paid and deployed workspace continuity remain release gates."
       },
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-01T07:31:06.287Z",
+        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -394,7 +394,7 @@
             "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
           }
         ],
-        "limitation": "CLI/Wrangler host ACK: strict SQL/null mismatch reporting exposes only finite fields; Windows batch null-error acceptance leaves status/path/argv/injection oracles intact. Three existing native commands fail fast with unchanged3m/35m/120s limits. Source review, Mac profiles/local controls and reporter privacy/field controls are bounded; no actual Windows or source-timeout cause/runtime repair follows. pnpm12.25.1/cross-spawn7.1.2 pins and retained trust evidence remain unchanged; full installed/native/protected-CI/current-candidate/provider/publication gates remain open. Pinned4.168.0/MF5.20261123.1-beta/types5.20261124.2/workerd1.20261123.1/utils0.57.0/Undici7.30.2 facts are unchanged. CLI ACL code replaces provider cmdlets/name translation with direct BCL/SID APIs; fixed helper/env/10s/4096, owner/reparse/protected/current-user-only policy, closed observer and exit3 remain. Local10s termination is established; stalled component and repair efficacy still need Windows evidence. Patch e27 binds original301c to effective241c; outer notices carry it, but final npm-consumer byte/notice proof remains required. XML/Minimatch/Smithy patch scope and method-specific UUID/buffer limits remain. SRI/signatures/DSSE leaf and component-byte matches do not prove full Sigstore, reproducibility or complete provenance. Standard login retains billing:write consent; current config does not reach Images settings PUT. No direct Miniflare class-list caller or current migration identified; hosted autogates remain unknown. Build/types/licenses/Mac pure checks do not establish native/runtime/Windows/hosted/Paid/provider/deployed qualification."
+        "limitation": "Wrangler cohort f90eb0 ACK: pinned4.168.0, Miniflare5.20261123.1-beta, types5.20261124.2, workerd1.20261123.1, utils0.57.0, Undici7.30.2 and patch e27 source facts remain exact. The lock now resolves safe ws8.23.1 through one exact Miniflare override with live/stale checks; node-gyp tar7 is an exact tracked exception while FortiPi uses tar8. Reviewed Wrangler4.167-4.170 and workerd/docs tips require no date, flag or deploy migration for explicit date2026-11-10. No direct Miniflare class-list caller or current-config Images/D1/OIDC/RealtimeKit path exists. Source notices now fully decompress before tar8 extraction; Linux image proof remains required. Native/runtime/Windows/hosted/Paid/provider/deployed/publication and final consumer notice/provenance acceptance remain open."
       }
     }
   }
