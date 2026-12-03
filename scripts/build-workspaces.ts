@@ -127,16 +127,23 @@ export async function tests(
     "packages/fortipi-cli/test/enforcer-context-provenance.test.ts",
   );
   const gates = join(directory, "scripts/test/release/gates.test.ts");
-  const parallel = [...paths].filter((path) => path !== gates && path !== provenance);
+  // This suite profiles an owned Wrangler process. Run it without competing
+  // source-test children so profiler availability remains an asserted fact.
+  const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
+  const parallel = [...paths].filter(
+    (path) => path !== gates && path !== provenance && path !== profiler,
+  );
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics
       ? ["--require", join(directory, "scripts/windows-executor-metrics.ts")]
       : [];
   // Emit each assertion immediately, even if another file outlives the aggregate runner.
-  // Keep the complete native aggregation file separate; shared-context mutation stays last.
+  // Keep profiler ownership and the complete native aggregation file separate;
+  // shared-context mutation stays last.
   for (const selected of [
     parallel,
+    paths.has(profiler) ? [profiler] : [],
     paths.has(gates) ? [gates] : [],
     paths.has(provenance) ? [provenance] : [],
   ])

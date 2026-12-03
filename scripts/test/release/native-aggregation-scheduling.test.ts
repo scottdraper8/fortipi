@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { repository, tests } from "../../build-workspaces.ts";
 
 const gates = "scripts/test/release/gates.test.ts";
+const profiler = "scripts/test/release/source-failure-diagnostics.test.ts";
 const provenance = "packages/fortipi-cli/test/enforcer-context-provenance.test.ts";
 const roots = [
   "tests/clients",
@@ -24,6 +25,7 @@ async function fixture(fail?: "ordinary" | "gates") {
     "tests/clients/ordinary.test.ts",
     "tests/clients/gates.test.ts",
     `packages/fortipi-client/test/extra-${randomUUID()}.spec.ts`,
+    profiler,
     gates,
     provenance,
   ];
@@ -101,12 +103,13 @@ test("discovered files run once: ordinary children, whole gates file, then prove
       execute: r.execute,
       now: r.now,
     });
-    assert.equal(r.calls.length, 3);
+    assert.equal(r.calls.length, 4);
     const selected = r.calls.flatMap((c) => c.files);
     assert.equal(new Set(selected).size, selected.length);
     assert.deepEqual([...selected].sort(), f.files.map((p) => join(f.directory, p)).sort());
-    assert.deepEqual(r.calls[1]?.files, [join(f.directory, gates)]);
-    assert.deepEqual(r.calls[2]?.files, [join(f.directory, provenance)]);
+    assert.deepEqual(r.calls[1]?.files, [join(f.directory, profiler)]);
+    assert.deepEqual(r.calls[2]?.files, [join(f.directory, gates)]);
+    assert.deepEqual(r.calls[3]?.files, [join(f.directory, provenance)]);
     assert.ok(r.calls.every((c) => c.timeout + c.began === 10_000));
     assert.ok(r.calls.every((c, i) => i === 0 || c.timeout < (r.calls[i - 1]?.timeout ?? 0)));
     const entries = (await readFile(f.journal, "utf8")).trim().split("\n");
@@ -119,9 +122,10 @@ test("discovered files run once: ordinary children, whole gates file, then prove
         .sort(),
       "Every controlled test body, including both gates bodies, must actually execute once",
     );
-    const ordinary = f.files.filter((p) => p !== gates && p !== provenance);
+    const ordinary = f.files.filter((p) => p !== profiler && p !== gates && p !== provenance);
     for (const path of ordinary)
-      assert.ok(entries.indexOf(`${path}:one`) < entries.indexOf(`${gates}:one`));
+      assert.ok(entries.indexOf(`${path}:one`) < entries.indexOf(`${profiler}:one`));
+    assert.ok(entries.indexOf(`${profiler}:one`) < entries.indexOf(`${gates}:one`));
     assert.ok(entries.indexOf(`${gates}:one`) < entries.indexOf(`${gates}:two`));
     assert.ok(entries.indexOf(`${gates}:two`) < entries.indexOf(`${provenance}:one`));
 
@@ -133,11 +137,9 @@ test("discovered files run once: ordinary children, whole gates file, then prove
         execute: subset.execute,
         now: subset.now,
       });
-      assert.equal(subset.calls.length, 1);
-      const call = subset.calls[0];
-      assert.ok(call);
+      assert.equal(subset.calls.length, root === "scripts/test/release" ? 2 : 1);
       assert.deepEqual(
-        [...call.files].sort(),
+        subset.calls.flatMap((call) => call.files).sort(),
         f.files
           .filter((p) => p.startsWith(`${root}/`))
           .map((p) => join(f.directory, p))
@@ -157,7 +159,7 @@ test("ordinary or gates child failure blocks every later lane", { timeout: 15000
       await assert.rejects(
         tests(roots, true, 10_000, { directory: f.directory, execute: r.execute, now: r.now }),
       );
-      assert.equal(r.calls.length, failure === "ordinary" ? 1 : 2);
+      assert.equal(r.calls.length, failure === "ordinary" ? 1 : 3);
       assert.ok(!r.calls.flatMap((c) => c.files).includes(join(f.directory, provenance)));
       const entries = await readFile(f.journal, "utf8");
       assert.ok(!entries.includes(`${provenance}:`));
