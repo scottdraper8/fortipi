@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "003c417c4dcb42d9a4866cbbed061f27e87451fb",
+        "commit": "703837a92cb018ef87a89661d84520f80f3bce5b",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "3795379d1458524c5bd2077b3d5bb3187bceed6aedc63e65b3ebbd4d93e29e6c",
+          "src/content/docs/workers/platform": "c1f757a122f1b0d0e0aa1e26a925889cd99e498d41c886db025eaf66ae8063d9",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "23bf9b4307a1492ef7ec0798fb04f4f23b2a890738e8d7ab37d7fd5ed8793c38"
+        "sha256": "cec539300c2c35b5cded4ac503274d8af2ef7df056a6701a2841dab96a619f7b"
       },
       "pins": {},
-      "reviewedAt": "2026-11-28T01:52:25.861Z",
-      "reviewNote": "Reviewed b197c10a..003c417c: only platform/index.mdx sidebar.order changes 19 to 20 (334 bytes each). Other 12 platform entries, including limits/pricing/deployment, and three monitored partial identities are unchanged. Navigation ordering only; no limit/price/route/configuration migration. Prior CNAME 530/1016 guidance and Durable Object current movable instance, private transactional SQLite, durable versus volatile state and non-storage-await interleaving clarifications remain reviewed. Current SQLite transactions, durable recovery and per-incarnation admission windows fit this model; hosted/concurrency equivalence is unproved. Conservative Free defaults, unknown account-wide headroom and separate Paid/live/deployment proof remain. Retention stays 30 days/100 recent plus deployed; deployment/rollback covers 100 recent. CLI verifies current 100% rollout/exact version, never promises historical rollback. No package adoption or plan activation."
+      "reviewedAt": "2026-12-03T14:00:00.000Z",
+      "reviewNote": "Reviewed003c417c..703837a with complete watched-path tree identities. Of 13 Workers platform files, only pricing.mdx changes: its Workers Logs note replaces the old logs billing-example link with the Observability pricing example. The three monitored request-body, wall-time and compute partials are byte-identical. No Free/Paid limit, price, route, deployment, retention, Durable Object or configuration rule changes. Existing conservative Free defaults, unknown account headroom, paid gates and exact deployment verification remain. Documentation link acknowledgment only; no package, plan, configuration or release approval."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -102,30 +102,30 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "22faa1b5dde13e29c073aa8dca17656788864e05",
+        "commit": "f398cd3a02a27f1573f2e72860cd09132eff2d5a",
         "version": "0.34.1",
         "paths": {
-          "packages/agents": "67e9fd4bd66c5f0e3802201bbcca8abd3ca0761cb7113bb83be57f81c15e6101",
-          "packages/agents/package.json": "2c465dee7db9fb6af68f534e69e428522d2a6c94ff0fb1d459f75b0f0c96274b",
-          "docs/agents/harnesses/pi.md": "8e3dd9aef2b5cca607263e5634dd61b60009ed7e1a6aa1d52d57e82c0e293764"
+          "packages/agents": "5cecac12338b2925b5c694b7b657a2602d278ae2a118b934ba80482051bae976",
+          "packages/agents/package.json": "c92a0e278176435e9a9741ee16111dfe4f78b96ac16afc142bf6c173a7291c0c",
+          "docs/agents/harnesses/pi.md": "2e0145b3be8ebfefc8ff46485e19ad8863dff7ea0ac6b58045bbc222856f03c6"
         },
-        "sha256": "2354852cd04cb8da8125b94dc8d0136288ebd0836ff3ff2b129ee8063e2f50ce"
+        "sha256": "d1d6d45e566c71ee9242bee2dc3d930b5c72955d54ef0655f993aa78a9703133"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T13:06:00.000Z",
-      "reviewNote": "Reviewedf61f0fd..22faa1b:40 commits/59 files. Watched changes remain unreleased Chat/Think recovery, dynamic-agent socket-broadcast exclusion, agent-tool-parent replay/milestones and tests. The final two commits alter agent-tool-parent and Think harness only. packages/agents/package.json and docs/agents/harnesses/pi.md remain byte-identical, with no harness/pi, Lifecycle, models/pi-ai or WebSockets changes. FortiPi imports those unchanged surfaces and not Chat, dynamic-agents, agent-tool-parent or Think. Installed agents0.34.0 remains Pi~1.6.0/archive40936009. No pin/code/runtime migration or release clearance."
+      "reviewedAt": "2026-12-03T14:02:00.000Z",
+      "reviewNote": "Reviewed22faa1b..f398cd3: seven commits. Agents0.34.1 adds experimental Pi GenAI tracing, an optional pi-telemetry~1.7 peer, observability/pi exports and instrumentation around the Pi harness; Chat/Think changes document rollback completion and milestone behavior. The final commit adds only Think harness tests for stored system-message prefix hashing. PiHarness remains the actual durable integration, but the new package targets Pi~1.7 and its tracing surfaces are not imported by FortiPi. Installed agents0.34.0 remains paired with exact Pi1.6.0. Do not adopt0.34.1 or enable content tracing during the release cohort. No pin, code, telemetry, runtime migration or release approval."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "592bd978c77474dad234a82a9a9607ce8881456d",
+        "commit": "9f9eb42d977966e375cc42ec8cf432b32012dab3",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
           "packages/ai": "487849dd3c49c80aeb9d74a1962ac3195b3d98782a0f6897d41e19402d4161ee",
-          "packages/chord": "a702da4f230f003923231ab086250876964e01f2f097a613ca10f989e5fcc214",
+          "packages/chord": "b73fff0aa1f195be00be46ee4e33dcdd362c3a29e12926461fb174c178f94e07",
           "packages/codemode": "4aa649f0c4dc6386b7747d75c7e49c21a79746a66ad7277f6ba97a58142c7bee",
           "packages/durable": "9ce0cfd4ad7d55187aa77840ff1172056864622e81b08d34ba8e8f61adedb1b8",
           "packages/env": "2123d9d20cc9e6cca85b7b87f37563daac2f3f8566484f05f80a4b06530c9b99",
@@ -135,7 +135,7 @@
           "packages/tui": "28f7478cadfb57ba1f8f8b03fc36f41607e5562553a32974b6434a0aa0780e9a",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "a0dbe137e97d3e1c78c5961e3536aed7c8e2b57335a8b0a7e3d03e67f50c4b8f"
+        "sha256": "2cfa67b3ab6eea329c17b1e32b7c6e6359fa0ee75e971a216dd8e1c57fcda2d2"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T13:08:00.000Z",
-      "reviewNote": "Reviewed01425a1..592bd97 through release1.8.0 and three later commits. Release1.8 changes watched package manifests/CHANGELOGs to1.8.0 and exact intra-family dependencies, adds Baseten AI models, and formalizes the already-known required FileSystem.flushDir break. The post-release watched change adds post-quantum TLS negotiation to pi-env's Rust daemon only; FortiPi has no direct pi-env pin or daemon adoption. Exact Pi1.6.0 pins and archive identities remain. Pi1.7/1.8 transaction, flushDir, SQLite3, Chord2 and env-daemon changes are incompatible or unqualified and unadopted. The final Chord change is remote-reference GC test diagnostics only. No pin/code migration or release clearance."
+      "reviewedAt": "2026-12-03T14:00:00.000Z",
+      "reviewNote": "Reviewed592bd97..9f9eb42:39 commits. The watched Pi durable, agent, AI, schema, telemetry, TUI and codemode trees are byte-identical; only Chord changes. Chord1.8 now permits a hold's first answer past flow-control while retaining pacing for pushes/rebinds, with extensive relay tests and protocol documentation. Other commits affect P2/P3 host and backup applications, not imported FortiPi packages. Exact Pi and Chord1.6.0 pins remain; the new Chord protocol is neither required nor qualified for this release. No pin, package, durable-runtime, storage or release approval."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
