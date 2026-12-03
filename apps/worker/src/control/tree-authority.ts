@@ -346,14 +346,9 @@ export function deriveTreeAuthority(
     "unauthorized",
     "Action is outside tree purpose",
   );
-  const wanted = rootScope(input.resources, binding);
-  wanted.actions = [
-    ...new Set([
-      ...wanted.actions,
-      purposeAction(purpose),
-      ...input.resources.actions.map((a) => purposeAction(treePurpose(a))),
-    ]),
-  ];
+  const command = rootScope(input.resources, binding);
+  // The ticket ceiling covers the requested command only. Tree-purpose actions
+  // remain a requirement of the current root grant.
   if (input.ceiling)
     check(
       contains(
@@ -363,11 +358,21 @@ export function deriveTreeAuthority(
             x === binding.nodeId ? binding.rootId : x,
           ),
         },
-        wanted,
+        command,
       ),
       "unauthorized",
       "Command exceeds original ticket ceiling",
     );
+  const wanted = {
+    ...command,
+    actions: [
+      ...new Set([
+        ...command.actions,
+        purposeAction(purpose),
+        ...input.resources.actions.map((a) => purposeAction(treePurpose(a))),
+      ]),
+    ],
+  };
   const ceiling = input.ceiling;
   const policy =
     prior?.binding.nodeId === binding.nodeId && prior.purpose === purpose

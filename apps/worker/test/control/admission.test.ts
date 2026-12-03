@@ -766,3 +766,154 @@ test("retained Agent capacity rejects expired logical grants, credential floors 
     await h.close();
   }
 });
+
+test("an events.read child command inside an events.read ceiling succeeds only when the current root grant covers trees.read", async () => {
+  const h = await harness();
+  try {
+    await naturalWindow();
+    const admin = await h.auth(),
+      agentId = await agent(h, admin);
+    const rootId = resourceId("c", agentId),
+      nodeId = resourceId("c", agentId);
+    const manager = await registered(h, admin, resources(agentId, "conversations.read", rootId));
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId: rootId,
+        parentId: null,
+        bindingVersion: 1,
+      }),
+    );
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId,
+        parentId: rootId,
+        bindingVersion: 1,
+      }),
+    );
+    const issued = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "events-and-trees",
+          version: 1,
+          resources: {
+            ...resources(agentId, "events.read", rootId),
+            actions: ["events.read", "trees.read"],
+          },
+        },
+      ],
+    });
+    const auth = await h.auth(issued.token);
+    const ceiling = resources(agentId, "events.read", nodeId);
+    const derived = value(
+      await h.cp.deriveTreeAuthority(auth, {
+        agentId,
+        nodeId,
+        resources: resources(agentId, "events.read", nodeId),
+        ceiling,
+      }),
+    );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: derived,
+          action: "events.read",
+          resources: resources(agentId, "events.read", nodeId),
+        }),
+      ).allowed,
+      true,
+      "events.read child command inside an events.read ceiling succeeds",
+    );
+    const proofs = await h.cp.rowCount("tree-proof");
+    const proofKeys = await h.cp.rowCount("tree-proof-key");
+    const recipients = await h.cp.rowCount("recipient");
+    const outside = await h.cp.deriveTreeAuthority(auth, {
+      agentId,
+      nodeId,
+      resources: resources(agentId, "trees.read", nodeId),
+      ceiling,
+    });
+    assert.equal(outside.ok, false, "a command action outside the ticket ceiling is refused");
+    if (!outside.ok) assert.equal(outside.code, "unauthorized");
+    assert.equal(await h.cp.rowCount("tree-proof"), proofs);
+    assert.equal(await h.cp.rowCount("tree-proof-key"), proofKeys);
+    assert.equal(await h.cp.rowCount("recipient"), recipients);
+    const narrow = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "events-only",
+          version: 1,
+          resources: resources(agentId, "events.read", rootId),
+        },
+      ],
+    });
+    const missing = await h.cp.deriveTreeAuthority(await h.auth(narrow.token), {
+      agentId,
+      nodeId,
+      resources: resources(agentId, "events.read", nodeId),
+      ceiling,
+    });
+    assert.equal(missing.ok, false, "a root grant that lacks trees.read is still refused");
+    if (!missing.ok) assert.equal(missing.code, "unauthorized");
+    const split = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "split-events",
+          version: 1,
+          resources: resources(agentId, "events.read", rootId),
+        },
+        {
+          grantId: "split-trees",
+          version: 1,
+          resources: resources(agentId, "trees.read", rootId),
+        },
+      ],
+    });
+    assert.equal(
+      (
+        await h.cp.deriveTreeAuthority(await h.auth(split.token), {
+          agentId,
+          nodeId,
+          resources: resources(agentId, "events.read", nodeId),
+          ceiling,
+        })
+      ).ok,
+      false,
+      "separate grants cannot be unioned for command and tree-purpose authority",
+    );
+    assert.equal(
+      (
+        await h.cp.deriveTreeAuthority(auth, {
+          agentId,
+          nodeId,
+          resources: resources(agentId, "events.read", nodeId),
+          ceiling: resources(agentId, "events.read", resourceId("c", agentId)),
+        })
+      ).ok,
+      false,
+      "a sibling ceiling cannot authorize the requested child",
+    );
+    assert.equal(await h.cp.rowCount("tree-proof"), proofs, "refused derivation writes no proof");
+    assert.equal(
+      await h.cp.rowCount("tree-proof-key"),
+      proofKeys,
+      "refused derivation writes no proof key",
+    );
+    assert.equal(
+      await h.cp.rowCount("recipient"),
+      recipients,
+      "refused derivation writes no recipient",
+    );
+  } finally {
+    await h.close();
+  }
+});
