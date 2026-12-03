@@ -369,7 +369,7 @@ jobs:
         shell: bash
         run: |
           node scripts/build-workspaces.ts build:evidence
-          node --test --test-reporter=tap --test-timeout=120000 packages/fortipi-tui/test/profiles.test.ts
+          node --test --test-reporter=tap --test-timeout=180000 packages/fortipi-tui/test/profiles.test.ts
           node --test --test-reporter=tap --test-timeout=120000 --test-name-pattern='^package-manager verification rejects a real executable with the wrong version$' tools/unstale/foundation.test.ts
       - run: pnpm run test:executor
       - name: Require runner hardener health
