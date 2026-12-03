@@ -370,11 +370,25 @@ async function seedCanary(input: {
     diagnostic?.("subscription-ready");
     const admission = await submit();
     diagnostic?.("submitted");
-    await until(() =>
-      events.some(
-        (event) => event.type === "approval.requested" && event.taskId === admission.taskId,
-      ),
-    );
+    try {
+      await until(() =>
+        events.some(
+          (event) => event.type === "approval.requested" && event.taskId === admission.taskId,
+        ),
+      );
+    } catch (error) {
+      const task = await client.tasks.get(admission.taskId);
+      diagnostic?.(`approval-missing-task-${task.status.state}`);
+      if (task.status.state === "waiting")
+        diagnostic?.(`approval-missing-task-waiting-${task.status.reason}`);
+      const snapshot = await client.conversations.get(conversationId);
+      diagnostic?.(`approval-missing-conversation-${snapshot.conversation.taskState.state}`);
+      if (snapshot.conversation.taskState.state === "waiting")
+        diagnostic?.(
+          `approval-missing-conversation-waiting-${snapshot.conversation.taskState.reason}`,
+        );
+      throw error;
+    }
     diagnostic?.("approval-event");
     const requested = events.filter((event) => event.type === "approval.requested");
     assert.equal(
