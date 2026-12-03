@@ -262,6 +262,11 @@ export async function keyboardTui(
 /** Actual installed processes/OS PTY, same application role and public tree
  * protocol as the independent Python processes. No controller/SDK injection. */
 export async function keyboardTreeTui(installed: Installed, port: PublicTreeCanaryPort) {
+  const progress = (stage: string) =>
+    process.stderr.write(
+      `${JSON.stringify({ diagnostic: "installed-tree-tui-progress", stage })}\n`,
+    );
+  progress("profile");
   const { role, client } = port,
     [rootA, rootB] = role.roots;
   const profile = await tuiProfile(installed, role);
@@ -313,8 +318,10 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
   }
   try {
     pty = launchPty();
+    progress("initial-online");
     await pty.wait((s) => s.includes("online") && s.includes("focus composer"));
     pty.write(`/tree ${rootA} ${rootB}\r`);
+    progress("roots-online");
     await pty.wait((s) => s.includes("tree online") && s.includes(rootA) && s.includes(rootB));
     pty.write("\u001b[Z");
     pty.write(`/tree-actions ${publicTreeActions.join(",")}\r`);
@@ -323,10 +330,12 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
         s.includes("tree online") && s.includes("Requested actions:") && s.includes("trees.launch"),
     );
     pty.write(`/focus ${rootA}\r`);
+    progress("root-focus");
     await pty.wait((s) => s.includes(`Focused node: ${rootA}`) && s.includes("focus composer"));
     const oldIds = new Set((await snapshot(rootA)).nodes.map((n) => n.nodeId));
     pty.write("/launch seed1010-tui-tree-child\r");
     let child: TreeNode | undefined;
+    progress("child-open");
     await until(async () => {
       const candidates = (await snapshot(rootA)).nodes.filter(
         (n) => n.parentId === rootA && !oldIds.has(n.nodeId),
@@ -344,6 +353,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     await pty.wait((s) => s.includes(`Focused node: ${child!.nodeId}`));
     pty.write("/launch seed1010-tui-tree-grandchild\r");
     let grand: TreeNode | undefined;
+    progress("grandchild-open");
     await until(async () => {
       const candidates = (await snapshot(rootA)).nodes.filter((n) => n.parentId === child!.nodeId);
       assert.equal(candidates.length <= 1, true);
@@ -371,6 +381,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     assert.equal((await node(grand.nodeId, rootA)).state, "open");
     const beforeRestart = (await snapshot(rootA)).nodes.map((n) => n.nodeId).sort();
     pty = launchPty();
+    progress("restart-restored");
     await pty.wait(
       (s) => s.includes("tree online") && s.includes(`Focused node: ${grand!.nodeId}`),
     );
@@ -388,17 +399,21 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
         ),
         "Fresh installed process must retain the original scoped intent/receipt identities",
       );
+    progress("python-tree-start");
     const python = await pythonTrees(port, async (request, captured, replyPython) => {
+      progress("python-request");
       assert.equal(request.nodeId, captured.nodeId);
       const page = await snapshot(rootA);
       assert.equal(page.pending.length, 1);
       assert.equal(page.pending[0]!.requestId, request.requestId);
       pty!.write("/tree-prompts\r");
+      progress("python-prompts-list");
       await pty!.wait(
         (s) =>
           s.includes("tree-prompts") && s.includes("focus list") && s.includes(captured.nodeId),
       );
       pty!.write("\r");
+      progress("python-prompt-detail");
       await pty!.wait(
         (s) =>
           s.includes(request.objectId) &&
@@ -408,9 +423,11 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
           s.includes("expiresAt"),
       );
       pty!.write("\u001b[Z");
+      progress("python-composer");
       await pty!.wait((s) => s.includes("focus composer"));
       const competing = replyPython();
       pty!.write(`/tree-reply ${request.requestId} reject\r`);
+      progress("python-reply-race");
       const outcome = await competing;
       if (outcome.denied === undefined) {
         assert.ok(outcome.receipt);
@@ -425,6 +442,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
         await pty!.wait((s) => s.includes(`reply accepted for ${captured.nodeId}`));
       }
       pty!.write(`/focus ${captured.nodeId}\r`);
+      progress("python-feedback");
       await pty!.wait(
         (s) => s.includes(`Focused node: ${captured.nodeId}`) && s.includes("feedback"),
       );
@@ -436,11 +454,13 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
         fullApprovalContextReviewed: true,
       };
     });
+    progress("python-tree-complete");
     assert.equal((await node(child.nodeId, rootA)).state, "open");
     assert.equal((await node(grand.nodeId, rootA)).state, "open");
     pty.write(`/focus ${child.nodeId}\r`);
     await pty.wait((s) => s.includes(`Focused node: ${child!.nodeId}`));
     pty.write("/close-tree\r");
+    progress("close-confirmation");
     await pty.wait(
       (s) => s.includes(`Close subtree ${child!.nodeId}`) && s.includes("No close has been sent"),
     );
@@ -453,12 +473,14 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     pty.write(`/focus ${rootB}\r`);
     await pty.wait((s) => s.includes(`Focused node: ${rootB}`));
     pty.write(`${confirmation[0]}\r`);
+    progress("subtree-closed");
     await closed(child.nodeId, rootA);
     await closed(grand.nodeId, rootA);
     assert.equal((await snapshot(rootA)).root.state, "open");
     assert.equal((await snapshot(rootB)).root.state, "open");
     const screenSha256 = await pty.screenDigest();
     pty.write("/detach\r");
+    progress("detached");
     await pty.wait((s) => s.includes("tree offline"));
     pty.write("/quit\r");
     await pty.exit();
@@ -490,6 +512,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
       ],
     };
   } finally {
+    progress("cleanup");
     await pty?.dispose();
     const cleanup = await Promise.allSettled(
       role.roots.map(async (root) => {
