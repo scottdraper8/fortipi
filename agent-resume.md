@@ -2,7 +2,7 @@
 
 Goal ACTIVE through verified Cloudflare deployment and npm/GitHub publication. Read `AGENTS.md`, `.agent-docs/initial-prompt.md`, and `.agent-docs/testing-policy.md`. Preserve the original prompt and `.pi-deny`; never read or print secret values.
 
-Canonical integration worktree: `/Users/scott/.agents/fortipi-v010-goal-01a1c73a/worktrees/v010-integration-20261130`. Branch `big-build/fortipi-v0-1-0/integration` currently ends at `c4441f0` after:
+Canonical integration worktree: `/Users/scott/.agents/fortipi-v010-goal-01a1c73a/worktrees/v010-integration-20261130`. Branch `big-build/fortipi-v0-1-0/integration` contains:
 
 - `7f6a953` — generic exact security-override/exception policy, direct tar 8.1.0 API migration, ordinary ws 8.23.1 resolution, exact Miniflare override, tracked node-gyp tar 7 exception, `.pi-deny` migration.
 - `c4441f0` — independently reviewed nested ticket-ceiling enforcement.

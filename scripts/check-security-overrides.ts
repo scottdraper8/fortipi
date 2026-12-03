@@ -599,12 +599,19 @@ function githubApi(url: string): string {
     .replace("https://github.com/", "https://api.github.com/repos/")
     .replace("/pull/", "/pulls/");
 }
+export function githubRequestHeaders(token = process.env.GITHUB_TOKEN): Record<string, string> {
+  return {
+    accept: "application/vnd.github+json",
+    "user-agent": "fortipi-security-policy",
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  };
+}
 async function checkTracking(policy: SecurityPolicy, fetchImpl: typeof fetch): Promise<void> {
   const records = [...policy.overrides, ...policy.exceptions];
   for (const record of records) {
     for (const url of [...record.upstreamTracking, record.localTracking]) {
       const response = await fetchImpl(githubApi(url), {
-        headers: { accept: "application/vnd.github+json", "user-agent": "fortipi-security-policy" },
+        headers: githubRequestHeaders(),
         signal: AbortSignal.timeout(30_000),
       });
       assert.ok(response.ok, `Tracking URL unavailable: ${url} (HTTP ${response.status})`);

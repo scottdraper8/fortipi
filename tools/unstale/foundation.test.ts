@@ -17,6 +17,7 @@ import { checkPins, json, manifestPaths, yaml } from "../../scripts/check-pins.t
 import {
   checkGovernedFindings,
   checkSecurityLock,
+  githubRequestHeaders,
   loadSecurityPolicy,
   parseSecurityPolicy,
   probeStaleOverride,
@@ -618,6 +619,15 @@ test("security override policy rejects expiry, changed findings and extra reacha
     /Exception reachability differs/,
   );
   assert.deepEqual(await loadSecurityPolicy(repository, new Date("2026-12-03T12:00:00Z")), policy);
+  assert.deepEqual(githubRequestHeaders(undefined), {
+    accept: "application/vnd.github+json",
+    "user-agent": "fortipi-security-policy",
+  });
+  assert.deepEqual(githubRequestHeaders("synthetic-token"), {
+    accept: "application/vnd.github+json",
+    "user-agent": "fortipi-security-policy",
+    authorization: "Bearer synthetic-token",
+  });
 });
 
 test("disposable stale probe uses exact pnpm arguments and preserves source inputs", async () => {
