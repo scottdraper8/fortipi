@@ -102,30 +102,30 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "8e40923c124628379f84f5936ef09c7e1e430e5d",
+        "commit": "f61f0fd2ef2577cfb6ba9ca62e9757a5ab0994d0",
         "version": "0.34.1",
         "paths": {
-          "packages/agents": "88818dc947e901ee0a54c8fda9fc8c9a5ca139cafe988bffe94958d4091fea8f",
+          "packages/agents": "221d74bc08dd987401e688ce33e5f916f553a0674cd1b362c885a9d3dd6126bc",
           "packages/agents/package.json": "2c465dee7db9fb6af68f534e69e428522d2a6c94ff0fb1d459f75b0f0c96274b",
           "docs/agents/harnesses/pi.md": "8e3dd9aef2b5cca607263e5634dd61b60009ed7e1a6aa1d52d57e82c0e293764"
         },
-        "sha256": "e66d5be2e5a6eb41476bf78c9823326fb90886fca07a8d9e7d24b24e43a04162"
+        "sha256": "6537cb100732c811f62513ccfe62d57d0197ee083d2811931eb576de261f2923"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T09:20:00.000Z",
-      "reviewNote": "Reviewed90a22d8..8e40923:675 commits,399 watched paths; compare API truncated at300, complete git diff used. Observed version0.34.1/8e40923 is not published agents0.34.1 tag9802cee, whose peers require Pi~1.6.1; tip peers/docs require~1.7.0. Published changes are Pi1.6.1 park shape plus pi-ai finish_reason/rawStopReason/onResponse/SSE. harness/pi implementation is identical across the interval; Lifecycle/WebSockets/retries/sql-error are identical through published9802cee. Lost-alarm restore and later Lifecycle/schema/wake edits are unreleased. Installed agents0.34.0 still matches Pi~1.6.0/archive40936009; advisories stop below0.3.10. No pin/code change; not runtime/release clearance."
+      "reviewedAt": "2026-12-03T10:35:00.000Z",
+      "reviewNote": "Reviewed90a22d8..f61f0fd: prior complete interval plus14 new commits/29 files. The new watched delta is confined to unreleased Chat/Think recovery, tool-answer replay, stop propagation and tests; packages/agents/package.json and docs/agents/harnesses/pi.md are byte-identical, and no harness/pi or Lifecycle path changes. Observed version stays0.34.1 and is still not published agents0.34.1 tag9802cee; installed agents0.34.0 remains Pi~1.6.0/archive40936009. FortiPi imports PiHarness/Lifecycle, not Chat/Think. No pin/code change; not runtime/release clearance."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "c4031cfac9e6cea7141c73dc2548c5c2eef301fd",
+        "commit": "01425a1ad43806773b2c1e2d99926d5545b4bbe3",
         "version": "1.7.0",
         "paths": {
           "packages/agent": "171b9c7717082d9f83789a59440c913565982aa22b67b31108bdd9a614ce7c94",
-          "packages/ai": "f477090bae6043e05ffc290515781680e8dec14ea56a07fe0d3a682cfd6493cf",
-          "packages/chord": "0ff5b3a114ab8e788ae46a267262f46837ce2377fe9f08a5f2cf69c19979e895",
+          "packages/ai": "d072dad00ca4345e5b7a6abca6d6b7a688a2726b4278dd940a77e6a28c8a16fe",
+          "packages/chord": "c2e8b7246b95346e47048f4cd37a535524b754e2e0de76b9eba5b2d3989f0ab2",
           "packages/codemode": "b61c7614b6e3ed8549d4173f2993b5522c4cc1b95df9135f776e4b0b6fd71dde",
           "packages/durable": "87135fb5d678e9e57a0c85820a0398e8f00b82ad86cc62b941ec76b0b151af08",
           "packages/env": "6846d144d1bf38179893e2ea583fa38903315cc4b448fcd1e682d93d13575505",
@@ -135,7 +135,7 @@
           "packages/tui": "e929a3d4b78db790ac3e2fa7b6188f52fffaa48724159ff5ba9978db71b92917",
           "packages/durable/package.json": "79bb436f0b1f0cbbd1c10d9e7a77f13f2ca6518ddf2f4a2ed91e4fd6faa2d79a"
         },
-        "sha256": "37e50c441307f2c18d4228a52ef5263a17b67b85e8172b0f4ea7de9b0e45ad6e"
+        "sha256": "68b061822369607539240874b3982fc5d39649366fcd6bb97c90f7862c5bb8cc"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T09:20:00.000Z",
-      "reviewNote": "Reviewed780bf31..c4031cf. Observed main says1.7.0 but is1250 commits after published v1.7.0/fb0fe823; full compare2103 commits and truncated, so this is bounded changelog/path review, not a blob audit. Published1.6.1 tags parks/wraps/onYield/beforeCompact/SignalState/CommitResult and renames transaction submit(tx) to admit; ordinary submit stays. FortiPi steering calls conversation.submit(tx) and watermark returns the original commit, so the family is not drop-in. Later main also requires FileSystem.flushDir and SqliteStorage schema3; Chord1.7 removes remote variants/protocol2. No advisory on pinned durable/ai/tui. Residual:1.6.0 pi-ai can rescan large Anthropic/Codex SSE quadratically, but the fix is not separable. Keep exact1.6.0 pins; no runtime clearance."
+      "reviewedAt": "2026-12-03T10:35:00.000Z",
+      "reviewNote": "Reviewed780bf31..01425a1. The prior bounded main review remains; the new c4031cf..01425a1 interval is50 commits with a GitHub300-file truncation, independently completed for all watched package trees from exact archives. Only packages/ai model catalog/provider/readme/tests and one Chord Linux-only watcher test changed; package manifests, durable, tui, schema, agent and other watched runtime trees are unchanged. New OpenCode model entries and classifier-image coverage are unadopted with exact1.6.0 pins. The published1.6.1 transaction/park family and later FileSystem.flushDir/SQLite3/Chord2 incompatibilities remain. No pin/code change; no runtime clearance."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -299,7 +299,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:35:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,19 +330,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Independent reviews passed; rootful and rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Pi1.7-tip is not a compatible upgrade: transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes remain unadopted. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
+        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip01425a1 changes only unadopted AI model catalog/provider surfaces and a Chord Linux-only test within the new interval; durable, TUI, schema and manifests are unchanged. Pi1.7-tip remains incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:35:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. PiHarness implementation is unchanged through the reviewed interval; later lost-alarm, schema, facet-wake and WebSocket edits are unreleased main. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
+        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. Reviewed tipf61f0fd adds unreleased Chat/Think recovery and stop handling only; package metadata, PiHarness docs/implementation and Lifecycle paths are unchanged in the new interval, and FortiPi does not import Chat/Think. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
