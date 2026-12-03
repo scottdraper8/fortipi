@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "67f842e8a21a9170d7a9f6da26697b015544be3a",
+        "commit": "22faa1b5dde13e29c073aa8dca17656788864e05",
         "version": "0.34.1",
         "paths": {
-          "packages/agents": "254bf433aaf5c43c210197e19772a6959d0eca758fdb33fda5506bf007ab06f8",
+          "packages/agents": "67e9fd4bd66c5f0e3802201bbcca8abd3ca0761cb7113bb83be57f81c15e6101",
           "packages/agents/package.json": "2c465dee7db9fb6af68f534e69e428522d2a6c94ff0fb1d459f75b0f0c96274b",
           "docs/agents/harnesses/pi.md": "8e3dd9aef2b5cca607263e5634dd61b60009ed7e1a6aa1d52d57e82c0e293764"
         },
-        "sha256": "be006ae8234b2cbdda677e2a17dad7414ac091519b4fc3342d8fd23f08e10b59"
+        "sha256": "2354852cd04cb8da8125b94dc8d0136288ebd0836ff3ff2b129ee8063e2f50ce"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T11:50:00.000Z",
-      "reviewNote": "Reviewedf61f0fd..67f842e:22 commits/31 files. Watched changes remain unreleased Chat hook/host recovery, dynamic-agent socket-broadcast exclusion, Think recovery and tests. The final four commits add duplicate-delivery completion handling only in chat/chat-host plus Chat/Think tests and docs. packages/agents/package.json and docs/agents/harnesses/pi.md are byte-identical; no harness/pi, Lifecycle, models/pi-ai or WebSockets path changes. FortiPi imports those unchanged surfaces and not Chat, dynamic-agents or Think. Installed agents0.34.0 remains Pi~1.6.0/archive40936009. No pin/code/runtime migration or release clearance."
+      "reviewedAt": "2026-12-03T13:06:00.000Z",
+      "reviewNote": "Reviewedf61f0fd..22faa1b:40 commits/59 files. Watched changes remain unreleased Chat/Think recovery, dynamic-agent socket-broadcast exclusion, agent-tool-parent replay/milestones and tests. The final two commits alter agent-tool-parent and Think harness only. packages/agents/package.json and docs/agents/harnesses/pi.md remain byte-identical, with no harness/pi, Lifecycle, models/pi-ai or WebSockets changes. FortiPi imports those unchanged surfaces and not Chat, dynamic-agents, agent-tool-parent or Think. Installed agents0.34.0 remains Pi~1.6.0/archive40936009. No pin/code/runtime migration or release clearance."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "833139f753058a683f6b30196010e879a91fdaae",
-        "version": "1.7.0",
+        "commit": "592bd978c77474dad234a82a9a9607ce8881456d",
+        "version": "1.8.0",
         "paths": {
-          "packages/agent": "171b9c7717082d9f83789a59440c913565982aa22b67b31108bdd9a614ce7c94",
-          "packages/ai": "d072dad00ca4345e5b7a6abca6d6b7a688a2726b4278dd940a77e6a28c8a16fe",
-          "packages/chord": "658fc7352789853c35471fe193ed47a2e498b4c31dce22b8ba2148879f7a4862",
-          "packages/codemode": "b61c7614b6e3ed8549d4173f2993b5522c4cc1b95df9135f776e4b0b6fd71dde",
-          "packages/durable": "7cb94d0c2d6b84011398432d20dd3389f8ae188451bf36242b8c669154b0a3e5",
-          "packages/env": "6846d144d1bf38179893e2ea583fa38903315cc4b448fcd1e682d93d13575505",
-          "packages/mcp": "aa7b8df2fd25d8cd33c61556cd41b217b6bb1c1001639c954bc0418305c19d28",
-          "packages/schema": "0a7357030826d0a682ddb55f3fce6360cb33f88c7c7dfc02bd4148256914d80a",
-          "packages/telemetry": "7a289c3cbf3302306830d352aa3de2479ab4f474a0803dfe92493877c2e3de3b",
-          "packages/tui": "e929a3d4b78db790ac3e2fa7b6188f52fffaa48724159ff5ba9978db71b92917",
-          "packages/durable/package.json": "79bb436f0b1f0cbbd1c10d9e7a77f13f2ca6518ddf2f4a2ed91e4fd6faa2d79a"
+          "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
+          "packages/ai": "487849dd3c49c80aeb9d74a1962ac3195b3d98782a0f6897d41e19402d4161ee",
+          "packages/chord": "a702da4f230f003923231ab086250876964e01f2f097a613ca10f989e5fcc214",
+          "packages/codemode": "4aa649f0c4dc6386b7747d75c7e49c21a79746a66ad7277f6ba97a58142c7bee",
+          "packages/durable": "9ce0cfd4ad7d55187aa77840ff1172056864622e81b08d34ba8e8f61adedb1b8",
+          "packages/env": "2123d9d20cc9e6cca85b7b87f37563daac2f3f8566484f05f80a4b06530c9b99",
+          "packages/mcp": "7851f97cda5a43fb846e07d97d01dcad0f801006ea64a6d980c16cf0e10ed9b0",
+          "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
+          "packages/telemetry": "c6ac98b0c33b1baf3c8f91c8216001ad018f402d58db8a18334d1b01681d2019",
+          "packages/tui": "28f7478cadfb57ba1f8f8b03fc36f41607e5562553a32974b6434a0aa0780e9a",
+          "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "ef6c3d6374de82ee59acb7733811646f4e741c8d1ecf7fd6a6c59703ba8e3f6c"
+        "sha256": "a0dbe137e97d3e1c78c5961e3536aed7c8e2b57335a8b0a7e3d03e67f50c4b8f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T11:50:00.000Z",
-      "reviewNote": "Reviewed01425a1..833139f:50 commits. Aggregate Chord and Durable hashes change only because tests, test support and vitest configuration changed; no production source or package manifest in any watched Pi package changed. The interval otherwise changes p2/p3/p4 applications, docs, tests and coding-agent metadata. Exact Pi1.6.0 pins and archive identities remain; published1.6.1 transaction/park forms and later FileSystem.flushDir/SQLite3/Chord2 incompatibilities remain unadopted. Test timeout refactors do not establish FortiPi runtime behavior. No pin/code migration or release clearance."
+      "reviewedAt": "2026-12-03T13:08:00.000Z",
+      "reviewNote": "Reviewed01425a1..592bd97 through release1.8.0 and three later commits. Release1.8 changes watched package manifests/CHANGELOGs to1.8.0 and exact intra-family dependencies, adds Baseten AI models, and formalizes the already-known required FileSystem.flushDir break. The post-release watched change adds post-quantum TLS negotiation to pi-env's Rust daemon only; FortiPi has no direct pi-env pin or daemon adoption. Exact Pi1.6.0 pins and archive identities remain. Pi1.7/1.8 transaction, flushDir, SQLite3, Chord2 and env-daemon changes are incompatible or unqualified and unadopted. The final Chord change is remote-reference GC test diagnostics only. No pin/code migration or release clearance."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "2e19c17f9f2a160ff19b698b4a06b79aea3a2b00",
+        "commit": "cfbe40cbc8985b6da0df53ae2e06d7e796ba7479",
         "version": "4.170.0",
         "paths": {
-          "packages/wrangler": "cfaf90e7e45f8cf2e7d56891e0874b1bb070e80e6149837d29748a89627722e7",
+          "packages/wrangler": "71e5534f364b6689792b164e5683958e6eff32edbdb0989f27fcd6e3adbe5daa",
           "packages/wrangler/package.json": "847656c71227e6d4f6c47dbd1c3749ab69245251c712969ba28a396ecb7d295e"
         },
-        "sha256": "2f16b157b001daeff01e32acfc705d4d15e6149718bd18bbf2a4461a704f3085"
+        "sha256": "c6df5398d6910d3dc92c2e83b106f6200d4edade2ff20dc4a4a9995117beda79"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
       },
-      "reviewedAt": "2026-12-03T09:20:00.000Z",
-      "reviewNote": "Reviewedb007991..2e19c17. Baseline b007991 shipped in4.167 while manifest said4.166; observed2e19c17 says4.170 but is14 commits after published b1e0183. Installed pin stays4.168.0 at4dff55a with workerd1.20261123.1, miniflare5.20261123.1-beta and patch e27e97d7. Published4.167-4.170 default-date/workerd bumps do not apply because FortiPi sets2026-11-10. Config has no images.url_transformations, D1, OIDC or RealtimeKit; container builds remain linux/amd64; billing:write is already in4.168. Wrangler advisories do not affect4.168. Do not adopt4.170 or unpublished main. No deploy/config migration; existing patch and closure limits remain."
+      "reviewedAt": "2026-12-03T13:01:00.000Z",
+      "reviewNote": "Reviewedb007991..cfbe40c. The final delta after2e19c17 adds only an OIDC-token remote-binding E2E fixture; package metadata and production source are unchanged. Baseline b007991 shipped in4.167 while manifest said4.166; observedcfbe40c says4.170 but remains after published b1e0183. Installed pin stays4.168.0 at4dff55a with workerd1.20261123.1, miniflare5.20261123.1-beta and patch e27e97d7. Published4.167-4.170 default-date/workerd bumps do not apply because FortiPi sets2026-11-10. Config has no images.url_transformations, D1, OIDC or RealtimeKit. Do not adopt4.170 or unpublished main. No deploy/config migration."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -299,7 +299,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T11:50:00.000Z",
+        "basisReviewedAt": "2026-12-03T13:08:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,19 +330,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip833139f changes watched Chord and Durable identities only through tests, test support and vitest configuration; watched production source and manifests are unchanged. Pi1.7-tip remains incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
+        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip592bd97 releases1.8.0 with package version/dependency bumps, Baseten models and the already-known required FileSystem.flushDir break, then adds unadopted post-quantum TLS only to pi-env's daemon and Chord test diagnostics only; the final intervals add no new Durable/Chord production implementation. Pi1.7/1.8 remain incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T11:50:00.000Z",
+        "basisReviewedAt": "2026-12-03T13:06:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. Reviewed tip67f842e changes unreleased Chat, dynamic-agent socket broadcast, Think recovery and tests only; package metadata, PiHarness docs/implementation, Lifecycle, models/pi-ai and WebSockets paths are unchanged, and FortiPi imports none of the changed modules. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
+        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. Reviewed tip22faa1b changes unreleased Chat, dynamic-agent socket broadcast, agent-tool-parent replay, Think recovery and tests only; package metadata, PiHarness docs/implementation, Lifecycle, models/pi-ai and WebSockets paths are unchanged, and FortiPi imports none of the changed modules. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
@@ -363,7 +363,7 @@
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
+        "basisReviewedAt": "2026-12-03T13:01:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -394,7 +394,7 @@
             "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
           }
         ],
-        "limitation": "Wrangler cohort a62b2d ACK: pinned4.168.0, Miniflare5.20261123.1-beta, types5.20261124.2, workerd1.20261123.1, utils0.57.0, Undici7.30.2 and patch e27 source facts remain exact. The lock now resolves safe ws8.23.1 through one exact Miniflare override with live/stale checks; node-gyp tar7 is an exact tracked exception while FortiPi uses tar8. Reviewed Wrangler4.167-4.170 and workerd/docs tips require no date, flag or deploy migration for explicit date2026-11-10. No direct Miniflare class-list caller or current-config Images/D1/OIDC/RealtimeKit path exists. Source notices now fully decompress before tar8 extraction; rootful/rootless Linux proof passed and the rootless release identity is bound. Hosted/Paid/provider/deployed/publication and final consumer notice/provenance acceptance remain open."
+        "limitation": "Wrangler cohort a62b2d ACK: pinned4.168.0, Miniflare5.20261123.1-beta, types5.20261124.2, workerd1.20261123.1, utils0.57.0, Undici7.30.2 and patch e27 source facts remain exact. The lock now resolves safe ws8.23.1 through one exact Miniflare override with live/stale checks; node-gyp tar7 is an exact tracked exception while FortiPi uses tar8. Reviewed Wrangler4.167-4.170 through tipcfbe40c and workerd/docs tips require no date, flag or deploy migration for explicit date2026-11-10; the final Wrangler delta is OIDC remote-binding E2E-only. No direct Miniflare class-list caller or current-config Images/D1/OIDC/RealtimeKit path exists. Source notices now fully decompress before tar8 extraction; rootful/rootless Linux proof passed and the rootless release identity is bound. Hosted/Paid/provider/deployed/publication and final consumer notice/provenance acceptance remain open."
       }
     }
   }
