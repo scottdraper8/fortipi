@@ -1452,7 +1452,7 @@ export class TestAgentSession extends AgentSession {
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("");
-        if (content === expectedContent) {
+        if (content.includes(expectedContent)) {
           if (!invoked) {
             invoked = true;
             return fauxAssistantMessage(fauxToolCall("fortipi_dispatch", argumentsValue), {

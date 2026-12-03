@@ -52,6 +52,7 @@ test("targeted faux dispatch survives an unrelated model turn", { timeout: 60000
       capabilities: ["javascript"],
     };
     const content = "targeted-dispatch";
+    const wrappedContent = `Current public input:\n${content}\nProcess it exactly once.`;
     const probe = `/__test/agents/${agent.body.agentId}`;
     assert.equal((await harness.api(`${probe}/targeted-tool`, { dispatch, content })).status, 200);
     const send = (conversationId: string, message: string, clientRequestId: string) =>
@@ -71,7 +72,7 @@ test("targeted faux dispatch survives an unrelated model turn", { timeout: 60000
       (conversation) => conversation.modelCalls >= 1,
     );
     assert.ok(noiseInspection.modelCalls < 100, JSON.stringify(noiseInspection));
-    const admission = await send(target.body.conversationId, content, crypto.randomUUID());
+    const admission = await send(target.body.conversationId, wrappedContent, crypto.randomUUID());
     assert.equal(admission.status, 202, JSON.stringify(admission.body));
     const inspection = await eventuallyModelled(
       async () =>
