@@ -1305,6 +1305,14 @@ export class TestAgentSession extends AgentSession {
         await this.queueTool(await request.text());
         return Response.json({ queued: true });
       }
+      if (action === "targeted-tool") {
+        const input = (await request.json()) as {
+          dispatch: D.JsonObject;
+          content: string;
+        };
+        await this.queueTargetedTool(input.dispatch, input.content);
+        return Response.json({ queued: true });
+      }
       if (action === "tool-state")
         return Response.json(await this.toolState(url.searchParams.get("cid") ?? ""));
       if (action === "job-diagnostics")
@@ -1425,6 +1433,39 @@ export class TestAgentSession extends AgentSession {
       }),
       fauxAssistantMessage("tool-settled"),
     ]);
+  }
+  async queueTargetedTool(argumentsValue: D.JsonObject, expectedContent: string) {
+    await this.lifecycle.start();
+    await this.pi.pi();
+    if (!this.faux) throw new Error("Faux provider unavailable");
+    if (!expectedContent || expectedContent.length > 65536)
+      throw new Error("Invalid targeted tool content");
+    let invoked = false;
+    this.faux.setResponses(
+      Array.from({ length: 100 }, () => async (context) => {
+        const last = context.messages.filter((message) => message.role === "user").at(-1);
+        const content = !last
+          ? "input"
+          : typeof last.content === "string"
+            ? last.content
+            : last.content
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("");
+        if (content === expectedContent) {
+          if (!invoked) {
+            invoked = true;
+            return fauxAssistantMessage(fauxToolCall("fortipi_dispatch", argumentsValue), {
+              stopReason: "toolUse",
+            });
+          }
+          return fauxAssistantMessage("tool-settled");
+        }
+        return fauxAssistantMessage(
+          content === "large-answer" ? "x".repeat(102400) : `answer:${content}`,
+        );
+      }),
+    );
   }
   async failNextModel() {
     await this.lifecycle.start();
@@ -2350,7 +2391,7 @@ export default {
     )
       return env.CONTROL_PLANE.getByName("control").fetch(request);
     const match =
-      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
+      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|targeted-tool|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
         url.pathname,
       );
     if (match) {

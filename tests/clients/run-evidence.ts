@@ -916,10 +916,14 @@ export async function runEvidence(
                 })),
               },
               mode: "local",
-              prepareDispatch: async (dispatch) => {
+              prepareDispatch: async (dispatch, content) => {
                 assert.equal(
-                  (await runtime.api(`/__test/agents/${state.agent.agentId}/tool`, dispatch))
-                    .status,
+                  (
+                    await runtime.api(`/__test/agents/${state.agent.agentId}/targeted-tool`, {
+                      dispatch,
+                      content,
+                    })
+                  ).status,
                   200,
                 );
               },

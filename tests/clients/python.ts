@@ -42,7 +42,10 @@ export interface PublicTreeCanaryPort {
     child: TreeNode,
     diagnostic?: (stage: string) => void,
   ): ReturnType<typeof childRecoveryCanary>;
-  prepareDispatch(dispatch: ReturnType<typeof childRecoveryCanary>["dispatch"]): Promise<void>;
+  prepareDispatch(
+    dispatch: ReturnType<typeof childRecoveryCanary>["dispatch"],
+    content: string,
+  ): Promise<void>;
   releaseLocalCompletion?(): Promise<void>;
 }
 
@@ -170,7 +173,7 @@ export async function pythonTrees(
     }
     const canary = port.canary(childA, (stage) => progress(`canary-${stage}`));
     const inputEventFloor = (await client.conversations.get(childA.nodeId)).lastEventSeq;
-    await port.prepareDispatch(canary.dispatch);
+    await port.prepareDispatch(canary.dispatch, canary.body.content);
     progress("canary-armed");
     const originalNode = structuredClone(childA),
       originalId = canary.body.clientRequestId;
@@ -260,7 +263,7 @@ export async function pythonTrees(
       "Fresh process retries only the original explicit operation and receipt",
     );
     const interruptedCanary = port.canary(childB, (stage) => progress(`interrupted-${stage}`));
-    await port.prepareDispatch(interruptedCanary.dispatch);
+    await port.prepareDispatch(interruptedCanary.dispatch, interruptedCanary.body.content);
     const held = await interruptedCanary.seed(async () => {
       const r = await command(
         b,
