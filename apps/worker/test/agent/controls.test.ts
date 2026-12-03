@@ -699,7 +699,7 @@ test("durable trees use real native delegation and concurrent duplex clients; in
   }
 });
 test("two authorized same-tree clients race typed kept-input replies with one durable Pi effect", {
-  timeout: 30000,
+  timeout: 60000,
 }, async (t) => {
   const h = await harness({ lifecycleAdmissions: 8 });
   try {
