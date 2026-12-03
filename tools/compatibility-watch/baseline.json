@@ -288,18 +288,18 @@
         "packages": "1ef4a14ec11880ef6f96c94a1754b2d4158108ff"
       },
       "image": {
-        "sourceCommit": "121dda16792a81d4756e597b395a9f287b8e10d3",
-        "metadataSha256": "2d1a6e93954be4fbd22b6365299c7ffb13abff5fe7a2b037b16fdf15932c3b9f",
-        "builtManifestDigest": "sha256:365a230731fc7b82dd3755be992b43c3076884dfcdef81eaac34d8101130618d",
-        "sourceKitSha256": "4312309f85325c23c422b081c2c81b78e36493d2567deb7c66670284b2eabc40"
+        "sourceCommit": "69d7a888bc891c4c5bd54ad3d1fc78427c604244",
+        "metadataSha256": "e91c51e3e6e02cb445e0e7408e5cf2d0d9441b98889ae6a95938f6b7913c26fc",
+        "builtManifestDigest": "sha256:705df3f10ecdf30e54c862bbd8d067c7eb9faf7e449235373b223fa618b0d7a6",
+        "sourceKitSha256": "cacfbf89c0a283d4d5f8f5447860743beabc31429931e480e914dd0ca47fbfc9"
       }
     },
-    "cohortSha256": "f90eb0659b8a4e85ab6894c3d5b890720e21ab6ce862762a4dac98e46b772828",
+    "cohortSha256": "a62b2d34968d8397475f17f63e8b5debd99aac4a7c027520a907e88897032c3b",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,24 +330,24 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort f90eb0 ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Independent reviews passed; tar8 source-notice extraction now awaits complete xz decompression before parsing and still requires authenticated source hashes and exact notice inventory. Pi1.7-tip is not a compatible upgrade: transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes remain unadopted. No runtime repair or native/hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
+        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Independent reviews passed; rootful and rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Pi1.7-tip is not a compatible upgrade: transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes remain unadopted. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort f90eb0 ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. PiHarness implementation is unchanged through the reviewed interval; later lost-alarm, schema, facet-wake and WebSocket edits are unreleased main. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, native/hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
+        "limitation": "Agents/Lifecycle cohort a62b2d ACK: installed agents0.34.0 archive/source facts remain exact and compatible with Pi~1.6.0. Generic security policy, tar8 source-notice handling and nested ticket ceilings change surrounding lock/Worker bytes, not Agents package authority; rootful/rootless image proof passed, while the rootless release identity binds that surrounding image cohort. Published0.34.1 requires Pi~1.6.1 and tip docs require~1.7.0; neither is a valid isolated bump. PiHarness implementation is unchanged through the reviewed interval; later lost-alarm, schema, facet-wake and WebSocket edits are unreleased main. No lifecycle or SQLite migration is identified. Local admission/rearm assertions are bounded evidence only; dropped-wake repair, eviction/recovery, hosted/Paid/provider/deployed behavior and current-candidate acceptance remain required."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/computer/-/computer-0.11.4.tgz",
@@ -358,12 +358,12 @@
             "sha256": "2df412cef0d8359ce190e34d5f0962209019667af393b7703c3f93aa7f4ce27a"
           }
         ],
-        "limitation": "Computer/FUSE cohort f90eb0 ACK: exact Computer0.11.4 client archive/source facts, image metadata/source-kit identity and FUSE/workspace/device contracts remain unchanged. The reviewed same-version main additions are unpublished detach/pause/routed-CA and text changes; computerd, container backend, FUSE/native ABI and package manifests do not change. FortiPi uses egress none, onInterrupt fail and no detach. Tar8 notice extraction changes source-kit preparation only and remains hash/inventory checked; Linux rootless proof must establish the new path. No source/config/image migration is identified. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance, cloud Linux/Paid and deployed workspace continuity remain release gates."
+        "limitation": "Computer/FUSE cohort a62b2d ACK: exact Computer0.11.4 client archive/source facts and FUSE/workspace/device contracts remain unchanged; authenticated rootless release-image metadata/source-kit/manifest identity is bound, and paired rootful proof passed. The reviewed same-version main additions are unpublished detach/pause/routed-CA and text changes; computerd, container backend, FUSE/native ABI and package manifests do not change. FortiPi uses egress none, onInterrupt fail and no detach. Tar8 notice extraction changes source-kit preparation only and passed hash/inventory-checked Linux proof. No source/config/image migration is identified. Daemon/FUSE ABI, replacement/relink, device synchronization, final candidate legal/provenance, cloud Paid and deployed workspace continuity remain release gates."
       },
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T09:28:00.000Z",
+        "basisReviewedAt": "2026-12-03T10:20:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -394,7 +394,7 @@
             "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
           }
         ],
-        "limitation": "Wrangler cohort f90eb0 ACK: pinned4.168.0, Miniflare5.20261123.1-beta, types5.20261124.2, workerd1.20261123.1, utils0.57.0, Undici7.30.2 and patch e27 source facts remain exact. The lock now resolves safe ws8.23.1 through one exact Miniflare override with live/stale checks; node-gyp tar7 is an exact tracked exception while FortiPi uses tar8. Reviewed Wrangler4.167-4.170 and workerd/docs tips require no date, flag or deploy migration for explicit date2026-11-10. No direct Miniflare class-list caller or current-config Images/D1/OIDC/RealtimeKit path exists. Source notices now fully decompress before tar8 extraction; Linux image proof remains required. Native/runtime/Windows/hosted/Paid/provider/deployed/publication and final consumer notice/provenance acceptance remain open."
+        "limitation": "Wrangler cohort a62b2d ACK: pinned4.168.0, Miniflare5.20261123.1-beta, types5.20261124.2, workerd1.20261123.1, utils0.57.0, Undici7.30.2 and patch e27 source facts remain exact. The lock now resolves safe ws8.23.1 through one exact Miniflare override with live/stale checks; node-gyp tar7 is an exact tracked exception while FortiPi uses tar8. Reviewed Wrangler4.167-4.170 and workerd/docs tips require no date, flag or deploy migration for explicit date2026-11-10. No direct Miniflare class-list caller or current-config Images/D1/OIDC/RealtimeKit path exists. Source notices now fully decompress before tar8 extraction; rootful/rootless Linux proof passed and the rootless release identity is bound. Hosted/Paid/provider/deployed/publication and final consumer notice/provenance acceptance remain open."
       }
     }
   }
