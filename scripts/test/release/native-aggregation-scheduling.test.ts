@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { repository, tests } from "../../build-workspaces.ts";
+import { repository, SOURCE_TEST_CONCURRENCY, tests } from "../../build-workspaces.ts";
 
 const gates = "scripts/test/release/gates.test.ts";
 const renderer = "packages/fortipi-tui/test/views.test.ts";
@@ -74,7 +74,7 @@ function runner(directory: string, advance = 2000) {
       const files = plain.slice(4);
       assert.deepEqual(
         concurrency,
-        files.length > 1 ? [`--test-concurrency=${availableParallelism()}`] : [],
+        files.length > 1 ? [`--test-concurrency=${SOURCE_TEST_CONCURRENCY}`] : [],
       );
       assert.deepEqual(plain.slice(0, 4), [
         "--require",
@@ -99,6 +99,7 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
 }, async () => {
   const f = await fixture();
   try {
+    assert.ok(SOURCE_TEST_CONCURRENCY >= 1 && SOURCE_TEST_CONCURRENCY <= 4);
     const r = runner(f.directory);
     // Overlapping roots cannot duplicate a selected file; the arbitrary spec is discovered normally.
     await tests([...roots, "tests/clients"], true, 10_000, {

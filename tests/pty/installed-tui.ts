@@ -324,7 +324,10 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     progress("roots-online");
     await pty.wait((s) => s.includes("tree online") && s.includes(rootA) && s.includes(rootB));
     pty.write("\u001b[Z");
+    progress("actions-composer");
+    await pty.wait((s) => s.includes("focus composer"));
     pty.write(`/tree-actions ${publicTreeActions.join(",")}\r`);
+    progress("actions-requested");
     await pty.wait(
       (s) =>
         s.includes("tree online") && s.includes("Requested actions:") && s.includes("trees.launch"),
