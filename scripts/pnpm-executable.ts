@@ -92,12 +92,13 @@ export async function pnpmExecutable(
 export async function verifyPnpmExecutable(
   executable: string,
   env: NodeJS.ProcessEnv = process.env,
+  argumentPrefix: string[] = [],
 ): Promise<string> {
   // pnpm can switch engines from a project's packageManager before printing its
   // version. Probe outside that project so an old bootstrap cannot mask itself.
   const cwd = await mkdtemp(resolve(tmpdir(), "fortipi-pnpm-version-"));
   try {
-    const version = await promisify(execFile)(executable, ["--version"], {
+    const version = await promisify(execFile)(executable, [...argumentPrefix, "--version"], {
       cwd,
       env,
       timeout: 30_000,

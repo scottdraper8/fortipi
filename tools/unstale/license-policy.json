@@ -2049,6 +2049,17 @@
         }
       ]
     },
+    "tar@8.1.0": {
+      "source": "https://github.com/isaacs/node-tar/tree/d91968321ecaed7a2d014465a919a16898beb627",
+      "evidence": "Official pacote and Sigstore verify npm publish/SLSA, trusted roots, Fulcio/SCT and Merkle inclusion/signed checkpoint. Exact compressed subject, certificate/source commit and original legal texts reviewed for the fixed cutoff; no reproducible-build or native-image claim.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md",
+          "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004",
+          "url": "https://raw.githubusercontent.com/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md"
+        }
+      ]
+    },
     "undici@8.13.1": {
       "source": "https://github.com/nodejs/undici/tree/2d30c323d2fd0906e2339beac8a8e7c360eb6445",
       "evidence": "Official pacote and Sigstore verify npm publish/SLSA, trusted roots, Fulcio/SCT and Merkle inclusion/signed checkpoint. Exact compressed subject, certificate/source commit and original legal texts reviewed for the fixed cutoff; no reproducible-build or native-image claim.",

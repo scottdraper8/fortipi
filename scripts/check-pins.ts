@@ -4,6 +4,11 @@ import { readFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { parse, parseAllDocuments } from "yaml";
 import { filesBelow, projects, repository } from "./build-workspaces.ts";
+import {
+  checkGovernedFindings,
+  loadSecurityPolicy,
+  type SecurityPolicy,
+} from "./check-security-overrides.ts";
 import { dependencyPatches } from "./dependency-patches.ts";
 import { assertRunnerHardeningPolicy } from "./runner-hardening-policy.ts";
 
@@ -150,14 +155,29 @@ const requiredHooks = [
 
 /** Data validation only. The caller supplies actual current source/lock hashes;
  * no receipt field can suppress the remaining full policy/graph checks. */
+function advisoryFindings(values: string[]): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  for (const finding of values) {
+    const separator = finding.lastIndexOf(": ");
+    assert.ok(separator > 0, `Invalid advisory finding: ${finding}`);
+    const identity = finding.slice(0, separator);
+    const existing = result[identity] ?? [];
+    existing.push(finding.slice(separator + 2));
+    result[identity] = existing;
+  }
+  for (const values of Object.values(result)) values.sort();
+  return result;
+}
+
 export function reviewedAdvisory(
   review: SupplyChain,
   retained: unknown,
   inputs: { reviewSha256: string; locks: Record<string, string> },
+  policy: SecurityPolicy,
   now = Date.now(),
 ): SupplyChain["advisory"] {
   assert.equal(review.format, 1);
-  assert.deepEqual(review.advisory.findings, [], "Unresolved security advisories");
+  checkGovernedFindings(policy, advisoryFindings(review.advisory.findings));
   let advisory = review.advisory;
   if (retained !== undefined) {
     assert.ok(
@@ -180,7 +200,7 @@ export function reviewedAdvisory(
       assert.equal(fresh.locks?.[path], expected, `Fresh advisory review input changed: ${path}`);
     advisory = fresh.advisory;
   }
-  assert.deepEqual(advisory.findings, [], "Unresolved security advisories");
+  checkGovernedFindings(policy, advisoryFindings(advisory.findings));
   const age = now - Date.parse(advisory.checkedAt);
   assert.ok(
     age >= -60_000 && age <= 86_400_000,
@@ -191,6 +211,7 @@ export function reviewedAdvisory(
 export async function checkPins(root = repository, retainedReview?: unknown): Promise<void> {
   await dependencyPatches(root, true);
   const review = await json<SupplyChain>(root, "tools/unstale/supply-chain.json");
+  const securityPolicy = await loadSecurityPolicy(root);
   let fresh = retainedReview;
   if (fresh === undefined) {
     try {
@@ -210,7 +231,7 @@ export async function checkPins(root = repository, retainedReview?: unknown): Pr
       "tools/unstale/pnpm-lock.yaml": await hash("tools/unstale/pnpm-lock.yaml"),
     },
   };
-  const advisory = reviewedAdvisory(review, fresh, advisoryInputs);
+  const advisory = reviewedAdvisory(review, fresh, advisoryInputs, securityPolicy);
   const manifests = new Map<string, Manifest>();
   for (const path of manifestPaths) {
     const manifest = await json<Manifest>(root, path);
@@ -264,7 +285,11 @@ export async function checkPins(root = repository, retainedReview?: unknown): Pr
       "packageExtensions",
     ])
       assert.equal(policy[key], undefined, `Forbidden policy override: ${key}`);
-    assert.equal(policy.overrides, undefined, "Unreviewed runtime override");
+    const reviewedOverrides = Object.fromEntries(
+      securityPolicy.overrides.map(({ selector, target }) => [selector, target]),
+    );
+    if (prefix) assert.equal(policy.overrides, undefined, "Tool lock overrides are forbidden");
+    else assert.deepEqual(policy.overrides, reviewedOverrides, "Unreviewed runtime override");
     const approvals = policy.allowBuilds as Record<string, boolean>;
     assert.ok(approvals && typeof approvals === "object");
     for (const [id, allowed] of Object.entries(approvals)) {
@@ -279,7 +304,8 @@ export async function checkPins(root = repository, retainedReview?: unknown): Pr
         );
     }
     const lock = await yaml<Lock>(root, `${prefix}pnpm-lock.yaml`);
-    assert.equal(lock.overrides, undefined, "Runtime overrides forbidden in lock");
+    if (prefix) assert.equal(lock.overrides, undefined, "Tool lock overrides are forbidden");
+    else assert.deepEqual(lock.overrides, reviewedOverrides, "Unreviewed runtime lock override");
     assert.equal(String(lock.lockfileVersion), "9.0");
     const ids = new Set(Object.keys(lock.packages));
     for (const [id, node] of Object.entries(lock.snapshots ?? {})) {
@@ -448,7 +474,7 @@ export async function checkPins(root = repository, retainedReview?: unknown): Pr
       assert.equal(sha, top?.fortipi?.actions[name]?.sha, `Unreviewed Action ${name}`);
     }
   }
-  reviewedAdvisory(review, fresh, advisoryInputs);
+  reviewedAdvisory(review, fresh, advisoryInputs, securityPolicy);
 }
 
 if (import.meta.main) {

@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { c as createTar, Header, t as listTar } from "tar";
+import { c as createTar, entries, Header } from "tar";
 import { canonicalizeImageArchive, describeOCI, inspectImageArchive } from "./image-archive.ts";
 import { assertRuntimeConfig, filePolicy, type PrunePolicy, pruningPolicy } from "./image-prune.ts";
 import { compareRootfs, scanRootfs } from "./rootfs.ts";
@@ -207,17 +207,8 @@ test("actual frozen base reproduces the independently reviewed removed-executabl
 
 async function payloads(file: string): Promise<Map<string, Buffer>> {
   const result = new Map<string, Buffer>();
-  await listTar({
-    file,
-    strict: true,
-    onReadEntry(entry) {
-      if (entry.type !== "File") return entry.resume();
-      const chunks: Buffer[] = [];
-      entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-      entry.on("end", () => result.set(entry.path, Buffer.concat(chunks)));
-      entry.resume();
-    },
-  });
+  for await (const entry of entries(await readFile(file), { strict: true }))
+    if (entry.type === "File") result.set(entry.path, Buffer.from(await entry.bytes()));
   return result;
 }
 

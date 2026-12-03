@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -14,11 +14,20 @@ import { repository } from "../../scripts/build-workspaces.ts";
 import { checkLicenses } from "../../scripts/check-licenses.ts";
 import type { Manifest, SupplyChain } from "../../scripts/check-pins.ts";
 import { checkPins, json, manifestPaths, yaml } from "../../scripts/check-pins.ts";
+import {
+  checkGovernedFindings,
+  checkSecurityLock,
+  loadSecurityPolicy,
+  parseSecurityPolicy,
+  probeStaleOverride,
+} from "../../scripts/check-security-overrides.ts";
 import type { DependencyPatch } from "../../scripts/dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "../../scripts/pnpm-executable.ts";
 import {
+  governedUnstaleFindings,
+  governedUnstaleSummary,
   readAdvisoryAuthority,
-  rejectedZodAdvisory,
+  rejectedZodFindingShape,
   unstaleEnvironment,
   validateRejectedZodAuthorities,
 } from "../../scripts/run-unstale.ts";
@@ -528,6 +537,7 @@ async function fixture(change: (root: string) => Promise<void>, rejection?: RegE
       "tools/unstale/pnpm-workspace.yaml",
       "tools/unstale/pnpm-lock.yaml",
       "tools/unstale/supply-chain.json",
+      "tools/unstale/security-overrides.json",
       "tools/unstale/license-policy.json",
       ".pre-commit-config.yaml",
       ".github/workflows/access-preflight.yml",
@@ -560,6 +570,154 @@ async function fixture(change: (root: string) => Promise<void>, rejection?: RegE
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("security override policy rejects expiry, changed findings and extra reachability", async () => {
+  const raw = JSON.parse(
+    await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
+  ) as unknown;
+  const policy = parseSecurityPolicy(raw, new Date("2026-12-03T12:00:00Z"));
+  const unknownTopField = structuredClone(raw) as Record<string, unknown>;
+  unknownTopField.unreviewed = true;
+  assert.throws(
+    () => parseSecurityPolicy(unknownTopField, new Date("2026-12-03T12:00:00Z")),
+    /unknown fields/,
+  );
+  const unknownOverrideField = structuredClone(raw) as {
+    overrides: Array<Record<string, unknown>>;
+  };
+  const firstOverride = unknownOverrideField.overrides[0];
+  assert.ok(firstOverride);
+  firstOverride.unreviewed = true;
+  assert.throws(
+    () => parseSecurityPolicy(unknownOverrideField, new Date("2026-12-03T12:00:00Z")),
+    /unknown fields/,
+  );
+  const exception = policy.exceptions[0];
+  assert.ok(exception);
+  checkGovernedFindings(policy, { [exception.identity]: exception.advisories });
+  assert.throws(
+    () => checkGovernedFindings(policy, { [exception.identity]: exception.advisories.slice(1) }),
+    /Finding set changed/,
+  );
+  assert.throws(() => parseSecurityPolicy(raw, new Date("2027-04-01T00:00:00Z")), /expired/);
+  const lock = await readFile(resolve(repository, "pnpm-lock.yaml"), "utf8");
+  checkSecurityLock(policy, lock);
+  assert.throws(
+    () =>
+      checkSecurityLock(policy, lock.replace("        version: 8.1.0", "        version: 7.5.23")),
+    /Exception became direct|Importer resolution differs/,
+  );
+  const snapshotEdge = "      tar: 7.5.23\n      tinyglobby: 0.2.17";
+  assert.ok(lock.includes(snapshotEdge));
+  assert.throws(
+    () =>
+      checkSecurityLock(
+        policy,
+        lock.replace(snapshotEdge, snapshotEdge.replace("7.5.23", "8.1.0")),
+      ),
+    /Exception reachability differs/,
+  );
+  assert.deepEqual(await loadSecurityPolicy(repository, new Date("2026-12-03T12:00:00Z")), policy);
+});
+
+test("disposable stale probe uses exact pnpm arguments and preserves source inputs", async () => {
+  const policy = await loadSecurityPolicy(repository, new Date("2026-12-03T12:00:00Z"));
+  const override = policy.overrides[0];
+  assert.ok(override);
+  const protectedPaths = [
+    ...new Set([
+      ...manifestPaths,
+      "pnpm-workspace.yaml",
+      "pnpm-lock.yaml",
+      "tools/unstale/pnpm-lock.yaml",
+      "tools/unstale/security-overrides.json",
+    ]),
+  ];
+  const hashes = async () =>
+    Object.fromEntries(
+      await Promise.all(
+        protectedPaths.map(async (path) => [
+          path,
+          createHash("sha256")
+            .update(await readFile(resolve(repository, path)))
+            .digest("hex"),
+        ]),
+      ),
+    );
+  const before = await hashes();
+  const root = await mkdtemp(resolve(tmpdir(), "fortipi-fake-pnpm-"));
+  const fake = resolve(root, "fake-pnpm.mjs");
+  const invocations = resolve(root, "invocations.jsonl");
+  const lockOverride = `overrides:\n  ${override.selector}: ${override.target}\n\n`;
+  await writeFile(
+    fake,
+    `#!${process.execPath}
+import assert from "node:assert/strict";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+const args = process.argv.slice(2);
+await appendFile(${JSON.stringify(invocations)}, JSON.stringify(args) + "\\n");
+if (args.length === 1 && args[0] === "--version") {
+  process.stdout.write("12.25.1\\n");
+} else {
+  assert.deepEqual(args, ["install", "--lockfile-only", "--ignore-scripts"]);
+  const workspace = await readFile(resolve(process.cwd(), "pnpm-workspace.yaml"), "utf8");
+  assert.ok(!workspace.includes(${JSON.stringify(override.selector)}));
+  const lockPath = resolve(process.cwd(), "pnpm-lock.yaml");
+  const lock = await readFile(lockPath, "utf8");
+  assert.ok(lock.includes(${JSON.stringify(lockOverride)}));
+  await writeFile(lockPath, lock.replace(${JSON.stringify(lockOverride)}, ""));
+}
+`,
+  );
+  await chmod(fake, 0o700);
+  const executable = process.platform === "win32" ? process.execPath : fake;
+  const argumentPrefix = process.platform === "win32" ? [fake] : [];
+  let queries = 0;
+  const transport: typeof fetch = async (input, init) => {
+    assert.equal(String(input), "https://api.osv.dev/v1/querybatch");
+    assert.equal(init?.method, "POST");
+    const body = JSON.parse(String(init?.body)) as {
+      queries: { package: { ecosystem: string; name: string }; version: string }[];
+    };
+    assert.deepEqual(body.queries, [
+      { package: { ecosystem: "npm", name: "ws" }, version: override.target },
+    ]);
+    queries += 1;
+    return new Response(JSON.stringify({ results: [{ vulns: [] }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    await assert.rejects(
+      () =>
+        probeStaleOverride(
+          repository,
+          policy,
+          override.selector,
+          transport,
+          executable,
+          argumentPrefix,
+        ),
+      (error: Error) => {
+        assert.equal(error.message, `Security override is stale: ${override.selector}`);
+        return true;
+      },
+    );
+    assert.equal(queries, 1);
+    assert.deepEqual(
+      (await readFile(invocations, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]),
+      [["--version"], ["install", "--lockfile-only", "--ignore-scripts"]],
+    );
+  } finally {
+    assert.deepEqual(await hashes(), before);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("reject direct version range while the real root remains exact", async () => {
   await fixture(async (root) => {
@@ -608,9 +766,15 @@ test("reject an extra or changed runtime dependency override", async () => {
   await fixture(async (root) => {
     const path = resolve(root, "pnpm-lock.yaml");
     const lock = await readFile(path, "utf8");
-    assert.ok(lock.includes("  undici@8.13.1:"));
-    await writeFile(path, `${lock}\noverrides:\n  undici@8.13.1: 8.12.4\n`);
-  }, /Runtime overrides forbidden in lock/);
+    assert.ok(lock.includes("miniflare@5.20261123.1-beta>ws: 8.23.1"));
+    await writeFile(
+      path,
+      lock.replace(
+        "miniflare@5.20261123.1-beta>ws: 8.23.1",
+        "miniflare@5.20261123.1-beta>ws: 8.22.2",
+      ),
+    );
+  }, /Unreviewed runtime lock override/);
 });
 
 test("reject stale graph advisory evidence", async () => {
@@ -801,14 +965,114 @@ test("changed or ambiguous GHSA assessments never inherit the exact Zod disposit
   assert.throws(() => validateRejectedZodAuthorities(cve, {}));
 });
 
-test("changed Zod versions and unrelated actionable findings are not suppressed", async () => {
+test("only exact recurring Zod finding shapes qualify for live authority validation", () => {
+  const report = (version: string, ids: string[]) =>
+    [
+      `Lockfile advisories: ${ids.length} of ${ids.length} ${ids.length === 1 ? "advisory" : "advisories"} on 381 locked package versions call for action`,
+      `  zod ${version} (direct):`,
+      ...ids.map((id) => `  ${id}`),
+    ].join("\n");
+  const cveOnly = report("4.6.7", ["CVE-2023-54404"]);
+  assert.equal(rejectedZodFindingShape(cveOnly), true);
+  assert.equal(
+    rejectedZodFindingShape(report("4.6.7", ["CVE-2023-54404", "GHSA-mrhx-c7xc-m3w5"])),
+    true,
+  );
   for (const output of [
-    "Lockfile advisories: 1 of 1 advisory on 381 locked package versions call for action\n  zod 4.6.6 (direct):\n  CVE-2023-54404",
-    "Lockfile advisories: 1 of 1 advisory on 381 locked package versions call for action\n  zod 4.6.7 (direct):\n  GHSA-xxxx-xxxx-xxxx",
-    "Lockfile advisories: 2 of 2 advisories on 381 locked package versions call for action\n  zod 4.6.7 (direct):\n  CVE-2023-54404\n  CVE-2026-1234",
-    "Lockfile advisories: 1 of 1 advisory on 381 locked package versions call for action\n  zod 4.6.7 (direct):\n  CVE-2023-54404\n  zod 4.6.5 (transitive):\n  CVE-2023-54404",
+    report("4.6.7", ["GHSA-mrhx-c7xc-m3w5"]),
+    report("4.6.7", ["CVE-2023-54405"]),
+    report("4.6.7", ["CVE-2023-54404", "GHSA-xxxx-xxxx-xxxx"]),
+    report("4.6.6", ["CVE-2023-54404"]),
+    `${cveOnly}\n  zod 4.6.7 (transitive):\n  CVE-2023-54404`,
+    `${cveOnly}\n  ajv 8.20.0 (direct):\n  GHSA-aaaa-bbbb-cccc`,
   ])
-    assert.equal(await rejectedZodAdvisory(output), false);
+    assert.equal(rejectedZodFindingShape(output), false);
+});
+
+test("unstale summaries require exact checked governed finding evidence", async () => {
+  const policy = await loadSecurityPolicy(repository, new Date("2026-12-03T12:00:00Z"));
+  const exception = policy.exceptions[0];
+  assert.ok(exception);
+  const evidence = Object.fromEntries(
+    policy.exceptions.map(({ identity, advisories }) => [identity, [...advisories]]),
+  );
+  const exact = [
+    "Lockfile advisories: governed findings",
+    `  ${exception.identity.slice(0, exception.identity.lastIndexOf("@"))} ${exception.identity.slice(exception.identity.lastIndexOf("@") + 1)} (transitive):`,
+    ...exception.advisories.map((id) => `  ${id}`),
+  ].join("\n");
+  assert.equal(governedUnstaleFindings(exact, policy, evidence), true);
+  const zodCveOnly = "  zod 4.6.7 (direct):\n  CVE-2023-54404";
+  const governedTarAndZod = `${exact}\n${zodCveOnly}`;
+  assert.equal(governedUnstaleFindings(governedTarAndZod, policy, evidence), true);
+  assert.equal(rejectedZodFindingShape(governedTarAndZod, [exception.identity]), true);
+  for (const unparsed of ["MAL-2024-9999", "unparsed advisory prose"]) {
+    const mutated = `${governedTarAndZod}\n  ${unparsed}`;
+    assert.equal(governedUnstaleFindings(mutated, policy, evidence), false);
+    assert.equal(rejectedZodFindingShape(mutated, [exception.identity]), false);
+  }
+  for (const output of [
+    governedTarAndZod.replace("CVE-2023-54404", "GHSA-mrhx-c7xc-m3w5"),
+    governedTarAndZod.replace("CVE-2023-54404", "CVE-2023-54405"),
+    governedTarAndZod.replace("zod 4.6.7", "zod 4.6.6"),
+    `${governedTarAndZod}\n${zodCveOnly}`,
+  ])
+    assert.equal(governedUnstaleFindings(output, policy, evidence), false);
+  const firstAdvisory = exception.advisories[0];
+  assert.ok(firstAdvisory);
+  assert.equal(
+    governedUnstaleFindings(exact.replace(firstAdvisory, "GHSA-aaaa-bbbb-cccc"), policy, evidence),
+    false,
+  );
+  assert.equal(
+    governedUnstaleFindings(
+      `${exact}\n  ajv 8.20.0 (direct):\n  GHSA-aaaa-bbbb-cccc`,
+      policy,
+      evidence,
+    ),
+    false,
+  );
+  assert.equal(
+    governedUnstaleFindings("Lockfile advisories: no findings", policy, evidence),
+    false,
+  );
+  const summary = `Lockfile advisories: 0 of ${exception.advisories.length} advisories on 408 locked package versions call for action (critical or high at runtime or on a potentially active Cargo dependency, moderate at runtime with a blocked fix, or on a direct dependency when new or when no release fixes it, or critical outside proven runtime with no fix the ranges admit); the rest are counted, not shown.`;
+  assert.equal(governedUnstaleSummary(summary, policy, evidence), true);
+  assert.equal(governedUnstaleSummary(`\n${summary}\n`, policy, evidence), true);
+  assert.equal(
+    governedUnstaleSummary(
+      summary.replace("Lockfile advisories:", "Lockfile advisories (unrecognized):"),
+      policy,
+      evidence,
+    ),
+    false,
+  );
+  for (const output of [
+    `Unrecognized leading text\n${summary}`,
+    `${summary}\nUnrecognized trailing text`,
+    `${summary} (unrecognized trailing text)`,
+  ])
+    assert.equal(governedUnstaleSummary(output, policy, evidence), false);
+  assert.equal(
+    governedUnstaleSummary(
+      summary.replace(
+        `0 of ${exception.advisories.length}`,
+        `0 of ${exception.advisories.length + 1}`,
+      ),
+      policy,
+      evidence,
+    ),
+    false,
+  );
+  const changedIds = structuredClone(evidence);
+  changedIds[exception.identity] = exception.advisories.map((id, index) =>
+    index === 0 ? "GHSA-aaaa-bbbb-cccc" : id,
+  );
+  assert.equal(governedUnstaleSummary(summary, policy, changedIds), false);
+  assert.equal(
+    governedUnstaleSummary(summary, policy, { "unrelated@1.0.0": [...exception.advisories] }),
+    false,
+  );
 });
 
 test("reject a newly introduced dependency install script", async () => {

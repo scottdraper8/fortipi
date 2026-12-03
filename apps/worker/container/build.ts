@@ -565,35 +565,36 @@ async function sourceNotices(pin: Freeze): Promise<void> {
       await rm(extracted, { recursive: true, force: true });
       await mkdir(extracted, { recursive: true });
       const files: string[] = [];
-      const destination = extractTar({
-        cwd: extracted,
-        filter: (name, entry) => {
-          const selected =
-            "type" in entry &&
-            entry.type === "File" &&
-            /(?:^|\/)(?:copyright|licen[cs]e|copying|notice)(?:[._-][^/]*)?$/i.test(name);
-          if (selected) {
-            check(
-              !name.startsWith("/") &&
-                !name.split("/").includes("..") &&
-                entry.size <= 16 * 1024 * 1024,
-              "Unsafe source notice entry",
-            );
-            files.push(name);
-          }
-          return selected;
-        },
-      });
+      const extraction = (input?: AsyncIterable<Uint8Array>) =>
+        extractTar({
+          cwd: extracted,
+          ...(input ? { input } : { file: path }),
+          filter: (name, entry) => {
+            const selected =
+              entry.type === "File" &&
+              /(?:^|\/)(?:copyright|licen[cs]e|copying|notice)(?:[._-][^/]*)?$/i.test(name);
+            if (selected) {
+              check(
+                !name.startsWith("/") &&
+                  !name.split("/").includes("..") &&
+                  entry.size <= 16 * 1024 * 1024,
+                "Unsafe source notice entry",
+              );
+              files.push(name);
+            }
+            return selected;
+          },
+        });
       if (header[0] === 0xfd && header[1] === 0x37) {
         const unpack = spawn("xz", ["--decompress", "--stdout", path], {
           stdio: ["ignore", "pipe", "ignore"],
         });
-        unpack.stdout.pipe(destination);
+        const extractedNotices = extraction(unpack.stdout).catch((error) => {
+          unpack.kill("SIGKILL");
+          throw error;
+        });
         await Promise.all([
-          new Promise<void>((resolve, reject) => {
-            destination.on("finish", resolve);
-            destination.on("error", reject);
-          }),
+          extractedNotices,
           new Promise<void>((resolve, reject) => {
             unpack.on("error", reject);
             unpack.on("exit", (code) =>
@@ -601,15 +602,7 @@ async function sourceNotices(pin: Freeze): Promise<void> {
             );
           }),
         ]);
-      } else {
-        const input = createReadStream(path);
-        input.pipe(destination);
-        await new Promise<void>((resolve, reject) => {
-          destination.on("finish", resolve);
-          destination.on("error", reject);
-          input.on("error", reject);
-        });
-      } // .dsc/diff sources remain in the complete matching source kit.
+      } else await extraction(); // .dsc/diff sources remain in the complete matching source kit.
       for (const name of files.sort()) {
         const bytes = await readFile(resolve(extracted, name));
         const sha256 = digest(bytes);

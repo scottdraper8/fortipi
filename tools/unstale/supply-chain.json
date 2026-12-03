@@ -11523,6 +11523,27 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "verified 2026-11-21T04:34:52.387Z: npm publish and SLSA, trusted Sigstore roots, registry ECDSA, Fulcio/SCT, Merkle inclusion and signed checkpoints; exact compressed subject; https://github.com/isaacs/node-tar@eb92e178af52cd191d48eb70a846f61cc4dade1b; reverify exact release inputs"
     },
+    "tar@8.1.0": {
+      "name": "tar",
+      "version": "8.1.0",
+      "integrity": "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw==",
+      "published": "2026-12-02T20:15:17.439Z",
+      "reviewedAt": "2026-12-03T06:14:18.422Z",
+      "license": "BlueOak-1.0.0",
+      "archiveSha256": "025f45c1ad5cffea5a1a45a95d04212848d57f6e1b7ff49440238acb1f77d7ba",
+      "manifestSha256": "086bb1f1b06b1f0f35b2ff86151cd889b2abfa03a4a7ef8728e2240ec31dabad",
+      "engines": {
+        "node": ">=22"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/LICENSE.md": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/tar@8.1.0; Sigstore transparency verification required at release"
+    },
     "tinyglobby@0.2.17": {
       "name": "tinyglobby",
       "version": "0.2.17",
@@ -12198,6 +12219,30 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "not published"
     },
+    "ws@8.23.1": {
+      "name": "ws",
+      "version": "8.23.1",
+      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
+      "published": "2026-11-27T18:19:04.388Z",
+      "reviewedAt": "2026-12-03T06:14:18.365Z",
+      "license": "MIT",
+      "archiveSha256": "86236e8c3cc4fd2d136d413670efb5b105ebddfbda975f1143b8b0429d584ade",
+      "manifestSha256": "7e86832df7a87ed86b4359211597b5fc517eba99ea5a4105f87e6fac4b2ac335",
+      "engines": {
+        "node": ">=10.0.0"
+      },
+      "peers": {
+        "bufferutil": "^4.0.1",
+        "utf-8-validate": ">=5.0.2"
+      },
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/LICENSE": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "not published"
+    },
     "yallist@5.0.0": {
       "name": "yallist",
       "version": "5.0.0",
@@ -12393,11 +12438,37 @@
       "reason": "Exact new development-tool archive, SRI/registry signature, manifest/no-lifecycle and license/member data reviewed. Biome official TUF/Sigstore provenance and source subjects verified; Node types have no published attestation. Existing exact age-only disposition; no advisory, native reproducibility or runtime waiver.",
       "expires": "2026-11-25T15:14:02.835Z",
       "integrity": "sha512-/3Aj5aiG+Iz8yDBJJb/GFDsptr9ONk3n1wZUIERuU+pVXMIslBaOnrTYJI5QVVXZ9jE494myQHiIvFrjQCBYeQ=="
+    },
+    "tar@8.1.0": {
+      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
+      "expires": "2026-12-03T20:15:17.439Z",
+      "integrity": "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw=="
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-01T05:02:13.747Z",
+    "checkedAt": "2026-12-03T06:14:20.111Z",
     "identities": 425,
-    "findings": []
+    "findings": [
+      "tar@7.5.23: GHSA-25mm-r35j-6hgm",
+      "tar@7.5.23: GHSA-3wwj-8j6r-q339",
+      "tar@7.5.23: GHSA-4pf9-5fpx-xmr6",
+      "tar@7.5.23: GHSA-6wwr-g865-f46r",
+      "tar@7.5.23: GHSA-72fp-85cc-g945",
+      "tar@7.5.23: GHSA-7c32-79xj-j3jp",
+      "tar@7.5.23: GHSA-98v3-7xjr-fg83",
+      "tar@7.5.23: GHSA-9hmx-4f52-v64x",
+      "tar@7.5.23: GHSA-ffhw-4r4q-5cwv",
+      "tar@7.5.23: GHSA-gvrf-jx37-rjv5",
+      "tar@7.5.23: GHSA-hqgx-p3r3-2cfg",
+      "tar@7.5.23: GHSA-jmj2-9c5q-vw73",
+      "tar@7.5.23: GHSA-mhqm-9wj8-w7r4",
+      "tar@7.5.23: GHSA-mpg7-vg3p-wc3m",
+      "tar@7.5.23: GHSA-p96f-8xj2-g85p",
+      "tar@7.5.23: GHSA-ph3c-p786-j4rp",
+      "tar@7.5.23: GHSA-qv2w-fc3h-pm27",
+      "tar@7.5.23: GHSA-rgjp-p5j7-w36x",
+      "tar@7.5.23: GHSA-wpwg-r92p-fjjh",
+      "tar@7.5.23: GHSA-xm6h-2993-3ch9"
+    ]
   }
 }

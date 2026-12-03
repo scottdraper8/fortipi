@@ -25,4 +25,4 @@ Use tailored pre-commit, automatic unstale, SHA-pinned Actions with StepSecurity
 User grants full local/GitHub access and autonomous implementation/release/deployment within this project.
 Manual step is user entering actual credentials into GitHub secrets. Do not build credential collection helpers.
 Never read, echo, log or persist secret values. Inspect GitHub secret names only; use keys solely within Actions jobs.
-Do not print environment dumps, auth files or credential-bearing requests. Follow .agent-deny.
+Do not print environment dumps, auth files or credential-bearing requests. Follow .pi-deny.

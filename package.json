@@ -17,6 +17,7 @@
     "lint": "biome check .",
     "schema:check": "node packages/fortipi-contract/scripts/generate.ts --check",
     "check:pins": "node scripts/check-pins.ts",
+    "check:security-overrides": "node scripts/check-security-overrides.ts --check",
     "review:supply-chain": "node tools/unstale/review-supply-chain.ts --locks --check",
     "check:licenses": "node scripts/check-licenses.ts",
     "unstale:check": "node scripts/run-unstale.ts",
@@ -41,7 +42,7 @@
     "node-gyp": "13.1.0",
     "node-pty": "1.1.0",
     "playwright": "1.65.1",
-    "tar": "7.5.23",
+    "tar": "8.1.0",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   },
