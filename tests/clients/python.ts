@@ -53,6 +53,9 @@ export async function pythonTrees(
     pythonReply: () => Promise<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>>,
 ) {
+  const progress = (stage: string) =>
+    process.stderr.write(`${JSON.stringify({ diagnostic: "python-tree-progress", stage })}\n`);
+  progress("clients");
   const { role, client } = port,
     [rootA, rootB] = role.roots;
   let a = pythonClient(role);
@@ -106,41 +109,51 @@ export async function pythonTrees(
   }
   try {
     const [sa, sb] = await Promise.all([a.command(connect), b.command(connect)]);
+    progress("connected");
     assert.equal(sa.principalId, sb.principalId);
     assert.equal(sa.deploymentId, sb.deploymentId);
     const [la, lb] = await Promise.all([
       command(a, stateNode(sa, rootA), "launch", { title: "seed1010-python-A" }),
       command(b, stateNode(sb, rootB), "launch", { title: "seed1010-python-B" }),
     ]);
+    progress("children-launched");
     let childA = await waitNode(a, la.node.nodeId, "open"),
       childB = await waitNode(b, lb.node.nodeId, "open");
+    progress("children-open");
     assert.equal(childA.parentId, rootA);
     assert.equal(childB.parentId, rootB);
     const [ga, gb] = await Promise.all([
       command(a, childA, "launch", { title: "seed1010-python-grand-A" }),
       command(b, childB, "launch", { title: "seed1010-python-grand-B" }),
     ]);
+    progress("grandchildren-launched");
     await waitNode(a, ga.node.nodeId, "open");
     await waitNode(b, gb.node.nodeId, "open");
+    progress("grandchildren-open");
     assert.equal(ga.node.parentId, childA.nodeId);
     assert.equal(gb.node.parentId, childB.nodeId);
     let acceptedSteerTaskId: string | null = null;
     if (port.mode === "local") {
       assert.ok(port.releaseLocalCompletion, "LOCAL requires its existing provider release port");
       const held = await command(b, childB, "input", { mode: "queue", content: "hold-completion" });
+      progress("hold-submitted");
       assert.ok(held.admission);
       await waitTask(held.admission.taskId, "running");
+      progress("hold-running");
       childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
       const text = "seed1010-public-accepted-steer";
       let steered: TreeReceipt;
       try {
         steered = await command(b, childB, "input", { mode: "steer", content: text });
+        progress("steer-submitted");
         assert.ok(steered.admission, "A refusal is not accepted public steer evidence");
         acceptedSteerTaskId = steered.admission.taskId;
       } finally {
         await port.releaseLocalCompletion();
+        progress("completion-released");
       }
       await waitTask(acceptedSteerTaskId, "completed");
+      progress("steer-completed");
       const applied = await client.conversations.get(childB.nodeId);
       assert.equal(
         applied.messages.filter(
@@ -155,6 +168,7 @@ export async function pythonTrees(
     const canary = port.canary(childA);
     const inputEventFloor = (await client.conversations.get(childA.nodeId)).lastEventSeq;
     await port.prepareDispatch(canary.dispatch);
+    progress("canary-armed");
     const originalNode = structuredClone(childA),
       originalId = canary.body.clientRequestId;
     let inputReceipt: TreeReceipt | undefined;
@@ -170,6 +184,7 @@ export async function pythonTrees(
       return inputReceipt.admission;
     });
     assert.ok(inputReceipt);
+    progress("canary-seeded");
     const requested = await a.command({
       op: "tree-next",
       rootId: rootA,
@@ -186,6 +201,7 @@ export async function pythonTrees(
     assert.deepEqual([...pending.allowed].sort(), ["approve", "reject"]);
     assert.equal(pending.expectedVersion, before.approval.version);
     assert.equal(pending.operationDigest, before.approval.operation.operationDigest);
+    progress("request-observed");
     childA = stateNode(requested, childA.nodeId);
     await b.command({ op: "tree-state", refresh: true });
     const winner = await decide(pending, childA, () =>
