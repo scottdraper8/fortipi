@@ -945,6 +945,11 @@ export async function runEvidence(
             ]);
             assert.equal(model.status, 200);
             assert.equal(protocol.status, 200);
+            const infrastructure = structuredClone(protocol.body.infrastructure);
+            infrastructure.profile = "verified";
+            infrastructure.accountPlan = "paid";
+            infrastructure.bounds.requestsPerPrincipalMinute = 1000;
+            infrastructure.bounds.requestsPerInstallMinute = 1000;
             setup("configuration-inputs");
             await roles.call({
               operationId: "patchConfiguration",
@@ -959,7 +964,7 @@ export async function runEvidence(
                   execution: { kind: "native", executorId, trust: "host" },
                   routing: { kind: "explicit", targetIds: [executorId] },
                   models: [model.body],
-                  infrastructure: protocol.body.infrastructure,
+                  infrastructure,
                 },
               },
             });
@@ -1032,6 +1037,7 @@ export async function runEvidence(
         [
           ...localLimits,
           "Explicit existing faux-provider lifecycle profile: eight admissions plus observed-at-read 8MiB whole-DB cap, not default Free concurrency or emitted candidate Worker/provider/Paid proof.",
+          "A disclosed verified/paid local routing substitute permits the eight-admission fixture with bounded 1000/minute synthetic request headroom; it is not provider or Paid account evidence.",
           "Actual commands, task/admission state, tree ownership and typed human decisions are public; fixture model arming/release stays outside the proof port.",
         ],
       );
