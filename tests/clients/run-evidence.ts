@@ -858,15 +858,21 @@ export async function runEvidence(
         "Actual installed TUI and independent Python share one scoped role, retain owned public trees across fresh processes, correlate live request/reply/feedback and isolate named subtree closure; LOCAL accepted steering is applied on the real native runtime",
         async () => {
           const runtime = await start({ wranglerBin: ports.wranglerBin, lifecycleAdmissions: 8 }),
-            roles = new RoleContext(runtime.endpoint, runtime.admin);
+            roles = new RoleContext(runtime.endpoint, runtime.admin),
+            setup = (stage: string) =>
+              process.stderr.write(
+                `${JSON.stringify({ diagnostic: "public-tree-setup", stage })}\n`,
+              );
           try {
             const state = await provision(runtime, (body) => roles.issue(body));
+            setup("provisioned");
             const created = await roles.call({
               operationId: "createWorkspace",
               path: {},
               query: {},
               body: { requestId: crypto.randomUUID(), config: { kind: "computer" } },
             });
+            setup("workspace-created");
             const writer = await roles.issue({
               requestId: crypto.randomUUID(),
               role: "client",
@@ -886,6 +892,7 @@ export async function runEvidence(
                 },
               ],
             });
+            setup("writer-issued");
             const bytes = {
               "public-canary.txt": Buffer.from("seed1010-public-subagent-workspace\n"),
             };
@@ -902,7 +909,9 @@ export async function runEvidence(
             } finally {
               await staged.release();
             }
+            setup("workspace-committed");
             await readWorkspace(runtime, binding, writer.token, bytes);
+            setup("workspace-read");
             const executorId = crypto.randomUUID();
             await roles.issue({
               requestId: crypto.randomUUID(),
@@ -925,12 +934,14 @@ export async function runEvidence(
                 },
               ],
             });
+            setup("executor-issued");
             const current = await roles.call({
               operationId: "getConfiguration",
               path: {},
               query: {},
               body: undefined,
             });
+            setup("configuration-read");
             await roles.call({
               operationId: "patchConfiguration",
               path: {},
@@ -948,6 +959,7 @@ export async function runEvidence(
                 },
               },
             });
+            setup("configuration-patched");
             const proof = await publicTreeContext({
               installed: ports,
               roles,
@@ -996,6 +1008,7 @@ export async function runEvidence(
                 );
               },
             });
+            setup("context-ready");
             const observed = await keyboardTreeTui(ports, proof);
             roles.assertSanitized(observed);
             return {
