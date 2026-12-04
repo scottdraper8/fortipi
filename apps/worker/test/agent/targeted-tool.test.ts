@@ -78,6 +78,8 @@ test("targeted faux dispatch survives an unrelated model turn", { timeout: 60000
       (conversation) => conversation.modelCalls >= 1,
     );
     assert.ok(noiseInspection.modelCalls < 100, JSON.stringify(noiseInspection));
+    await harness.crash();
+    await harness.start();
     const admission = await send(target.body.conversationId, wrappedContent, crypto.randomUUID());
     assert.equal(admission.status, 202, JSON.stringify(admission.body));
     const inspection = await eventuallyModelled(

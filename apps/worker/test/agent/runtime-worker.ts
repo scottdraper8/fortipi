@@ -42,6 +42,26 @@ export type { ProcessArm, ProcessWitness } from "./process-observation.ts";
 export { StorageGuardProbe } from "./storage-guard-worker.js";
 
 type ProcessFault = ProcessArm & { fault?: "hold" | "reject" };
+interface TargetedToolArm {
+  argumentsValue: D.JsonObject;
+  expectedContent: string;
+  invoked: boolean;
+  calls: number;
+  matched: boolean;
+  lastUserContains: boolean;
+  contextContains: boolean;
+}
+function containsString(
+  value: unknown,
+  expected: string,
+  seen = new WeakSet<object>(),
+  depth = 0,
+): boolean {
+  if (typeof value === "string") return value.includes(expected);
+  if (value === null || typeof value !== "object" || depth >= 8 || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some((child) => containsString(child, expected, seen, depth + 1));
+}
 // Only the native executor-first fixture build enables this startup ordering barrier.
 const nativeExecutorFirstGate = false;
 const lifecycleStorageBytes = 8 * 1024 * 1024;
@@ -807,12 +827,6 @@ export class TestAgentSession extends AgentSession {
     this.#nativeCommitRelease?.();
   }
   protected faux: FauxProviderHandle | undefined;
-  private targetedToolState = {
-    calls: 0,
-    matched: false,
-    lastUserContains: false,
-    contextContains: false,
-  };
   private diagnostic = "";
   private readonly completion: ReturnType<typeof Promise.withResolvers<void>>;
   private readonly resetCompletionResponses: () => void;
@@ -881,6 +895,33 @@ export class TestAgentSession extends AgentSession {
             await completion.promise;
             completionGate.replyProduced = true;
           }
+          const targeted = await this.store.transaction(async (tx) => {
+            const arm = await this.store.get<TargetedToolArm>(
+              "fixture-targeted-tool",
+              "current",
+              tx,
+            );
+            if (!arm) return null;
+            const contextContains = containsString(context, arm.expectedContent);
+            const next: TargetedToolArm = {
+              ...arm,
+              calls: arm.calls + 1,
+              matched: arm.matched || contextContains,
+              lastUserContains: content.includes(arm.expectedContent),
+              contextContains,
+              ...(contextContains && !arm.invoked ? { invoked: true } : {}),
+            };
+            await this.store.put("fixture-targeted-tool", "current", next, tx);
+            return contextContains
+              ? { kind: arm.invoked ? ("settled" as const) : ("tool" as const), arm }
+              : null;
+          });
+          if (targeted?.kind === "tool")
+            return fauxAssistantMessage(
+              fauxToolCall("fortipi_dispatch", targeted.arm.argumentsValue),
+              { stopReason: "toolUse" },
+            );
+          if (targeted?.kind === "settled") return fauxAssistantMessage("tool-settled");
           return fauxAssistantMessage(
             content === "large-answer" ? "x".repeat(102400) : `answer:${content}`,
           );
@@ -1319,7 +1360,15 @@ export class TestAgentSession extends AgentSession {
         await this.queueTargetedTool(input.dispatch, input.content);
         return Response.json({ queued: true });
       }
-      if (action === "targeted-state") return Response.json(this.targetedToolState);
+      if (action === "targeted-state") {
+        const state = await this.store.get<TargetedToolArm>("fixture-targeted-tool", "current");
+        return Response.json({
+          calls: state?.calls ?? 0,
+          matched: state?.matched ?? false,
+          lastUserContains: state?.lastUserContains ?? false,
+          contextContains: state?.contextContains ?? false,
+        });
+      }
       if (action === "tool-state")
         return Response.json(await this.toolState(url.searchParams.get("cid") ?? ""));
       if (action === "job-diagnostics")
@@ -1447,52 +1496,16 @@ export class TestAgentSession extends AgentSession {
     if (!this.faux) throw new Error("Faux provider unavailable");
     if (!expectedContent || expectedContent.length > 65536)
       throw new Error("Invalid targeted tool content");
-    this.targetedToolState = {
+    await this.store.put("fixture-targeted-tool", "current", {
+      argumentsValue,
+      expectedContent,
+      invoked: false,
       calls: 0,
       matched: false,
       lastUserContains: false,
       contextContains: false,
-    };
-    const containsExpected = (value: unknown, seen = new WeakSet<object>(), depth = 0): boolean => {
-      if (typeof value === "string") return value.includes(expectedContent);
-      if (value === null || typeof value !== "object" || depth >= 8 || seen.has(value))
-        return false;
-      seen.add(value);
-      return Object.values(value).some((child) => containsExpected(child, seen, depth + 1));
-    };
-    let invoked = false;
-    this.faux.setResponses(
-      Array.from({ length: 100 }, () => async (context) => {
-        const last = context.messages.filter((message) => message.role === "user").at(-1);
-        const content = !last
-          ? "input"
-          : typeof last.content === "string"
-            ? last.content
-            : last.content
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join("");
-        const contextContains = containsExpected(context);
-        this.targetedToolState = {
-          calls: this.targetedToolState.calls + 1,
-          matched: invoked || contextContains,
-          lastUserContains: content.includes(expectedContent),
-          contextContains,
-        };
-        if (contextContains) {
-          if (!invoked) {
-            invoked = true;
-            return fauxAssistantMessage(fauxToolCall("fortipi_dispatch", argumentsValue), {
-              stopReason: "toolUse",
-            });
-          }
-          return fauxAssistantMessage("tool-settled");
-        }
-        return fauxAssistantMessage(
-          content === "large-answer" ? "x".repeat(102400) : `answer:${content}`,
-        );
-      }),
-    );
+    } satisfies TargetedToolArm);
+    this.resetCompletionResponses();
   }
   async failNextModel() {
     await this.lifecycle.start();
