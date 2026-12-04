@@ -1364,6 +1364,7 @@ export class TestAgentSession extends AgentSession {
         const state = await this.store.get<TargetedToolArm>("fixture-targeted-tool", "current");
         return Response.json({
           calls: state?.calls ?? 0,
+          invoked: state?.invoked ?? false,
           matched: state?.matched ?? false,
           lastUserContains: state?.lastUserContains ?? false,
           contextContains: state?.contextContains ?? false,

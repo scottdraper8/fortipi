@@ -903,6 +903,51 @@ export async function runEvidence(
               await staged.release();
             }
             await readWorkspace(runtime, binding, writer.token, bytes);
+            const executorId = crypto.randomUUID();
+            await roles.issue({
+              requestId: crypto.randomUUID(),
+              role: "executor",
+              executorId,
+              expiresAt: Date.now() + 900000,
+              grants: [
+                {
+                  grantId: crypto.randomUUID(),
+                  version: 1,
+                  resources: {
+                    agentIds: [],
+                    conversationIds: [],
+                    workspaceIds: [],
+                    executorIds: [executorId],
+                    backendIds: [],
+                    tools: [],
+                    actions: ["tickets.mint", "executors.register"],
+                  },
+                },
+              ],
+            });
+            const current = await roles.call({
+              operationId: "getConfiguration",
+              path: {},
+              query: {},
+              body: undefined,
+            });
+            await roles.call({
+              operationId: "patchConfiguration",
+              path: {},
+              query: {},
+              body: {
+                requestId: crypto.randomUUID(),
+                expectedVersion: current.version,
+                configuration: {
+                  version: current.version + 1,
+                  workspace: binding.config,
+                  execution: { kind: "native", executorId, trust: "host" },
+                  routing: { kind: "explicit", targetIds: [executorId] },
+                  models: current.models,
+                  infrastructure: current.infrastructure,
+                },
+              },
+            });
             const proof = await publicTreeContext({
               installed: ports,
               roles,
@@ -915,6 +960,7 @@ export async function runEvidence(
                   sha256: sha256(b),
                 })),
               },
+              target: { kind: "executor", executorId, generation: 1 },
               mode: "local",
               prepareDispatch: async (dispatch, content) => {
                 assert.equal(
@@ -930,6 +976,7 @@ export async function runEvidence(
               dispatchState: async () => {
                 const response = await runtime.api<{
                   calls: number;
+                  invoked: boolean;
                   matched: boolean;
                   lastUserContains: boolean;
                   contextContains: boolean;

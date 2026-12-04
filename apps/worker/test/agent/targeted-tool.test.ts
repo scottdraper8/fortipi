@@ -10,6 +10,7 @@ interface ConversationView {
 }
 interface TargetedState {
   calls: number;
+  invoked: boolean;
   matched: boolean;
   lastUserContains: boolean;
   contextContains: boolean;
@@ -104,6 +105,7 @@ test("targeted faux dispatch survives an unrelated model turn", { timeout: 60000
     const targeted = (await harness.api<TargetedState>(`${probe}/targeted-state`)).body;
     assert.deepEqual(targeted, {
       calls: 3,
+      invoked: true,
       matched: true,
       lastUserContains: true,
       contextContains: true,

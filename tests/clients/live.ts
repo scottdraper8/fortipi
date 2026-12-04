@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AgentConversationGrantScope,
+  BackendConfig,
+  BackendRef,
   Conversation,
   DurableEvent,
   ResourceScope,
@@ -44,13 +46,20 @@ export type LiveRecoveryBridge =
   | { mode: "perform"; bridge: ApplicationRecoveryBridge }
   | { mode: "verify-existing"; bridge: ExistingApplicationRecoveryBridge };
 
-/** One explicit role/one covering grant before any child allocation. The offline
- * executor supplies an identity only; this proof cannot start its process. */
+function configurationTarget(execution: BackendConfig): BackendRef {
+  return execution.kind === "native"
+    ? { kind: "executor", executorId: execution.executorId, generation: 1 }
+    : { kind: "backend", backendId: execution.backendId, generation: 1 };
+}
+
+/** One explicit role and one covering grant before any child allocation. The
+ * trusted caller supplies the already configured execution target. */
 export async function publicTreeContext(input: {
   installed: Installed;
   roles: RoleContext;
   agentId: string;
   workspace: RecoveryWorkspaceCanary;
+  target: BackendRef;
   mode: "local" | "live";
   prepareDispatch?: PublicTreeCanaryPort["prepareDispatch"];
   dispatchState?: PublicTreeCanaryPort["dispatchState"];
@@ -69,28 +78,6 @@ export async function publicTreeContext(input: {
     );
     assert.ok(input.releaseLocalCompletion);
   }
-  const executorId = randomUUID();
-  await roles.issue({
-    requestId: randomUUID(),
-    role: "executor",
-    executorId,
-    expiresAt: Date.now() + 900000,
-    grants: [
-      {
-        grantId: randomUUID(),
-        version: 1,
-        resources: {
-          agentIds: [],
-          conversationIds: [],
-          workspaceIds: [],
-          executorIds: [executorId],
-          backendIds: [],
-          tools: [],
-          actions: ["tickets.mint", "executors.register"],
-        },
-      },
-    ],
-  });
   const roots: string[] = [];
   for (const label of ["A", "B"])
     roots.push(
@@ -107,8 +94,8 @@ export async function publicTreeContext(input: {
     agentIds: [agentId],
     conversationIds: roots,
     workspaceIds: [workspace.binding.workspaceId],
-    executorIds: [executorId],
-    backendIds: [],
+    executorIds: input.target.kind === "executor" ? [input.target.executorId] : [],
+    backendIds: input.target.kind === "backend" ? [input.target.backendId] : [],
     tools: ["shell"],
     actions: [
       "conversations.read",
@@ -169,7 +156,7 @@ export async function publicTreeContext(input: {
         client,
         child,
         workspace,
-        target: { kind: "executor", executorId, generation: 1 },
+        target: input.target,
         requestId: randomUUID(),
         ...(diagnostic ? { diagnostic } : {}),
       }),
@@ -512,6 +499,7 @@ export async function liveContext(
         roles,
         agentId: agent.agentId,
         workspace: workspaceCanary,
+        target: configurationTarget(configuration.execution),
         mode: "live",
       });
     },

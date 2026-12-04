@@ -48,6 +48,7 @@ export interface PublicTreeCanaryPort {
   ): Promise<void>;
   dispatchState?(): Promise<{
     calls: number;
+    invoked: boolean;
     matched: boolean;
     lastUserContains: boolean;
     contextContains: boolean;
@@ -201,7 +202,7 @@ export async function pythonTrees(
       if (port.dispatchState) {
         const state = await port.dispatchState();
         progress(
-          `canary-target-calls-${state.calls}-matched-${state.matched}-user-${state.lastUserContains}-context-${state.contextContains}`,
+          `canary-target-calls-${state.calls}-invoked-${state.invoked}-matched-${state.matched}-user-${state.lastUserContains}-context-${state.contextContains}`,
         );
       }
       throw error;

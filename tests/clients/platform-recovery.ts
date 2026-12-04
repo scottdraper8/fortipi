@@ -383,6 +383,23 @@ async function seedCanary(input: {
         diagnostic?.(`approval-missing-task-waiting-${task.status.reason}`);
       const snapshot = await client.conversations.get(conversationId);
       diagnostic?.(`approval-missing-conversation-${snapshot.conversation.taskState.state}`);
+      const tail = snapshot.messages.slice(-8);
+      diagnostic?.(
+        `approval-missing-message-roles-${tail.map((message) => message.role).join("-")}`,
+      );
+      diagnostic?.(
+        `approval-missing-message-kinds-${tail
+          .map((message) =>
+            message.content.length === 0
+              ? "empty"
+              : message.content === "tool-settled"
+                ? "settled"
+                : message.content.startsWith("answer:")
+                  ? "answer"
+                  : "other",
+          )
+          .join("-")}`,
+      );
       if (snapshot.conversation.taskState.state === "waiting")
         diagnostic?.(
           `approval-missing-conversation-waiting-${snapshot.conversation.taskState.reason}`,
