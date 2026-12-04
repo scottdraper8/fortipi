@@ -46,6 +46,12 @@ export interface PublicTreeCanaryPort {
     dispatch: ReturnType<typeof childRecoveryCanary>["dispatch"],
     content: string,
   ): Promise<void>;
+  dispatchState?(): Promise<{
+    calls: number;
+    matched: boolean;
+    lastUserContains: boolean;
+    contextContains: boolean;
+  }>;
   releaseLocalCompletion?(): Promise<void>;
 }
 
@@ -178,17 +184,28 @@ export async function pythonTrees(
     const originalNode = structuredClone(childA),
       originalId = canary.body.clientRequestId;
     let inputReceipt: TreeReceipt | undefined;
-    const before = await canary.seed(async () => {
-      inputReceipt = await command(
-        a,
-        originalNode,
-        "input",
-        { mode: "queue", content: canary.body.content },
-        originalId,
-      );
-      assert.ok(inputReceipt.admission);
-      return inputReceipt.admission;
-    });
+    let before: Awaited<ReturnType<typeof canary.seed>>;
+    try {
+      before = await canary.seed(async () => {
+        inputReceipt = await command(
+          a,
+          originalNode,
+          "input",
+          { mode: "queue", content: canary.body.content },
+          originalId,
+        );
+        assert.ok(inputReceipt.admission);
+        return inputReceipt.admission;
+      });
+    } catch (error) {
+      if (port.dispatchState) {
+        const state = await port.dispatchState();
+        progress(
+          `canary-target-calls-${state.calls}-matched-${state.matched}-user-${state.lastUserContains}-context-${state.contextContains}`,
+        );
+      }
+      throw error;
+    }
     assert.ok(inputReceipt);
     progress("canary-seeded");
     const requested = await a.command({

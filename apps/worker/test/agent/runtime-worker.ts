@@ -807,6 +807,12 @@ export class TestAgentSession extends AgentSession {
     this.#nativeCommitRelease?.();
   }
   protected faux: FauxProviderHandle | undefined;
+  private targetedToolState = {
+    calls: 0,
+    matched: false,
+    lastUserContains: false,
+    contextContains: false,
+  };
   private diagnostic = "";
   private readonly completion: ReturnType<typeof Promise.withResolvers<void>>;
   private readonly resetCompletionResponses: () => void;
@@ -1313,6 +1319,7 @@ export class TestAgentSession extends AgentSession {
         await this.queueTargetedTool(input.dispatch, input.content);
         return Response.json({ queued: true });
       }
+      if (action === "targeted-state") return Response.json(this.targetedToolState);
       if (action === "tool-state")
         return Response.json(await this.toolState(url.searchParams.get("cid") ?? ""));
       if (action === "job-diagnostics")
@@ -1440,6 +1447,19 @@ export class TestAgentSession extends AgentSession {
     if (!this.faux) throw new Error("Faux provider unavailable");
     if (!expectedContent || expectedContent.length > 65536)
       throw new Error("Invalid targeted tool content");
+    this.targetedToolState = {
+      calls: 0,
+      matched: false,
+      lastUserContains: false,
+      contextContains: false,
+    };
+    const containsExpected = (value: unknown, seen = new WeakSet<object>(), depth = 0): boolean => {
+      if (typeof value === "string") return value.includes(expectedContent);
+      if (value === null || typeof value !== "object" || depth >= 8 || seen.has(value))
+        return false;
+      seen.add(value);
+      return Object.values(value).some((child) => containsExpected(child, seen, depth + 1));
+    };
     let invoked = false;
     this.faux.setResponses(
       Array.from({ length: 100 }, () => async (context) => {
@@ -1452,7 +1472,14 @@ export class TestAgentSession extends AgentSession {
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("");
-        if (content.includes(expectedContent)) {
+        const contextContains = containsExpected(context);
+        this.targetedToolState = {
+          calls: this.targetedToolState.calls + 1,
+          matched: invoked || contextContains,
+          lastUserContains: content.includes(expectedContent),
+          contextContains,
+        };
+        if (contextContains) {
           if (!invoked) {
             invoked = true;
             return fauxAssistantMessage(fauxToolCall("fortipi_dispatch", argumentsValue), {
@@ -2391,7 +2418,7 @@ export default {
     )
       return env.CONTROL_PLANE.getByName("control").fetch(request);
     const match =
-      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|targeted-tool|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
+      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|targeted-tool|targeted-state|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
         url.pathname,
       );
     if (match) {

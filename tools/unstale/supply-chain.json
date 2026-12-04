@@ -12446,7 +12446,7 @@
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-03T06:14:20.111Z",
+    "checkedAt": "2026-12-04T09:32:08.470Z",
     "identities": 425,
     "findings": [
       "tar@7.5.23: GHSA-25mm-r35j-6hgm",

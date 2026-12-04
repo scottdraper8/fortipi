@@ -8,6 +8,12 @@ interface ConversationView {
   modelCalls: number;
   entries: { kind: string; text: string; toolArgumentBytes: number }[];
 }
+interface TargetedState {
+  calls: number;
+  matched: boolean;
+  lastUserContains: boolean;
+  contextContains: boolean;
+}
 
 async function eventuallyModelled(read: () => Promise<ConversationView>) {
   for (let attempt = 0; attempt < 1500; attempt++) {
@@ -93,6 +99,13 @@ test("targeted faux dispatch survives an unrelated model turn", { timeout: 60000
       ),
       JSON.stringify(inspection.entries),
     );
+    const targeted = (await harness.api<TargetedState>(`${probe}/targeted-state`)).body;
+    assert.deepEqual(targeted, {
+      calls: 3,
+      matched: true,
+      lastUserContains: true,
+      contextContains: true,
+    });
   } finally {
     await harness.close();
   }

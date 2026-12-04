@@ -927,6 +927,16 @@ export async function runEvidence(
                   200,
                 );
               },
+              dispatchState: async () => {
+                const response = await runtime.api<{
+                  calls: number;
+                  matched: boolean;
+                  lastUserContains: boolean;
+                  contextContains: boolean;
+                }>(`/__test/agents/${state.agent.agentId}/targeted-state`);
+                assert.equal(response.status, 200);
+                return response.body;
+              },
               releaseLocalCompletion: async () => {
                 assert.equal(
                   (

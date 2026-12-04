@@ -53,12 +53,14 @@ export async function publicTreeContext(input: {
   workspace: RecoveryWorkspaceCanary;
   mode: "local" | "live";
   prepareDispatch?: PublicTreeCanaryPort["prepareDispatch"];
+  dispatchState?: PublicTreeCanaryPort["dispatchState"];
   releaseLocalCompletion?: PublicTreeCanaryPort["releaseLocalCompletion"];
 }): Promise<PublicTreeCanaryPort> {
   const { installed, roles, agentId, workspace, mode } = input;
   if (mode === "live") {
     assert.equal(new URL(roles.endpoint).protocol, "https:");
     assert.equal(input.prepareDispatch, undefined);
+    assert.equal(input.dispatchState, undefined);
     assert.equal(input.releaseLocalCompletion, undefined);
   } else {
     assert.ok(
@@ -158,6 +160,7 @@ export async function publicTreeContext(input: {
     role,
     client,
     prepareDispatch: input.prepareDispatch ?? (async () => {}),
+    ...(input.dispatchState ? { dispatchState: input.dispatchState } : {}),
     ...(input.releaseLocalCompletion
       ? { releaseLocalCompletion: input.releaseLocalCompletion }
       : {}),
