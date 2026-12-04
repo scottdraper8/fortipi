@@ -26,7 +26,11 @@ import {
   stageWorkspace,
   workspaceAtomicBytes,
 } from "../../apps/worker/test/integration/workspace-portability.ts";
-import type { AgentConversationGrantScope } from "../../packages/fortipi-contract/dist/index.js";
+import type {
+  AgentConversationGrantScope,
+  ModelConfig,
+  Protocol,
+} from "../../packages/fortipi-contract/dist/index.js";
 import {
   applicationRecoveryChannel,
   discoverApplicationRecoveryMode,
@@ -935,27 +939,27 @@ export async function runEvidence(
               ],
             });
             setup("executor-issued");
-            const current = await roles.call({
-              operationId: "getConfiguration",
-              path: {},
-              query: {},
-              body: undefined,
-            });
-            setup("configuration-read");
+            const [model, protocol] = await Promise.all([
+              runtime.api<ModelConfig>("/__integration/model"),
+              runtime.api<Protocol>("/v1/protocol"),
+            ]);
+            assert.equal(model.status, 200);
+            assert.equal(protocol.status, 200);
+            setup("configuration-inputs");
             await roles.call({
               operationId: "patchConfiguration",
               path: {},
               query: {},
               body: {
                 requestId: crypto.randomUUID(),
-                expectedVersion: current.version,
+                expectedVersion: 1,
                 configuration: {
-                  version: current.version + 1,
+                  version: 2,
                   workspace: binding.config,
                   execution: { kind: "native", executorId, trust: "host" },
                   routing: { kind: "explicit", targetIds: [executorId] },
-                  models: current.models,
-                  infrastructure: current.infrastructure,
+                  models: [model.body],
+                  infrastructure: protocol.body.infrastructure,
                 },
               },
             });
