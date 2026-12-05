@@ -312,7 +312,7 @@ export async function runEvidence(
     await measure(
       "supply-chain",
       ["supplyReview"],
-      "Retained exact archive/SRI/license facts and both reviewed locks match the candidate's source policies and unresolved advisories remain blocking",
+      "Retained exact archive/SRI/license facts and both reviewed locks match the candidate's source policies; recorded findings are exactly governed by expiring exceptions",
       () => supplyReview(input.candidateManifest, context),
       [
         "Recorded exact graph review is time-bound; no publication provenance or future security clearance",

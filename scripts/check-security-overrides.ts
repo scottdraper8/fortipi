@@ -491,7 +491,7 @@ async function checkInstalled(root: string, policy: SecurityPolicy): Promise<voi
     );
   }
 }
-function findings(value: unknown): Record<string, string[]> {
+export function parseSupplyChainFindings(value: unknown): Record<string, string[]> {
   const supply = object(value, "supply-chain policy");
   const advisory = object(supply.advisory, "supply-chain advisory");
   assert.ok(Array.isArray(advisory.findings), "supply-chain findings must be an array");
@@ -553,7 +553,9 @@ async function checkOffline(
     const other = await readLock(root, path);
     assert.deepEqual(canonical(other.overrides), {}, `${path} must remain override-free`);
   }
-  const recorded = findings(JSON.parse(await readFile(resolve(root, supplyChainPath), "utf8")));
+  const recorded = parseSupplyChainFindings(
+    JSON.parse(await readFile(resolve(root, supplyChainPath), "utf8")),
+  );
   checkGovernedFindings(policy, recorded);
   await checkInstalled(root, policy);
   return { lock, findings: recorded };

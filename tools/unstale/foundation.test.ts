@@ -20,6 +20,7 @@ import {
   githubRequestHeaders,
   loadSecurityPolicy,
   parseSecurityPolicy,
+  parseSupplyChainFindings,
   probeStaleOverride,
 } from "../../scripts/check-security-overrides.ts";
 import type { DependencyPatch } from "../../scripts/dependency-patches.ts";
@@ -595,7 +596,13 @@ test("security override policy rejects expiry, changed findings and extra reacha
   );
   const exception = policy.exceptions[0];
   assert.ok(exception);
-  checkGovernedFindings(policy, { [exception.identity]: exception.advisories });
+  const parsedFindings = parseSupplyChainFindings({
+    advisory: {
+      findings: exception.advisories.map((advisory) => `${exception.identity}: ${advisory}`),
+    },
+  });
+  assert.deepEqual(parsedFindings, { [exception.identity]: exception.advisories });
+  checkGovernedFindings(policy, parsedFindings);
   assert.throws(
     () => checkGovernedFindings(policy, { [exception.identity]: exception.advisories.slice(1) }),
     /Finding set changed/,
