@@ -105,11 +105,14 @@ export async function pythonTrees(
     state: TreeNode["state"],
   ) {
     const end = Date.now() + 20000;
+    let observed: TreeNode["state"] | "unobserved" = "unobserved";
     while (Date.now() < end) {
       const node = stateNode(await p.command({ op: "tree-state", refresh: true }), id);
+      observed = node.state;
       if (node.state === state) return node;
       await new Promise((r) => setTimeout(r, 100));
     }
+    progress(`node-timeout-wanted-${state}-observed-${observed}`);
     throw new Error("Public tree state deadline");
   }
   async function waitTask(id: string, state: string) {

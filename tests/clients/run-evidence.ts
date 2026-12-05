@@ -951,24 +951,7 @@ export async function runEvidence(
             infrastructure.bounds.requestsPerPrincipalMinute = 1000;
             infrastructure.bounds.requestsPerInstallMinute = 1000;
             setup("configuration-inputs");
-            await roles.call({
-              operationId: "patchConfiguration",
-              path: {},
-              query: {},
-              body: {
-                requestId: crypto.randomUUID(),
-                expectedVersion: 1,
-                configuration: {
-                  version: 2,
-                  workspace: binding.config,
-                  execution: { kind: "native", executorId, trust: "host" },
-                  routing: { kind: "explicit", targetIds: [executorId] },
-                  models: [model.body],
-                  infrastructure,
-                },
-              },
-            });
-            setup("configuration-patched");
+            let configurationPatched = false;
             const proof = await publicTreeContext({
               installed: ports,
               roles,
@@ -984,6 +967,27 @@ export async function runEvidence(
               target: { kind: "executor", executorId, generation: 1 },
               mode: "local",
               prepareDispatch: async (dispatch, content) => {
+                if (!configurationPatched) {
+                  await roles.call({
+                    operationId: "patchConfiguration",
+                    path: {},
+                    query: {},
+                    body: {
+                      requestId: crypto.randomUUID(),
+                      expectedVersion: 1,
+                      configuration: {
+                        version: 2,
+                        workspace: binding.config,
+                        execution: { kind: "native", executorId, trust: "host" },
+                        routing: { kind: "explicit", targetIds: [executorId] },
+                        models: [model.body],
+                        infrastructure,
+                      },
+                    },
+                  });
+                  configurationPatched = true;
+                  setup("configuration-patched");
+                }
                 assert.equal(
                   (
                     await runtime.api(`/__test/agents/${state.agent.agentId}/targeted-tool`, {
