@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { Parser } from "tar";
+import { entries } from "tar";
 import { parseAllDocuments } from "yaml";
 import { archive } from "../tools/unstale/review-supply-chain.ts";
 import { type DependencyPatch, dependencyPatches } from "./dependency-patches.ts";
@@ -214,105 +214,60 @@ async function reviewedFiles(raw: Buffer): Promise<{
   const aliases: { archivePath: string; path: string }[] = [];
   let prefix: string | undefined;
   let total = 0;
-  await new Promise<void>((accept, reject) => {
-    let stopped = false;
-    const fail = (error: unknown) => {
-      if (stopped) return;
-      stopped = true;
-      const reason = error instanceof Error ? error : new Error(String(error));
-      reject(reason);
-      parser.abort(reason);
+  for await (const entry of entries(raw, {
+    strict: true,
+    maxMetaEntrySize: 1024 * 1024,
+    maxDecompressionRatio: 1000,
+  })) {
+    assert.ok(
+      !entry.linkpath && ["File", "Directory"].includes(entry.type),
+      "Reviewed archive link/special member",
+    );
+    assert.ok(
+      !entry.path.includes("\\") &&
+        !entry.path.startsWith("/") &&
+        !entry.path.split("/").includes(".."),
+    );
+    // Some authenticated upstream tarballs use ./ root markers. This
+    // normalization is source-only; retained readers keep strict headers.
+    const clean = posix.normalize(entry.path).replace(/\/$/, "");
+    if (entry.type === "Directory" && clean === ".") continue;
+    sourcePath(clean);
+    const parts = clean.split("/");
+    prefix ??= parts[0];
+    assert.equal(parts[0], prefix, "Multiple reviewed archive roots");
+    if (entry.type === "Directory") continue;
+    const local = sourcePath(parts.slice(1).join("/"));
+    assert.ok(!rawSeen.has(entry.path), `Duplicate original archive header: ${entry.path}`);
+    rawSeen.add(entry.path);
+    const seenPath = seen.get(local.toLowerCase());
+    assert.ok(!seenPath || seenPath === local, `Case-colliding reviewed archive member: ${local}`);
+    seen.set(local.toLowerCase(), local);
+    assert.ok(
+      Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 256 * 1024 * 1024,
+    );
+    total += entry.size;
+    assert.ok(total <= 768 * 1024 * 1024 && rawSeen.size <= 50_000, "Reviewed archive work bound");
+    const body = Buffer.from(await entry.bytes());
+    assert.equal(body.length, entry.size);
+    const record = {
+      path: local,
+      size: body.length,
+      mode: (entry.mode ?? 0o644) & 0o777,
+      sha256: hash(body),
     };
-    const parser = new Parser({
-      strict: true,
-      maxMetaEntrySize: 1024 * 1024,
-      maxDecompressionRatio: 1000,
-      filter(path, entry) {
-        try {
-          assert.ok("type" in entry, "Expected reviewed tar header");
-          assert.ok(
-            !entry.linkpath && ["File", "Directory"].includes(entry.type),
-            "Reviewed archive link/special member",
-          );
-          assert.ok(
-            !path.includes("\\") && !path.startsWith("/") && !path.split("/").includes(".."),
-          );
-          // Some authenticated upstream tarballs use ./ root markers. This
-          // normalization is source-only; retained readers keep strict headers.
-          const clean = posix.normalize(path).replace(/\/$/, "");
-          if (entry.type === "Directory" && clean === ".") return true;
-          sourcePath(clean);
-          const parts = clean.split("/");
-          prefix ??= parts[0];
-          assert.equal(parts[0], prefix, "Multiple reviewed archive roots");
-          if (entry.type === "Directory") return true;
-          const local = sourcePath(parts.slice(1).join("/"));
-          assert.ok(!rawSeen.has(path), `Duplicate original archive header: ${path}`);
-          rawSeen.add(path);
-          const prior = seen.get(local.toLowerCase());
-          assert.ok(!prior || prior === local, `Case-colliding reviewed archive member: ${local}`);
-          seen.set(local.toLowerCase(), local);
-          assert.ok(
-            Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 256 * 1024 * 1024,
-          );
-          total += entry.size;
-          assert.ok(
-            total <= 768 * 1024 * 1024 && rawSeen.size <= 50_000,
-            "Reviewed archive work bound",
-          );
-          return true;
-        } catch (error) {
-          fail(error);
-          return false;
-        }
-      },
-      onReadEntry(entry) {
-        if (stopped) return;
-        if (entry.type === "Directory") {
-          entry.resume();
-          return;
-        }
-        const local = posix.normalize(entry.path).split("/").slice(1).join("/");
-        const chunks: Buffer[] = [];
-        let size = 0;
-        entry.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          chunks.push(chunk);
-        });
-        entry.on("end", () => {
-          if (stopped) return;
-          try {
-            assert.equal(size, entry.size);
-            const body = Buffer.concat(chunks);
-            const record = {
-              path: local,
-              size,
-              mode: (entry.mode ?? 0o644) & 0o777,
-              sha256: hash(body),
-            };
-            const prior = byPath.get(local);
-            if (prior) {
-              // Exact reviewed raw archives sometimes repeat ./ aliases. Only
-              // identical authenticated source records may share a physical file.
-              assert.deepEqual(record, prior, `Conflicting reviewed source alias: ${local}`);
-              aliases.push({ archivePath: entry.path, path: local });
-            } else {
-              records.push(record);
-              byPath.set(local, record);
-              bytes.set(local, body);
-            }
-          } catch (error) {
-            fail(error);
-          }
-        });
-      },
-    });
-    parser.on("error", reject);
-    parser.on("end", () => {
-      if (!stopped) accept();
-    });
-    parser.end(raw);
-  });
+    const prior = byPath.get(local);
+    if (prior) {
+      // Exact reviewed raw archives sometimes repeat ./ aliases. Only
+      // identical authenticated source records may share a physical file.
+      assert.deepEqual(record, prior, `Conflicting reviewed source alias: ${local}`);
+      aliases.push({ archivePath: entry.path, path: local });
+    } else {
+      records.push(record);
+      byPath.set(local, record);
+      bytes.set(local, body);
+    }
+  }
   return { records: records.sort((a, b) => a.path.localeCompare(b.path, "en")), bytes, aliases };
 }
 
@@ -1036,103 +991,69 @@ export async function createRuntimeBundle(
     const records: RuntimeFileRecord[] = [];
     const manifests = new Map<string, Buffer>();
     const seen = new Set<string>();
-    await new Promise<void>((accept, reject) => {
-      let stopped = false;
-      let bytes = 0;
-      const stream = createReadStream(tarball, { highWaterMark: 64 * 1024 });
-      const fail = (error: unknown) => {
-        if (stopped) return;
-        stopped = true;
-        const reason = error instanceof Error ? error : new Error(String(error));
-        clearTimeout(timer);
-        reject(reason);
-        stream.destroy();
-        parser.abort(reason);
-      };
-      const parser = new Parser({
+    let bytes = 0;
+    const stream = createReadStream(tarball, { highWaterMark: 64 * 1024 });
+    const timer = setTimeout(
+      () => stream.destroy(new Error("Producer pack verification timeout")),
+      120_000,
+    );
+    timer.unref();
+    try {
+      for await (const entry of entries(stream, {
         strict: true,
         maxMetaEntrySize: 1024 * 1024,
         maxDecompressionRatio: 1000,
-        filter(path, entry) {
-          try {
-            assert.ok("type" in entry && entry.type === "File" && !entry.linkpath);
-            assert.ok(path.startsWith("package/"));
-            const local = sourcePath(path.slice(8));
-            assert.ok(!seen.has(local), `Duplicate producer header: ${local}`);
-            seen.add(local);
-            const allowed = expected.get(local);
-            assert.ok(allowed, `Unexpected producer header: ${local}`);
-            assert.ok(
+      })) {
+        assert.ok(entry.type === "File" && !entry.linkpath);
+        assert.ok(entry.path.startsWith("package/"));
+        const path = sourcePath(entry.path.slice(8));
+        assert.ok(!seen.has(path), `Duplicate producer header: ${path}`);
+        seen.add(path);
+        const allowed = expected.get(path);
+        assert.ok(allowed, `Unexpected producer header: ${path}`);
+        assert.ok(
+          allowed.some(
+            (file) =>
+              file.size === entry.size &&
+              (file.mode & 0o111 ? 0o755 : 0o644) === ((entry.mode ?? 0) & 0o777),
+          ),
+          `Wrong producer header: ${path}`,
+        );
+        assert.ok(
+          entry.size <= 32_000_000 ||
+            (path === seaPath &&
+              sourceName === "fortipi-cli" &&
               allowed.some(
-                (file) =>
-                  file.size === entry.size &&
-                  (file.mode & 0o111 ? 0o755 : 0o644) === ((entry.mode ?? 0) & 0o777),
-              ),
-              `Wrong producer header: ${local}`,
-            );
-            assert.ok(
-              entry.size <= 32_000_000 ||
-                (local === seaPath &&
-                  sourceName === "fortipi-cli" &&
-                  allowed.some(
-                    (file) => file.size === entry.size && file.sha256 === frozen.binarySha256,
-                  )),
-              `Dependency producer member too large: ${local}`,
-            );
-            bytes += entry.size;
-            assert.ok(bytes <= ceiling);
-            return true;
-          } catch (error) {
-            fail(error);
-            return false;
-          }
-        },
-        onReadEntry(entry) {
-          if (stopped) return;
-          const path = entry.path.slice(8);
-          const digest = createHash("sha256");
-          const isManifest =
-            path.startsWith("node_modules/") && packageAddress(path).local === "package.json";
-          const chunks: Buffer[] = [];
-          let length = 0;
-          entry.on("data", (chunk: Buffer) => {
-            digest.update(chunk);
-            length += chunk.length;
-            if (isManifest) chunks.push(chunk);
-          });
-          entry.on("end", () => {
-            try {
-              if (stopped) return;
-              assert.equal(length, entry.size);
-              const sha256 = digest.digest("hex");
-              assert.ok(
-                expected.get(path)!.some((file) => file.sha256 === sha256),
-                `Packed source bytes differ: ${path}`,
-              );
-              if (path.startsWith("node_modules/"))
-                records.push({ path, size: length, mode: (entry.mode ?? 0) & 0o777, sha256 });
-              if (isManifest) manifests.set(packageAddress(path).directory, Buffer.concat(chunks));
-            } catch (error) {
-              fail(error);
-            }
-          });
-        },
-      });
-      const timer = setTimeout(
-        () => fail(new Error("Producer pack verification timeout")),
-        120_000,
-      );
-      timer.unref();
-      stream.on("error", fail);
-      parser.on("error", fail);
-      parser.on("end", () => {
-        if (!stopped) {
-          clearTimeout(timer);
-          accept();
+                (file) => file.size === entry.size && file.sha256 === frozen.binarySha256,
+              )),
+          `Dependency producer member too large: ${path}`,
+        );
+        bytes += entry.size;
+        assert.ok(bytes <= ceiling);
+        const digest = createHash("sha256");
+        const isManifest =
+          path.startsWith("node_modules/") && packageAddress(path).local === "package.json";
+        const chunks: Buffer[] = [];
+        let length = 0;
+        for await (const chunk of entry.body) {
+          digest.update(chunk);
+          length += chunk.length;
+          if (isManifest) chunks.push(Buffer.from(chunk));
         }
-      });
-      stream.pipe(parser);
-    });
+        assert.equal(length, entry.size);
+        const sha256 = digest.digest("hex");
+        assert.ok(
+          allowed.some((file) => file.sha256 === sha256),
+          `Packed source bytes differ: ${path}`,
+        );
+        if (path.startsWith("node_modules/"))
+          records.push({ path, size: length, mode: (entry.mode ?? 0) & 0o777, sha256 });
+        if (isManifest) manifests.set(packageAddress(path).directory, Buffer.concat(chunks));
+      }
+    } finally {
+      clearTimeout(timer);
+      stream.destroy();
+    }
     assert.equal(seen.size, expected.size, "Incomplete supported producer pack");
     const addresses = await verifyPackedEdges(
       closure,

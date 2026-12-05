@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachWranglerFailure, CliError, check } from "./errors.js";
+import { TextDecoder, types } from "node:util";
+import {
+  attachWranglerFailure,
+  attachWranglerStartupCandidate,
+  CliError,
+  check,
+} from "./errors.js";
 import { helperEnvironment } from "./profiles.js";
 
 export interface WranglerRequest {
@@ -19,6 +25,99 @@ export interface WranglerRequest {
 }
 export interface WranglerPort {
   run(request: WranglerRequest): Promise<string>;
+}
+/** Internal module helper only: one complete same-child stderr stream, no retained prose. */
+export function collectWranglerStartupHelper() {
+  const bytes = Buffer.alloc(65536);
+  let length = 0;
+  let closed = false;
+  const clear = () => {
+    bytes.fill(0);
+    length = 0;
+    closed = true;
+  };
+  return {
+    observe(chunk: unknown): void {
+      if (closed) return;
+      try {
+        if (
+          !chunk ||
+          typeof chunk !== "object" ||
+          types.isProxy(chunk) ||
+          !types.isUint8Array(chunk) ||
+          Object.getPrototypeOf(chunk) !== Buffer.prototype ||
+          Object.hasOwn(chunk, "length")
+        ) {
+          clear();
+          return;
+        }
+        const size = chunk.length;
+        if (size > bytes.length - length) {
+          clear();
+          return;
+        }
+        for (let index = 0; index < size; index++) bytes[length + index] = chunk[index] ?? 0;
+        length += size;
+      } catch {
+        clear();
+      }
+    },
+    finish(): true | null {
+      if (closed) return null;
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          bytes.subarray(0, length),
+        );
+        if (!text.endsWith("\n") || text.startsWith("\uFEFF")) return null;
+        let normalized = "";
+        for (let index = 0; index < text.length; index++) {
+          const code = text.charCodeAt(index);
+          if (code === 27) {
+            if (text[index + 1] !== "[") return null;
+            let end = index + 2;
+            while (
+              end < text.length &&
+              end - index < 32 &&
+              ((text.charCodeAt(end) >= 48 && text.charCodeAt(end) <= 57) || text[end] === ";")
+            )
+              end++;
+            if (end - index >= 32 || text[end] !== "m") return null;
+            index = end;
+          } else if (code === 13) {
+            if (text[index + 1] !== "\n") return null;
+          } else {
+            if (
+              (code < 32 && code !== 10) ||
+              (code >= 127 && code <= 159) ||
+              code === 0x2028 ||
+              code === 0x2029
+            )
+              return null;
+            normalized += text[index];
+          }
+        }
+        const helper =
+          "✘ [ERROR] Your Worker failed validation because it exceeded startup limits.";
+        const api = /^✘ \[ERROR\] A request to the Cloudflare API \([^\r\n]{1,2048}\) failed\.$/;
+        let phase = 0;
+        for (const line of normalized.split("\n")) {
+          if (line === "") continue;
+          if (line === helper) {
+            if (phase !== 0) return null;
+            phase = 1;
+          } else if (api.test(line)) {
+            if (phase !== 1) return null;
+            phase = 2;
+          } else if (phase === 0 || !line.startsWith("  ")) return null;
+        }
+        return phase === 2 ? true : null;
+      } catch {
+        return null;
+      } finally {
+        clear();
+      }
+    },
+  };
 }
 export async function wranglerBin(): Promise<string> {
   check(process.versions.node === "26.13.1", "verified_node_26_13_required", 3);
@@ -96,6 +195,10 @@ export const wrangler: WranglerPort = {
             ? ["inherit", process.stderr, process.stderr]
             : [request.inheritInput ? "inherit" : "pipe", "pipe", "pipe"],
         });
+        let startup: ReturnType<typeof collectWranglerStartupHelper> | undefined;
+        try {
+          if (operation === "deploy") startup = collectWranglerStartupHelper();
+        } catch {}
         let output = "";
         let total = 0;
         let oversized = false;
@@ -119,6 +222,14 @@ export const wrangler: WranglerPort = {
             oversized = true;
             abort();
           }
+          try {
+            startup?.observe(data);
+          } catch {
+            try {
+              startup?.finish();
+            } catch {}
+            startup = undefined;
+          }
         });
         child.stdin?.on("error", () => {
           inputFailed = true;
@@ -126,6 +237,10 @@ export const wrangler: WranglerPort = {
         });
         child.once("error", () => {
           signal.removeEventListener("abort", abort);
+          try {
+            startup?.finish();
+          } catch {}
+          startup = undefined;
           const error = new CliError("wrangler_spawn_failed", 3);
           try {
             attachWranglerFailure(error, {
@@ -138,12 +253,18 @@ export const wrangler: WranglerPort = {
               inputFailed,
               commandFailed: null,
               commandCode: null,
+              startupHelper: null,
             });
           } catch {}
           reject(error);
         });
         child.once("close", (code, childSignal) => {
           signal.removeEventListener("abort", abort);
+          let startupHelper: true | null = null;
+          try {
+            startupHelper = startup?.finish() ?? null;
+          } catch {}
+          startup = undefined;
           if (code === 0 && !signal.aborted && !oversized && !inputFailed) accept(output);
           else {
             const error = new CliError(
@@ -170,7 +291,9 @@ export const wrangler: WranglerPort = {
                 inputFailed,
                 commandFailed: null,
                 commandCode: null,
+                startupHelper: null,
               });
+              attachWranglerStartupCandidate(error, startupHelper);
             } catch {}
             reject(error);
           }
@@ -192,6 +315,7 @@ export const wrangler: WranglerPort = {
           inputFailed: null,
           commandFailed: null,
           commandCode: null,
+          startupHelper: null,
         });
       } catch {}
       throw error;

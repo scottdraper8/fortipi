@@ -9,7 +9,7 @@ Agents assigned architecture, security, integration or final QA must read the or
 Maintain a concise agent-resume.md before compaction. Link canonical plans and evidence; replace stale status rather than append a diary.
 Keep generated big-build material under .agent-docs/tmp/big-build/. Do not copy logs into prompts or grow duplicate scratchpads.
 
-Use Node 26.13.1 and pnpm 12.23.0. This session's authenticated local prefixes and guarded runner are recorded in the current resume note. Retain older binaries for historical source reproduction; do not replace shared binaries during active jobs.
+Use Node 26.13.1 and pnpm 12.25.1. This session's authenticated local prefixes and guarded runner are recorded in the current resume note. Retain older binaries for historical source reproduction; do not replace shared binaries during active jobs.
 Before Node/pnpm worktree commands, select the reviewed toolchain on PATH. Downloads remain ignored; pin CI/runtime tooling in the actual manifests.
 Use TypeScript for the product and all repository-owned build/release/check tooling. Keep the deliberately independent non-TypeScript interoperability example isolated from the product/toolchain.
 
@@ -25,4 +25,4 @@ Use tailored pre-commit, automatic unstale, SHA-pinned Actions with StepSecurity
 User grants full local/GitHub access and autonomous implementation/release/deployment within this project.
 Manual step is user entering actual credentials into GitHub secrets. Do not build credential collection helpers.
 Never read, echo, log or persist secret values. Inspect GitHub secret names only; use keys solely within Actions jobs.
-Do not print environment dumps, auth files or credential-bearing requests. Follow .agent-deny.
+Do not print environment dumps, auth files or credential-bearing requests. Follow .pi-deny.

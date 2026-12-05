@@ -3,11 +3,23 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { sourceTestDiagnostic } from "../../../../scripts/source-test-processes.ts";
+import { scope } from "../../src/api/common.ts";
 import type * as D from "../../src/boundary/dto.js";
 import { eventually } from "./harness.ts";
 import { processCueMatches, processHarness, processRequestFailure } from "./process-harness.ts";
+import type { TestAgentSession } from "./runtime-worker.js";
+
+type NativeInputProbe = Awaited<ReturnType<TestAgentSession["inspectConversation"]>>;
 
 interface ProbeState {
+  lifecycleStorage?: {
+    enabled: boolean;
+    cap: number | null;
+    peak: number | null;
+    current: number;
+    reservationBase: number | null;
+  };
+  scheduledTreeIntents: number;
   barrier: string | null;
   admissions: {
     operationId: string;
@@ -15,7 +27,13 @@ interface ProbeState {
     taskId: string;
     receipt: D.AdmissionReceipt | null;
   }[];
-  creations: { conversationId: string }[];
+  creations: {
+    conversationId: string;
+    state: string;
+    piId: string | null;
+    nativeRun: number | null;
+    nonterminalTasks: number | null;
+  }[];
   piIds: string[];
 }
 interface CompletionWitness {
@@ -429,4 +447,417 @@ test("kill cues match only the exact run, agent, phase, arm and actor generation
     ),
     false,
   );
+});
+test("SIGKILL preserves admitted child ownership and queued feedback; mid-close recovery leaves the other root alive", {
+  timeout: 90000,
+}, async () => {
+  const h = await processHarness(undefined, { holdAfterSubmit: true, lifecycleAdmissions: 8 });
+  try {
+    const created = await h.api<D.Agent>("/v1/agents", {
+      requestId: crypto.randomUUID(),
+      name: "tree-recovery",
+      model: { providerId: "cloudflare", modelId: "@cf/zai-org/glm-5.3-flash" },
+    });
+    assert.equal(created.status, 201);
+    const agentId = created.body.agentId;
+    const probe = `/__test/agents/${agentId}`;
+    const checkLifecycleStorage = async () => {
+      const report = (await h.api<ProbeState>(`${probe}/state`)).body.lifecycleStorage;
+      assert.ok(report);
+      const cap = 8 * 1024 * 1024;
+      assert.equal(report.enabled, true);
+      assert.equal(report.cap, cap);
+      assert.equal(report.reservationBase, cap);
+      assert.ok(report.peak !== null && report.peak >= report.current && report.peak <= cap);
+      assert.ok(Number.isSafeInteger(report.current) && report.current <= cap);
+    };
+    await checkLifecycleStorage();
+    const roots = await Promise.all(
+      ["A", "B"].map((title) =>
+        h.api<D.Conversation>(`/v1/agents/${agentId}/conversations`, {
+          requestId: crypto.randomUUID(),
+          title,
+        }),
+      ),
+    );
+    for (const root of roots) assert.equal(root.status, 201);
+    const a = roots[0]!.body.conversationId,
+      b = roots[1]!.body.conversationId;
+    const tree = async (id: string) => {
+      const result = await h.api<D.TreeSnapshot>(`/v1/conversations/${id}/tree`);
+      assert.equal(result.status, 200);
+      return result.body;
+    };
+    await Promise.all([tree(a), tree(b)]);
+    const held = await h.api<D.AdmissionReceipt>(`/v1/conversations/${a}/messages`, {
+      clientRequestId: crypto.randomUUID(),
+      content: "hold-completion",
+      busyBehavior: "followUp",
+    });
+    assert.equal(held.status, 202);
+    await eventually(
+      () => h.api<D.Task>(`/v1/tasks/${held.body.taskId}`),
+      (r) => r.body.status.state === "running",
+    );
+    const active = await tree(a);
+    const rootGrant = [
+      {
+        grantId: "durable-A",
+        version: 1,
+        resources: scope({
+          agentIds: [agentId],
+          conversationIds: [a],
+          actions: [
+            "conversations.read",
+            "conversations.create",
+            "messages.submit",
+            "events.read",
+            "trees.read",
+            "trees.launch",
+            "trees.input",
+            "trees.control",
+            "tasks.cancel",
+          ],
+        }),
+      },
+    ];
+    const owner = await h.api<D.CredentialReceipt>("/v1/admin/credentials", {
+      requestId: crypto.randomUUID(),
+      role: "client",
+      grants: rootGrant,
+    });
+    assert.equal(owner.status, 201);
+    if (owner.body.state !== "issued") assert.fail("Expected original root owner issuance");
+    await h.api(`${probe}/fault`, "after-create");
+    const body: D.TreeLaunch = {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      title: "child allocated before parent interrupt",
+    };
+    const lost = h
+      .api<D.TreeReceipt>(`/v1/conversations/${a}/children`, body, "POST", owner.body.token)
+      .catch(() => undefined);
+    const allocated = await eventually(
+      async () => (await h.api<ProbeState>(`${probe}/state`)).body,
+      (s) => s.barrier === "after-create",
+    );
+    const pending = await tree(a);
+    const child = pending.nodes.find((n) => n.parentId === a)!;
+    assert.equal(child.state, "starting", "The durable parent edge exists before allocation reply");
+    assert.equal(
+      allocated.creations.filter((creation) => creation.conversationId === child.nodeId).length,
+      1,
+      "Exactly one creation intent belongs to the admitted child, alongside the two root intents",
+    );
+    const originalParentRun = allocated.creations.find(
+      (creation) => creation.conversationId === a,
+    )!.nativeRun;
+    assert.notEqual(originalParentRun, null);
+    const interrupted = await h.api<D.TreeReceipt>(`/v1/conversations/${a}/tree/control`, {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      expectedActiveGeneration: active.root.activeGeneration,
+      action: "interrupt",
+    });
+    assert.equal(interrupted.status, 202, "A held allocation cannot lock parent-turn interruption");
+    await h.crash();
+    await lost;
+    await h.start();
+    const revoked = await h.api(
+      `/v1/admin/credentials/${owner.body.credential.credentialId}/revoke`,
+      { requestId: crypto.randomUUID(), expectedGeneration: owner.body.credential.generation },
+    );
+    assert.ok(revoked.status === 200 || revoked.status === 202);
+    const replacement = await h.api<D.CredentialReceipt>("/v1/admin/credentials", {
+      requestId: crypto.randomUUID(),
+      role: "client",
+      grants: rootGrant,
+    });
+    assert.equal(replacement.status, 201);
+    if (replacement.body.state !== "issued") assert.fail("Expected fresh root owner issuance");
+    assert.notEqual(replacement.body.credential.credentialId, owner.body.credential.credentialId);
+    const recovered = await h.api<D.TreeReceipt>(
+      `/v1/conversations/${a}/children`,
+      body,
+      "POST",
+      replacement.body.token,
+    );
+    assert.equal(recovered.status, 202);
+    assert.equal(recovered.body.node.nodeId, child.nodeId);
+    assert.equal(
+      recovered.body.node.state,
+      "open",
+      "Admitted child survives parent TURN interruption",
+    );
+    assert.deepEqual(
+      (await h.api<ProbeState>(`${probe}/state`)).body.piIds,
+      allocated.piIds,
+      "Provenance recovery cannot allocate a second private conversation",
+    );
+    // The earlier turn was explicitly interrupted. A new authorized parent turn
+    // now stays active so the next crash tests automatic recovery, not auto-resume
+    // of an intentionally paused failed turn under afterFailedRun: keep.
+    const interruptedParent = await eventually(
+      async () => (await h.api<NativeInputProbe>(`${probe}/inspect?cid=${a}`)).body.runState,
+      (state) => state.taskId === null && state.failure === "aborted",
+    );
+    assert.equal(interruptedParent.taskId, null);
+    const laterParent = await h.api<D.AdmissionReceipt>(`/v1/conversations/${a}/messages`, {
+      clientRequestId: crypto.randomUUID(),
+      content: "after-submit",
+      busyBehavior: "followUp",
+    });
+    assert.equal(laterParent.status, 202);
+    const parentHeld = await eventually(
+      async () => (await h.api<CompletionWitness>(`${probe}/completion`)).body,
+      (state) => state.entered && !state.released && !state.replyProduced,
+    );
+    assert.equal(parentHeld.enabled, true);
+    const grand = await h.api<D.TreeReceipt>(`/v1/conversations/${child.nodeId}/children`, {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      title: "durable grandchild",
+    });
+    assert.equal(grand.status, 202);
+    const input = await h.api<D.TreeReceipt>(`/v1/conversations/${child.nodeId}/tree/input`, {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      expectedActiveGeneration: 0,
+      mode: "queue",
+      content: "feedback-persisted-before-owner-crash",
+    });
+    assert.equal(input.status, 202);
+    const feedback = `[Subagent ${child.nodeId}]`;
+    const queuedProjection = await eventually(
+      async () => (await h.api<D.ConversationProjection>(`/v1/conversations/${a}`)).body,
+      (s) =>
+        s.messages.some(
+          (m) =>
+            m.role === "user" &&
+            m.content.includes(feedback) &&
+            m.content.includes("feedback-persisted-before-owner-crash"),
+        ),
+    );
+    const feedbackMessage = queuedProjection.messages.find(
+      (message) =>
+        message.role === "user" &&
+        message.content.includes(feedback) &&
+        message.content.includes("feedback-persisted-before-owner-crash"),
+    )!;
+    const beforeCrash = (await h.api<NativeInputProbe>(`${probe}/inspect?cid=${a}`)).body;
+    assert.equal((await tree(a)).root.taskId, laterParent.body.taskId);
+    assert.equal(
+      (await h.api<D.Task>(`/v1/tasks/${laterParent.body.taskId}`)).body.status.state,
+      "running",
+    );
+    const queuedFeedback = beforeCrash.inputStates.find(
+      (submission) => submission.messageId === feedbackMessage.messageId,
+    )!;
+    assert.ok(queuedFeedback);
+    assert.equal(queuedFeedback.state, "queued");
+    assert.equal(queuedFeedback.hasEntry, false);
+    assert.notEqual(beforeCrash.runState.taskId, null);
+    assert.notEqual(
+      beforeCrash.runState.taskId,
+      originalParentRun,
+      "Feedback waits behind a different actual parent generation",
+    );
+    const identities = (await h.api<ProbeState>(`${probe}/state`)).body.piIds;
+    await h.crash();
+    await h.start();
+    const reopenedParentHeld = await eventually(
+      async () => (await h.api<CompletionWitness>(`${probe}/completion`)).body,
+      (state) => state.entered && !state.released && !state.replyProduced,
+    );
+    assert.notEqual(reopenedParentHeld.generation, parentHeld.generation);
+    const afterCrash = (await h.api<NativeInputProbe>(`${probe}/inspect?cid=${a}`)).body;
+    assert.equal(afterCrash.runState.taskId, beforeCrash.runState.taskId);
+    assert.deepEqual(
+      afterCrash.inputStates.find(
+        (submission) => submission.messageId === feedbackMessage.messageId,
+      ),
+      queuedFeedback,
+      "The same native feedback submission survives the crash without another parent input",
+    );
+    assert.equal((await h.api(`${probe}/completion`, {}, "POST")).status, 200);
+    const resumed = await eventually(
+      async () =>
+        (await h.api<{ entries: { kind: string; text: string }[] }>(`${probe}/inspect?cid=${a}`))
+          .body.entries,
+      (entries) =>
+        entries.some(
+          (e) =>
+            e.kind === "pi.user" &&
+            e.text.includes(feedback) &&
+            e.text.includes("feedback-persisted-before-owner-crash"),
+        ),
+    );
+    assert.equal(
+      resumed.filter(
+        (e) =>
+          e.kind === "pi.user" &&
+          e.text.includes(feedback) &&
+          e.text.includes("feedback-persisted-before-owner-crash"),
+      ).length,
+      1,
+      "Queued feedback resumes one actual Pi input after runtime death",
+    );
+    assert.deepEqual((await h.api<ProbeState>(`${probe}/state`)).body.piIds, identities);
+    await h.api(`${probe}/fault`, "before-tree-close");
+    const beforeClose = await tree(a);
+    const close: D.TreeControl = {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: beforeClose.root.generation,
+      expectedActiveGeneration: beforeClose.root.activeGeneration,
+      action: "close",
+    };
+    const closing = await h.api<D.TreeReceipt>(`/v1/conversations/${a}/tree/control`, close);
+    assert.equal(closing.status, 202);
+    await eventually(
+      async () => (await h.api<ProbeState>(`${probe}/state`)).body,
+      (s) => s.barrier === "before-tree-close",
+    );
+    assert.equal((await tree(a)).root.state, "closing");
+    await h.crash();
+    await h.start();
+    assert.deepEqual(
+      await h.api(`/v1/conversations/${a}/tree/control`, close),
+      closing,
+      "Close retry retains its original intent and receipt",
+    );
+    const closed = await eventually(
+      async () => {
+        await h.api(`${probe}/repair`, {}, "POST");
+        return tree(a);
+      },
+      (s) => s.nodes.every((n) => n.state === "closed"),
+    );
+    assert.equal(closed.nodes.length, 3);
+    assert.equal(
+      (await tree(b)).root.state,
+      "open",
+      "Other same-principal root survives the close cascade and DO restart",
+    );
+    assert.deepEqual((await h.api<ProbeState>(`${probe}/state`)).body.piIds, identities);
+    const third = await h.api<D.Conversation>(`/v1/agents/${agentId}/conversations`, {
+      requestId: crypto.randomUUID(),
+      title: "close-only pending ownership",
+    });
+    assert.equal(third.status, 201);
+    const c = third.body.conversationId;
+    await tree(c);
+    const launchOwner = await h.api<D.CredentialReceipt>("/v1/admin/credentials", {
+      requestId: crypto.randomUUID(),
+      role: "client",
+      grants: [
+        {
+          grantId: "C-launch",
+          version: 1,
+          resources: scope({
+            agentIds: [agentId],
+            conversationIds: [c],
+            actions: ["conversations.read", "conversations.create", "trees.read", "trees.launch"],
+          }),
+        },
+      ],
+    });
+    if (launchOwner.body.state !== "issued") assert.fail("Expected original pending-child owner");
+    await h.api(`${probe}/fault`, "after-create");
+    const pendingLaunch: D.TreeLaunch = {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      title: "must-close-original-allocation",
+    };
+    const unacknowledged = h
+      .api(`/v1/conversations/${c}/children`, pendingLaunch, "POST", launchOwner.body.token)
+      .catch(() => undefined);
+    await eventually(
+      async () => (await h.api<ProbeState>(`${probe}/state`)).body,
+      (s) => s.barrier === "after-create",
+    );
+    const admittedChild = (await tree(c)).nodes.find((n) => n.parentId === c)!;
+    assert.equal(admittedChild.state, "starting");
+    const originalAllocations = (await h.api<ProbeState>(`${probe}/state`)).body.piIds;
+    await h.crash();
+    await unacknowledged;
+    await h.start();
+    await h.api(`/v1/admin/credentials/${launchOwner.body.credential.credentialId}/revoke`, {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: launchOwner.body.credential.generation,
+    });
+    const cleanup = await h.api<D.CredentialReceipt>("/v1/admin/credentials", {
+      requestId: crypto.randomUUID(),
+      role: "client",
+      grants: [
+        {
+          grantId: "C-close-only",
+          version: 1,
+          resources: scope({
+            agentIds: [agentId],
+            conversationIds: [c],
+            actions: ["trees.control", "tasks.cancel"],
+          }),
+        },
+      ],
+    });
+    if (cleanup.body.state !== "issued") assert.fail("Expected fresh close-only owner");
+    const closeOnly: D.TreeControl = {
+      requestId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      expectedActiveGeneration: 0,
+      action: "close",
+    };
+    const closeAccepted = await h.api<D.TreeReceipt>(
+      `/v1/conversations/${c}/tree/control`,
+      closeOnly,
+      "POST",
+      cleanup.body.token,
+    );
+    assert.equal(
+      closeAccepted.status,
+      202,
+      "Cleanup does not require trees.launch/conversations.create authority",
+    );
+    await eventually(
+      async () => {
+        await h.api(`${probe}/repair`, {}, "POST");
+        return tree(c);
+      },
+      (s) => s.nodes.length === 2 && s.nodes.every((n) => n.state === "closed"),
+    );
+    const stoppedAllocation = (await h.api<ProbeState>(`${probe}/state`)).body;
+    assert.deepEqual(
+      stoppedAllocation.piIds,
+      originalAllocations,
+      "Close never allocates a replacement private conversation",
+    );
+    const originalCreation = stoppedAllocation.creations.find(
+      (item) => item.conversationId === admittedChild.nodeId,
+    )!;
+    assert.equal(originalCreation.state, "closed");
+    assert.notEqual(originalCreation.piId, null);
+    assert.equal(originalCreation.nativeRun, null);
+    assert.equal(
+      originalCreation.nonterminalTasks,
+      0,
+      "The exact original native allocation has no live owned work",
+    );
+    assert.deepEqual(
+      await h.api(`/v1/conversations/${c}/tree/control`, closeOnly, "POST", cleanup.body.token),
+      closeAccepted,
+    );
+    assert.equal((await tree(b)).root.state, "open");
+    assert.equal(
+      (await h.api<ProbeState>(`${probe}/state`)).body.scheduledTreeIntents,
+      0,
+      "Closed/rejected original intents remain historical, not recurring repair work",
+    );
+    assert.equal(
+      (await tree(a)).nodes.find((n) => n.nodeId === grand.body.node.nodeId)!.state,
+      "closed",
+    );
+    await checkLifecycleStorage();
+  } finally {
+    await h.close();
+  }
 });

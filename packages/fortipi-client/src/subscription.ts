@@ -33,15 +33,13 @@ export interface Subscription {
   readonly done: Promise<void>;
   close(): void;
 }
-export function subscribe(
+/** Shared replay/application state; transports own their connection and retry policy. */
+export function subscriptionState(
   client: FortiPiClient,
   conversationId: string,
   options: SubscriptionOptions,
-): Subscription {
-  const controller = new AbortController();
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, controller.signal])
-    : controller.signal;
+  signal: AbortSignal,
+) {
   const cursor = new AppliedCursor(options.after ?? 0);
   if (options.after !== undefined && !options.scope)
     throw new FortiPiError("cursor_scope_required");
@@ -59,15 +57,6 @@ export function subscribe(
     cursor.replace(0);
     scope = undefined;
   }
-  let readyResolve: () => void = () => {};
-  let readyReject: (error: unknown) => void = () => {};
-  const ready = new Promise<void>((resolve, reject) => {
-    readyResolve = resolve;
-    readyReject = reject;
-  });
-  void ready.catch(() => {});
-  const status = (value: ConnectionStatus, error?: FortiPiError) =>
-    options.onStatus?.(value, error);
   async function acceptTicket(ticket: TicketReceipt): Promise<void> {
     if (ticket.audience !== "client-stream" || ticket.expiresAt <= Date.now())
       throw new FortiPiError("invalid_ticket");
@@ -230,6 +219,45 @@ export function subscribe(
       }
     }
   }
+  return {
+    cursor,
+    get scope() {
+      return scope;
+    },
+    get initialized() {
+      return initialized;
+    },
+    reset() {
+      initialized = false;
+    },
+    acceptTicket,
+    snapshot,
+    apply,
+    page,
+    replay,
+  };
+}
+
+export function subscribe(
+  client: FortiPiClient,
+  conversationId: string,
+  options: SubscriptionOptions,
+): Subscription {
+  const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  const state = subscriptionState(client, conversationId, options, signal);
+  const { cursor, acceptTicket, snapshot, apply, page, replay } = state;
+  let readyResolve: () => void = () => {};
+  let readyReject: (error: unknown) => void = () => {};
+  const ready = new Promise<void>((resolve, reject) => {
+    readyResolve = resolve;
+    readyReject = reject;
+  });
+  void ready.catch(() => {});
+  const status = (value: ConnectionStatus, error?: FortiPiError) =>
+    options.onStatus?.(value, error);
   const done = (async () => {
     let retries = 0;
     let onlineSince = 0;
@@ -243,7 +271,7 @@ export function subscribe(
           for (let refreshes = 0; ; refreshes++) {
             const epoch = client.http.authenticationEpoch;
             await acceptTicket(liveTicket);
-            if (!initialized) await snapshot();
+            if (!state.initialized) await snapshot();
             await replay();
             if (
               liveTicket.expiresAt > Date.now() + 1000 &&
@@ -303,7 +331,7 @@ export function subscribe(
           if (onlineSince && Date.now() - onlineSince >= 30000) retries = 0;
           if (issue.code === "cursor.expired" || issue.code === "resync_required") {
             status("resyncing", issue);
-            initialized = false;
+            state.reset();
           } else if (issue.code === "event_gap" || issue.code === "stream_overflow") {
             status("resyncing", issue);
           } else if (
@@ -353,7 +381,7 @@ export function subscribe(
       return cursor.value;
     },
     get scope() {
-      return scope ? structuredClone(scope) : undefined;
+      return state.scope ? structuredClone(state.scope) : undefined;
     },
     ready,
     done,

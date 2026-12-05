@@ -21,7 +21,7 @@ import { delimiter, dirname, isAbsolute, posix, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { Parser } from "tar";
+import { entries } from "tar";
 import {
   copyPrivatePython,
   type PrivatePython,
@@ -147,13 +147,10 @@ export async function mesonFiles(raw: Buffer, pin = mesonPin): Promise<Map<strin
   const prefix = `meson-${pin.source}`;
   const seen = new Set<string>();
   const files = new Map<string, Buffer>();
-  await new Promise<void>((accept, reject) => {
-    const parser = new Parser({ strict: true });
-    parser.on("error", () => reject(new Error("Invalid Meson archive")));
-    parser.on("warn", () => reject(new Error("Invalid Meson archive")));
-    parser.on("ignoredEntry", () => reject(new Error("Unsupported Meson archive member")));
-    parser.on("end", accept);
-    parser.on("entry", (entry) => {
+  try {
+    for await (const entry of entries(tar, { strict: true })) {
+      let local = "";
+      let selected = false;
       try {
         const name = entry.path.replace(/\/$/, "");
         assert.ok(!name.includes("\\") && !hasControl(name), "Unsafe Meson archive path");
@@ -167,8 +164,8 @@ export async function mesonFiles(raw: Buffer, pin = mesonPin): Promise<Map<strin
         );
         assert.ok(!seen.has(name), "Duplicate Meson archive member");
         seen.add(name);
-        const local = name.slice(prefix.length + 1);
-        const selected =
+        local = name.slice(prefix.length + 1);
+        selected =
           ["meson.py", "COPYING", "mesonbuild"].includes(local) || local.startsWith("mesonbuild/");
         if (entry.type === "SymbolicLink" && !selected) {
           const target = entry.linkpath ?? "";
@@ -191,18 +188,20 @@ export async function mesonFiles(raw: Buffer, pin = mesonPin): Promise<Map<strin
           entry.size <= limit && (entry.type !== "Directory" || entry.size === 0),
           "Oversized Meson member",
         );
-        if (selected && entry.type === "File") {
-          const chunks: Buffer[] = [];
-          entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-          entry.on("end", () => files.set(local, Buffer.concat(chunks)));
-        }
-      } catch {
-        reject(new Error("Unsafe Meson archive member"));
+      } catch (error) {
+        if (error instanceof Error && error.message === "Unsupported Meson archive member")
+          throw error;
+        throw new Error("Unsafe Meson archive member", { cause: error });
       }
-      entry.resume();
-    });
-    parser.end(tar);
-  });
+      if (selected && entry.type === "File") files.set(local, Buffer.from(await entry.bytes()));
+    }
+  } catch (error) {
+    if (error instanceof Error && /(?:Unsafe|Unsupported) Meson archive member/.test(error.message))
+      throw error;
+    if ((error as { tarCode?: unknown }).tarCode === "TAR_ENTRY_UNSUPPORTED")
+      throw new Error("Unsupported Meson archive member");
+    throw new Error("Invalid Meson archive", { cause: error });
+  }
   assert.equal(
     digest(files.get("COPYING") ?? Buffer.alloc(0)),
     pin.licenseSha256,

@@ -26,4 +26,33 @@ export function consumers(browser: BrowserClient, native: NodeClient) {
   });
   // @ts-expect-error public commit has opaque stage, never a private allocation
   void native.uploads.commit("ws", "up", { childId: "private" });
+  const tree = browser.trees.connect({
+    agentId: "agent",
+    roots: [{ rootId: "root" }],
+    actions: ["events.read", "trees.read", "conversations.read", "trees.input", "messages.submit"],
+    onSnapshot: (_rootId, snapshot) => {
+      void snapshot.lastEventSeq;
+    },
+    onEvent: () => {},
+    onRequest: (_rootId, request) => {
+      void request.allowed;
+    },
+  });
+  void tree.snapshot("root");
+  tree.detach();
+  void native.trees.control("root", {
+    requestId: "close",
+    expectedGeneration: 1,
+    expectedActiveGeneration: 2,
+    action: "close",
+  });
+  // @ts-expect-error the duplex ticket ceiling requires explicit actions
+  void native.trees.connect({
+    agentId: "agent",
+    roots: [{ rootId: "root" }],
+    onSnapshot: () => {},
+    onEvent: () => {},
+  });
+  // @ts-expect-error tree input retains both lifetime and active generation fences
+  void native.trees.input("root", { requestId: "input", mode: "steer", content: "hello" });
 }

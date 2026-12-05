@@ -163,6 +163,10 @@ export class Store {
       CREATE INDEX IF NOT EXISTS fp_records_model_pending_v1 ON fp_records_v1(kind,json_extract(data,'$.state')) WHERE kind='admission' OR kind='creation';
       CREATE INDEX IF NOT EXISTS fp_records_intent_model_v1 ON fp_records_v1(kind,json_extract(data,'$.state')) WHERE kind='admission-intent';
       CREATE INDEX IF NOT EXISTS fp_records_resume_admission_v1 ON fp_records_v1(json_extract(data,'$.admission')) WHERE kind='control' AND json_extract(data,'$.input.operationId')='resumeTask';
+      CREATE INDEX IF NOT EXISTS fp_tree_root_v1 ON fp_records_v1(json_extract(data,'$.node.rootId'),id) WHERE kind='tree-node';
+      CREATE INDEX IF NOT EXISTS fp_tree_parent_v1 ON fp_records_v1(json_extract(data,'$.node.parentId'),json_extract(data,'$.node.state'),id) WHERE kind='tree-node';
+      CREATE INDEX IF NOT EXISTS fp_tree_request_node_v1 ON fp_records_v1(json_extract(data,'$.value.nodeId'),json_extract(data,'$.resolved'),id) WHERE kind='tree-request';
+      INSERT OR IGNORE INTO fp_records_v1(kind,id,data,due) VALUES('meta','tree-schema','1',NULL);
       CREATE TABLE IF NOT EXISTS fp_events_v1(conversation TEXT NOT NULL, seq INTEGER NOT NULL, source TEXT NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(conversation,seq), UNIQUE(conversation,source));
       CREATE TABLE IF NOT EXISTS fp_sources_v1(conversation TEXT NOT NULL, source TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(conversation,source));
       CREATE TABLE IF NOT EXISTS fp_messages_v1(conversation TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(conversation,id));

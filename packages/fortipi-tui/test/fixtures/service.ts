@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { Duplex } from "node:stream";
-import { FortiPiClient } from "fortipi-client/node";
+import { FortiPiClient, type TreeCommand } from "fortipi-client/node";
 import type {
   AdmissionReceipt,
   Approval,
@@ -15,7 +15,11 @@ import type {
   ReplayPage,
   Task,
   TicketIdentity,
+  TreeNode,
+  TreePendingRequest,
+  TreeReceipt,
 } from "fortipi-contract";
+import { canonicalJson } from "fortipi-contract";
 import { identity, protocol } from "../../../fortipi-client/test/fixtures/wire.ts";
 
 /** In-memory HTTP/WebSocket fixture. Exercises native clients, not Worker authorization/durability/model execution. */
@@ -47,6 +51,46 @@ export class FixtureService {
   readonly peers = new Set<Duplex>();
   readonly subscribers = new Set<Duplex>();
   readonly requests: string[] = [];
+  readonly treeNodes = new Map<string, TreeNode>([
+    [
+      "conv_1",
+      {
+        nodeId: "conv_1",
+        rootId: "conv_1",
+        parentId: null,
+        agentId: "agent_1",
+        state: "open",
+        generation: 0,
+        activeGeneration: 1,
+        version: 1,
+        taskId: "tree_task_A",
+      },
+    ],
+    [
+      "conv_B",
+      {
+        nodeId: "conv_B",
+        rootId: "conv_B",
+        parentId: null,
+        agentId: "agent_1",
+        state: "open",
+        generation: 0,
+        activeGeneration: 1,
+        version: 1,
+        taskId: "tree_task_B",
+      },
+    ],
+  ]);
+  readonly treePending = new Map<string, TreePendingRequest>();
+  readonly treeCommands: TreeCommand[] = [];
+  readonly treeReceipts = new Map<string, { command: string; receipt: TreeReceipt }>();
+  readonly treeReplyEffects: string[] = [];
+  readonly treeEvents = new Map<string, DurableEvent[]>();
+  readonly treeProjections = new Map<string, ConversationProjection>();
+  private readonly subscriptionRoots = new Map<Duplex, Set<string>>();
+  dropTreeAckOnce = false;
+  denyTreeAction: string | undefined;
+  treePageSize = 100;
   origin = "";
   busy = false;
   delayApproval: Promise<void> | undefined;
@@ -59,6 +103,7 @@ export class FixtureService {
     });
   });
   constructor() {
+    this.treeEvents.set("conv_1", this.events);
     this.server.on("upgrade", (request, socket, head) => {
       const url = new URL(request.url ?? "/", this.origin);
       const ticket = url.searchParams.get("ticket") ?? "";
@@ -120,16 +165,53 @@ export class FixtureService {
               type: "ack",
               requestId: command.requestId,
               operationId: "replayEvents",
-              receipt: this.replay(command.input.query.after),
+              receipt: this.replay(
+                command.input.query.after,
+                undefined,
+                100,
+                command.input.path.id,
+              ),
             });
             this.subscribers.add(socket);
+            const roots = this.subscriptionRoots.get(socket) ?? new Set<string>();
+            roots.add(command.input.path.id);
+            this.subscriptionRoots.set(socket, roots);
           }
+          if (command.type === "tree.snapshot") {
+            const root = this.treeNodes.get(command.input.path.id);
+            if (!root) {
+              this.treeError(socket, command.requestId, "not_found");
+              continue;
+            }
+            const nodes = [...this.treeNodes.values()].filter((n) => n.rootId === root.rootId);
+            const after = Number(command.input.query.pageToken?.replace("page_", "") ?? "0");
+            const limit = Math.min(this.treePageSize, command.input.query.limit ?? 100),
+              next = after + limit;
+            this.sendJson(socket, {
+              type: "ack",
+              requestId: command.requestId,
+              operationId: "snapshotSubagents",
+              receipt: {
+                root,
+                nodes: nodes.slice(after, next),
+                pending: [...this.treePending.values()].filter((p) =>
+                  nodes.slice(after, next).some((n) => n.nodeId === p.nodeId),
+                ),
+                through: this.treeEvents.get(root.rootId)?.length ?? 0,
+                hasMore: next < nodes.length,
+                nextAfter: next < nodes.length ? `page_${next}` : null,
+              },
+            });
+          }
+          if (["tree.launch", "tree.input", "tree.control", "tree.reply"].includes(command.type))
+            this.treeCommand(socket, command as TreeCommand);
         }
       });
       socket.on("error", () => {});
       socket.on("close", () => {
         this.peers.delete(socket);
         this.subscribers.delete(socket);
+        this.subscriptionRoots.delete(socket);
       });
     });
   }
@@ -167,19 +249,21 @@ export class FixtureService {
   private sendJson(socket: Duplex, value: unknown): void {
     this.send(socket, new TextEncoder().encode(JSON.stringify(value)));
   }
-  private replay(after: number, through = this.events.length, limit = 100): ReplayPage {
-    const events = this.events
-      .filter((e) => e.eventSeq > after && e.eventSeq <= through)
+  private replay(after: number, through?: number, limit = 100, rootId = "conv_1"): ReplayPage {
+    const history = this.treeEvents.get(rootId) ?? [];
+    const barrier = through ?? history.length;
+    const events = history
+      .filter((e) => e.eventSeq > after && e.eventSeq <= barrier)
       .slice(0, limit);
     const nextAfter = events.at(-1)?.eventSeq ?? after;
     return {
       events,
       after,
-      through,
-      lastEventSeq: this.events.length,
+      through: barrier,
+      lastEventSeq: history.length,
       nextAfter,
       retainedFloor: 0,
-      hasMore: nextAfter < through,
+      hasMore: nextAfter < barrier,
     };
   }
   private append(type: string, payload: unknown, taskId: string): void {
@@ -199,7 +283,183 @@ export class FixtureService {
     } as DurableEvent);
     this.events.push(event);
     this.snapshot.lastEventSeq = sequence;
-    for (const peer of this.subscribers) this.sendJson(peer, event);
+    for (const peer of this.subscribers)
+      if (this.subscriptionRoots.get(peer)?.has("conv_1")) this.sendJson(peer, event);
+  }
+  private projection(id: string): ConversationProjection {
+    if (id === "conv_1") return this.snapshot;
+    let value = this.treeProjections.get(id);
+    if (!value) {
+      value = {
+        ...structuredClone(this.snapshot),
+        conversation: {
+          ...this.snapshot.conversation,
+          conversationId: id,
+          title: id,
+          taskState: { state: "idle" },
+        },
+        messages: [],
+        lastEventSeq: 0,
+      };
+      this.treeProjections.set(id, value);
+    }
+    return value;
+  }
+  treeEvent(rootId: string, type: string, payload: unknown): void {
+    const history = this.treeEvents.get(rootId) ?? [],
+      sequence = history.length + 1;
+    const event = {
+      protocolVersion: "1.0",
+      schemaVersion: "1.0.0",
+      deploymentId: protocol.deploymentId,
+      conversationId: rootId,
+      eventId: `${rootId}_${sequence}`,
+      timestamp: sequence,
+      durability: "durable",
+      eventSeq: sequence,
+      type,
+      payload: structuredClone(payload),
+    } as DurableEvent;
+    history.push(event);
+    this.treeEvents.set(rootId, history);
+    this.projection(rootId).lastEventSeq = sequence;
+    for (const peer of this.subscribers)
+      if (this.subscriptionRoots.get(peer)?.has(rootId)) this.sendJson(peer, event);
+  }
+  finishTreeClose(nodeId: string): void {
+    const owned = (node: TreeNode): boolean =>
+      node.nodeId === nodeId ||
+      (node.parentId !== null &&
+        !!this.treeNodes.get(node.parentId) &&
+        owned(this.treeNodes.get(node.parentId)!));
+    for (const node of this.treeNodes.values())
+      if (owned(node)) {
+        node.state = "closed";
+        node.version++;
+        this.treeEvent(node.rootId, "tree.node.changed", node);
+      }
+  }
+  private treeError(socket: Duplex, requestId: string, code: string): void {
+    this.sendJson(socket, {
+      type: "error",
+      requestId,
+      error: {
+        code,
+        message: "fixture",
+        requestId: "fixture_tree_request",
+        retryable: false,
+        ...(code === "conflict" ? { details: { reason: "uncertain_effects" } } : {}),
+      },
+    });
+  }
+  private treeCommand(socket: Duplex, command: TreeCommand): void {
+    this.treeCommands.push(structuredClone(command));
+    const body = command.input.body,
+      node = this.treeNodes.get(command.input.path.id),
+      prior = this.treeReceipts.get(body.requestId);
+    if (this.denyTreeAction === command.type) {
+      this.treeError(socket, command.requestId, "unauthorized");
+      return;
+    }
+    if (prior) {
+      if (prior.command !== canonicalJson(command))
+        this.treeError(socket, command.requestId, "conflict");
+      else
+        this.sendJson(socket, {
+          type: "ack",
+          requestId: command.requestId,
+          operationId: command.input.operationId,
+          receipt: prior.receipt,
+        });
+      return;
+    }
+    if (!node) {
+      this.treeError(socket, command.requestId, "not_found");
+      return;
+    }
+    const turnFenced =
+      !(command.type === "tree.input" && command.input.body.mode === "queue") &&
+      !(command.type === "tree.control" && command.input.body.action === "close");
+    if (
+      node.generation !== body.expectedGeneration ||
+      (turnFenced &&
+        "expectedActiveGeneration" in body &&
+        body.expectedActiveGeneration !== node.activeGeneration)
+    ) {
+      this.treeError(socket, command.requestId, "conflict");
+      return;
+    }
+    let result = node;
+    if (command.type === "tree.launch") {
+      const id = `tree_child_${this.treeReceipts.size + 1}`;
+      result = {
+        ...node,
+        nodeId: id,
+        parentId: node.nodeId,
+        state: "open",
+        generation: 0,
+        activeGeneration: 0,
+        version: 1,
+        taskId: null,
+      };
+      this.treeNodes.set(id, result);
+      this.treeEvent(node.rootId, "tree.node.changed", result);
+    } else if (command.type === "tree.control") {
+      if (command.input.body.action === "interrupt") {
+        node.activeGeneration++;
+        node.version++;
+      } else {
+        const owned = (candidate: TreeNode): boolean =>
+          candidate.nodeId === node.nodeId ||
+          (candidate.parentId !== null &&
+            !!this.treeNodes.get(candidate.parentId) &&
+            owned(this.treeNodes.get(candidate.parentId)!));
+        for (const child of this.treeNodes.values())
+          if (owned(child)) {
+            child.state = "closing";
+            child.generation++;
+            child.version++;
+            this.treeEvent(node.rootId, "tree.node.changed", child);
+          }
+      }
+      this.treeEvent(node.rootId, "tree.node.changed", node);
+    } else if (command.type === "tree.reply") {
+      const request = this.treePending.get(command.input.body.pendingRequestId);
+      if (
+        !request ||
+        request.nodeId !== node.nodeId ||
+        request.expectedVersion !== command.input.body.expectedVersion ||
+        !request.allowed.includes(command.input.body.reply)
+      ) {
+        this.treeError(socket, command.requestId, "conflict");
+        return;
+      }
+      this.treePending.delete(request.requestId);
+      this.treeReplyEffects.push(request.requestId);
+      this.treeEvent(node.rootId, "tree.request.resolved", {
+        requestId: request.requestId,
+        nodeId: node.nodeId,
+        resolution: "replied",
+      });
+    }
+    const receipt: TreeReceipt = {
+      requestId: body.requestId,
+      operationId: `tree_op_${body.requestId}`,
+      node: structuredClone(result),
+      admission: null,
+    };
+    this.treeReceipts.set(body.requestId, { command: canonicalJson(command), receipt });
+    if (this.dropTreeAckOnce) {
+      this.dropTreeAckOnce = false;
+      socket.end();
+      return;
+    }
+    this.sendJson(socket, {
+      type: "ack",
+      requestId: command.requestId,
+      operationId: command.input.operationId,
+      receipt,
+    });
   }
   private answer(res: ServerResponse, value: unknown, status = 200): void {
     res.writeHead(status, { "content-type": "application/json" });
@@ -274,8 +534,13 @@ export class FixtureService {
       );
       return;
     }
-    if (url.pathname === "/v1/conversations/conv_1") {
-      this.answer(res, this.snapshot);
+    if (/^\/v1\/conversations\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
+      const id = url.pathname.split("/")[3]!;
+      if (!this.treeNodes.has(id)) {
+        this.error(res, "not_found", 404);
+        return;
+      }
+      this.answer(res, this.projection(id));
       return;
     }
     if (url.pathname.endsWith("/events")) {
@@ -285,8 +550,9 @@ export class FixtureService {
           Number(url.searchParams.get("after")),
           url.searchParams.has("through")
             ? Number(url.searchParams.get("through"))
-            : this.events.length,
+            : (this.treeEvents.get(url.pathname.split("/")[3]!)?.length ?? 0),
           url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100,
+          url.pathname.split("/")[3]!,
         ),
       );
       return;

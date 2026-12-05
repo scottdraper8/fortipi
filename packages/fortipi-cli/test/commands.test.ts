@@ -13,6 +13,7 @@ import { commandFailureRecord, deploymentReceipt } from "../dist/deployment.js";
 import {
   attachWranglerCommandFailure,
   attachWranglerFailure,
+  attachWranglerStartupCandidate,
   CliError,
   errorDiagnostic,
   wranglerDeploymentFailure,
@@ -20,7 +21,7 @@ import {
 } from "../dist/errors.js";
 import { runCommand } from "../dist/index.js";
 import { writeProtected } from "../dist/profiles.js";
-import { wranglerBin } from "../dist/wrangler.js";
+import { collectWranglerStartupHelper, wranglerBin } from "../dist/wrangler.js";
 import { config, json, server, temp } from "./fixtures.ts";
 
 test("validated infrastructure errors expose actionable measurements without remote strings or invented reset", async (t) => {
@@ -613,6 +614,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
     inputFailed: false,
     commandFailed: null,
     commandCode: null,
+    startupHelper: null,
   } as const;
   const code = "wrangler_failed_or_uncertain";
   const original = new CliError(code);
@@ -888,6 +890,130 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
       null,
     );
   }
+  const helperHeadline =
+    "✘ [ERROR] Your Worker failed validation because it exceeded startup limits.";
+  const apiHeadline =
+    "✘ [ERROR] A request to the Cloudflare API (/accounts/synthetic/workers/scripts/fortipi/versions) failed.";
+  const framed =
+    helperHeadline +
+    "\n\n  private-note-canary\n  " +
+    helperHeadline +
+    "\n\n" +
+    apiHeadline +
+    "\n\n  private-note-canary\n";
+  for (const ending of ["\n", "\r\n"]) {
+    const collector = collectWranglerStartupHelper();
+    const encoded = Buffer.from(framed.replaceAll("\n", ending));
+    for (const byte of encoded) {
+      const chunk = Buffer.from([byte]);
+      collector.observe(chunk);
+      chunk.fill(0);
+    }
+    assert.equal(collector.finish(), true);
+    collector.observe(Buffer.from(framed));
+    assert.equal(collector.finish(), null);
+  }
+  const colored = collectWranglerStartupHelper();
+  colored.observe(Buffer.from("\x1b[31m" + framed + "\x1b[0m\n"));
+  assert.equal(colored.finish(), true);
+  for (const invalid of [
+    Buffer.from(""),
+    Buffer.from(framed.slice(0, -1)),
+    Buffer.from("\uFEFF" + framed),
+    Buffer.from([0xff, 0x0a]),
+    Buffer.from("private-prefix\n" + framed),
+    Buffer.from(framed + "private-suffix\n"),
+    Buffer.from(helperHeadline + "\n" + framed),
+    Buffer.from(framed + apiHeadline + "\n"),
+    Buffer.from(apiHeadline + "\n" + framed),
+    Buffer.from("  " + helperHeadline + "\n" + apiHeadline + "\n"),
+    Buffer.from(framed.replace("private-note-canary", "\0")),
+    Buffer.from(framed.replace("private-note-canary", "before\rafter")),
+    Buffer.from("\x1b[2K" + framed),
+    Buffer.from(framed + "\x1b[31"),
+    Buffer.from(helperHeadline + "\n  " + "x".repeat(65536) + "\n" + apiHeadline + "\n"),
+  ]) {
+    const collector = collectWranglerStartupHelper();
+    collector.observe(invalid);
+    assert.equal(collector.finish(), null, "Require one whole bounded framed stream");
+    collector.observe(Buffer.from(framed));
+    assert.equal(collector.finish(), null, "No later valid suffix after failure or finish");
+  }
+  const getterChunk = Buffer.from(framed);
+  Object.defineProperty(getterChunk, "length", {
+    get() {
+      accessed++;
+      throw new Error(privateRecord);
+    },
+  });
+  for (const invalid of [proxy, revoked.proxy, Object.create(proxy), getterChunk, {}, []]) {
+    const collector = collectWranglerStartupHelper();
+    collector.observe(invalid);
+    assert.equal(collector.finish(), null);
+  }
+  assert.equal(accessed, 0, "Collector input must not invoke proxy or accessor code");
+  const candidateError = new CliError(code);
+  attachWranglerFailure(candidateError, metadata);
+  attachWranglerStartupCandidate(candidateError, true);
+  assert.equal(
+    JSON.parse(errorDiagnostic(candidateError, true)).error.wrangler.startupHelper,
+    null,
+  );
+  attachWranglerCommandFailure(candidateError, { commandFailed: true, commandCode: 10021 });
+  const joined = JSON.parse(errorDiagnostic(candidateError, true));
+  assert.deepEqual(joined, {
+    error: {
+      code,
+      wrangler: { ...metadata, commandFailed: true, commandCode: 10021, startupHelper: true },
+    },
+  });
+  assert.equal(errorDiagnostic(candidateError), code);
+  for (const invalid of [
+    proxy,
+    revoked.proxy,
+    Object.create(proxy),
+    {
+      valueOf() {
+        accessed++;
+      },
+    },
+  ]) {
+    attachWranglerStartupCandidate(candidateError, invalid);
+    attachWranglerCommandFailure(candidateError, invalid);
+    assert.deepEqual(JSON.parse(errorDiagnostic(candidateError, true)), joined);
+  }
+  attachWranglerStartupCandidate(targetProxy, true);
+  attachWranglerStartupCandidate(target, true);
+  assert.equal(accessed, 0);
+  for (const other of [
+    { ...metadata, exitCode: 0 },
+    { ...metadata, operation: "secret-put" },
+    { ...metadata, boundary: "spawn", exitCode: null },
+    { ...metadata, outputLimit: true },
+  ]) {
+    const error = new CliError(code);
+    attachWranglerFailure(error, other);
+    attachWranglerStartupCandidate(error, true);
+    attachWranglerCommandFailure(error, { commandFailed: true, commandCode: 10021 });
+    const wire = errorDiagnostic(error, true);
+    assert.notEqual(wire.includes('"startupHelper":true'), true);
+  }
+  for (const value of [null, 10000]) {
+    const error = new CliError(code);
+    attachWranglerFailure(error, metadata);
+    attachWranglerStartupCandidate(error, true);
+    attachWranglerCommandFailure(error, { commandFailed: true, commandCode: value });
+    assert.equal(JSON.parse(errorDiagnostic(error, true)).error.wrangler.startupHelper, null);
+  }
+  for (const invalid of [
+    { ...metadata, startupHelper: false },
+    { ...metadata, startupHelper: "true" },
+    { ...metadata, startupHelper: { private: privateRecord } },
+    { ...metadata, startupHelper: true },
+    { ...metadata, commandFailed: true, commandCode: 10000, startupHelper: true },
+    { ...metadata, commandFailed: true, commandCode: 10021, exitCode: 0, startupHelper: true },
+  ])
+    assert.equal(wranglerFailureMetadata(code, invalid), null);
   const limits = await promisify(execFile)(
     process.execPath,
     [

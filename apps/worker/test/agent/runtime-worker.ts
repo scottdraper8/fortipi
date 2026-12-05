@@ -6,10 +6,21 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import {
+  type ConversationId,
+  defineTask,
+  type Extension,
+  GenerationTask,
+  hook,
+  hookTask,
+  LiveDoc,
+  type Registry,
+} from "@earendil-works/pi-durable";
 import { commitDigest } from "fortipi-contract";
 import { AgentSession } from "../../src/agent/agent-session.js";
 import { Authority, type ControlPort } from "../../src/agent/authority.js";
 import type { ConversationRow } from "../../src/agent/store.js";
+import type { TreeRecord } from "../../src/agent/tree-state.js";
 import { scope, unwrap } from "../../src/api/common.js";
 import { routeRequest } from "../../src/api/router.js";
 import { boundedJson } from "../../src/api/validation.js";
@@ -31,8 +42,29 @@ export type { ProcessArm, ProcessWitness } from "./process-observation.ts";
 export { StorageGuardProbe } from "./storage-guard-worker.js";
 
 type ProcessFault = ProcessArm & { fault?: "hold" | "reject" };
+interface TargetedToolArm {
+  argumentsValue: D.JsonObject;
+  expectedContent: string;
+  invoked: boolean;
+  calls: number;
+  matched: boolean;
+  lastUserContains: boolean;
+  contextContains: boolean;
+}
+function containsString(
+  value: unknown,
+  expected: string,
+  seen = new WeakSet<object>(),
+  depth = 0,
+): boolean {
+  if (typeof value === "string") return value.includes(expected);
+  if (value === null || typeof value !== "object" || depth >= 8 || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some((child) => containsString(child, expected, seen, depth + 1));
+}
 // Only the native executor-first fixture build enables this startup ordering barrier.
 const nativeExecutorFirstGate = false;
+const lifecycleStorageBytes = 8 * 1024 * 1024;
 interface NativeStartupArm {
   armId: string;
   entered: boolean;
@@ -527,6 +559,251 @@ export class ControlPlane extends RealControlPlane {
 export { WorkspaceObject } from "../../src/workspace/workspace-object.js";
 
 export class TestAgentSession extends AgentSession {
+  #closeReceiptHold:
+    | {
+        cid: string;
+        requestId: string;
+        key: string | null;
+        release: ReturnType<typeof Promise.withResolvers<void>>;
+      }
+    | undefined;
+  holdCloseReceipt(cid: string, requestId: string) {
+    this.#closeReceiptHold = { cid, requestId, key: null, release: Promise.withResolvers<void>() };
+  }
+  releaseCloseReceipt() {
+    this.#closeReceiptHold?.release.resolve();
+    this.#closeReceiptHold = undefined;
+  }
+  async closeReceiptState() {
+    const hold = this.#closeReceiptHold;
+    const intent = hold?.key
+      ? await this.store.get<{ receipt?: D.TreeReceipt; terminal?: string }>(
+          "tree-intent",
+          hold.key,
+        )
+      : undefined;
+    const node = hold ? await this.store.get<TreeRecord>("tree-node", hold.cid) : undefined;
+    return {
+      entered: hold?.key !== null && hold?.key !== undefined,
+      receipt: intent?.receipt ?? null,
+      terminal: intent?.terminal ?? null,
+      state: node?.node.state ?? null,
+    };
+  }
+  #ownedControlHold:
+    | {
+        cid: string;
+        operationId: string | null;
+        release: ReturnType<typeof Promise.withResolvers<void>>;
+      }
+    | undefined;
+  holdOwnedControl(cid: string) {
+    this.#ownedControlHold = { cid, operationId: null, release: Promise.withResolvers<void>() };
+  }
+  releaseOwnedControl() {
+    this.#ownedControlHold?.release.resolve();
+    this.#ownedControlHold = undefined;
+  }
+  async ownedControlState() {
+    const hold = this.#ownedControlHold;
+    const work = hold?.operationId
+      ? await this.store.get<{ auth: D.AuthContext; originAuth?: D.AuthContext }>(
+          "control",
+          hold.operationId,
+        )
+      : undefined;
+    return {
+      entered: !!hold?.operationId,
+      operationId: hold?.operationId ?? null,
+      actorCredentialId: work?.auth.credentialId ?? null,
+      originCredentialId: work?.originAuth?.credentialId ?? null,
+    };
+  }
+  #steerRace:
+    | {
+        cid: string;
+        entered: boolean;
+        operationId: string | null;
+        expectedTaskId: number | null;
+        oldReply: ReturnType<typeof Promise.withResolvers<void>>;
+        newReply: ReturnType<typeof Promise.withResolvers<void>>;
+        commit: ReturnType<typeof Promise.withResolvers<void>>;
+      }
+    | undefined;
+  async armSteerRace(cid: string) {
+    await this.lifecycle.start();
+    await this.pi.pi();
+    const race = {
+      cid,
+      entered: false,
+      operationId: null,
+      expectedTaskId: null,
+      oldReply: Promise.withResolvers<void>(),
+      newReply: Promise.withResolvers<void>(),
+      commit: Promise.withResolvers<void>(),
+    };
+    this.#steerRace = race;
+    this.faux!.setResponses([
+      async () => {
+        await race.oldReply.promise;
+        return fauxAssistantMessage("race-old-answer");
+      },
+      async () => {
+        await race.newReply.promise;
+        return fauxAssistantMessage("race-new-answer");
+      },
+    ]);
+  }
+  releaseSteerRace(stage: "old" | "new" | "commit" | "all") {
+    const race = this.#steerRace;
+    if (!race) return;
+    if (stage === "old" || stage === "all") race.oldReply.resolve();
+    if (stage === "new" || stage === "all") race.newReply.resolve();
+    if (stage === "commit" || stage === "all") race.commit.resolve();
+    if (stage === "all") this.#steerRace = undefined;
+  }
+  async steerRaceState(cid: string) {
+    return {
+      ...(await this.afterRunState(cid)),
+      entered: this.#steerRace?.entered ?? false,
+      expectedTaskId: this.#steerRace?.expectedTaskId ?? null,
+    };
+  }
+  async controlDeliveryPending(taskId: string): Promise<number> {
+    const mapping = await this.store.get<{ key: string }>("task-admission", taskId);
+    if (!mapping) throw new Error("Fixture task admission unavailable");
+    const rows = await this.store.db.all<{ n: number }>(
+      "SELECT COUNT(*) n FROM fp_records_v1 WHERE kind='control' AND json_extract(data,'$.admission')=?",
+      mapping.key,
+    );
+    return rows[0]!.n;
+  }
+  async treeIntentSchedule(cid: string, requestId?: string) {
+    const rows = await this.store.db.all<{ data: string; due: number | null }>(
+      "SELECT data,due FROM fp_records_v1 WHERE kind='tree-intent' AND json_extract(data,'$.nodeId')=?",
+      cid,
+    );
+    const selected = rows.filter(
+      (r) =>
+        requestId === undefined ||
+        (JSON.parse(r.data) as { body: { requestId: string } }).body.requestId === requestId,
+    );
+    return {
+      count: selected.length,
+      scheduled: selected.filter((r) => r.due !== null).length,
+      terminal: selected.map((r) => (JSON.parse(r.data) as { terminal?: string }).terminal ?? null),
+    };
+  }
+  async treeIntentScheduleJson(cid: string, requestId?: string) {
+    return JSON.stringify(await this.treeIntentSchedule(cid, requestId));
+  }
+  #afterRunConversation: ConversationId | undefined;
+  #afterRunRelease = Promise.withResolvers<void>();
+  #afterRunAnswer = Promise.withResolvers<void>();
+  #afterRunExtension: Extension | undefined;
+  protected override configureRegistry(registry: Registry): void {
+    const held = defineTask<{ held: true }, { phase: "hold" }, null>({
+      name: "fortipi.fixture.after-run-hold",
+      version: 1,
+      initial: () => ({ phase: "hold" }),
+      phases: {
+        hold: async (_task, runtime, context) => {
+          await this.#afterRunRelease.promise;
+          context.abortSignal?.throwIfAborted();
+          await runtime.commit(
+            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
+            context,
+          );
+        },
+      },
+      abort: async (_task, runtime, context) => {
+        await runtime.commit(
+          () => ({ status: "terminal", outcome: { status: "aborted" } }),
+          context,
+        );
+      },
+    });
+    this.#afterRunExtension = {
+      name: "fortipi.fixture.after-run",
+      tasks: [held],
+      hooks: [
+        hook(GenerationTask, {
+          afterRun: (_run, api) =>
+            api.conversationId === this.#afterRunConversation
+              ? { tasks: [hookTask(held, { held: true })] }
+              : undefined,
+        }),
+      ],
+    };
+    registry.install(this.#afterRunExtension);
+  }
+  async holdAfterRun(cid: string): Promise<void> {
+    await this.lifecycle.start();
+    const harness = await this.pi.pi();
+    const row = (await this.store.get<ConversationRow>("conversation", cid))!;
+    const conversation = await harness.conversation(
+      Number(row.piId) as ConversationId,
+      BACKGROUND_CONTEXT,
+    );
+    if (!conversation || !this.#afterRunExtension)
+      throw new Error("Fixture conversation unavailable");
+    if (
+      (await harness.snapshot(LiveDoc, Number(row.piId) as ConversationId, BACKGROUND_CONTEXT))?.run
+    )
+      throw new Error("AfterRun fixture requires the actual native conversation to be idle");
+    this.#afterRunConversation = Number(row.piId) as ConversationId;
+    this.#afterRunRelease = Promise.withResolvers<void>();
+    this.#afterRunAnswer = Promise.withResolvers<void>();
+    this.faux!.setResponses(
+      Array.from({ length: 8 }, () => async () => {
+        await this.#afterRunAnswer.promise;
+        return fauxAssistantMessage("real-after-run-answer");
+      }),
+    );
+    await conversation.configure(
+      { extensions: { add: [this.#afterRunExtension] } },
+      BACKGROUND_CONTEXT,
+    );
+  }
+  async afterRunState(cid: string) {
+    const harness = await this.pi.pi();
+    const row = (await this.store.get<ConversationRow>("conversation", cid))!;
+    const live = await harness.snapshot(
+      LiveDoc,
+      Number(row.piId) as ConversationId,
+      BACKGROUND_CONTEXT,
+    );
+    const tasks = await harness.commit(
+      (tx) => tx.scanTasks({ conversationId: Number(row.piId) as ConversationId }, 100),
+      BACKGROUND_CONTEXT,
+    );
+    return {
+      taskId: live?.run?.taskId ?? null,
+      inputs: live?.run?.inputs ?? [],
+      afterRun: live?.run?.afterRun ?? null,
+      hookTasks: tasks.items
+        .filter((t) => t.kind === "fortipi.fixture.after-run-hold")
+        .map((t) => ({ id: t.id, state: t.state.status })),
+    };
+  }
+  releaseAfterRunAnswer() {
+    this.#afterRunAnswer.resolve();
+  }
+  async releaseAfterRun(cid: string): Promise<void> {
+    this.#afterRunConversation = undefined;
+    this.#afterRunRelease.resolve();
+    this.#afterRunAnswer.resolve();
+    const harness = await this.pi.pi();
+    const row = await this.store.get<ConversationRow>("conversation", cid);
+    const conversation = row
+      ? await harness.conversation(Number(row.piId) as ConversationId, BACKGROUND_CONTEXT)
+      : undefined;
+    if (conversation && this.#afterRunExtension)
+      await conversation.configure(
+        { extensions: { remove: [this.#afterRunExtension] } },
+        BACKGROUND_CONTEXT,
+      );
+  }
   private readonly processGeneration = crypto.randomUUID();
   #resultDelivery: { accepted: boolean; code?: D.ErrorCode } | undefined;
   override async receiveExecutorResult(ctx: D.AuthContext, input: D.ResultDelivery) {
@@ -552,6 +829,8 @@ export class TestAgentSession extends AgentSession {
   protected faux: FauxProviderHandle | undefined;
   private diagnostic = "";
   private readonly completion: ReturnType<typeof Promise.withResolvers<void>>;
+  private readonly resetCompletionResponses: () => void;
+  private readonly completionModels: { entered: number; waiting: number };
   private readonly completionGate: {
     enabled: boolean;
     entered: boolean;
@@ -561,6 +840,8 @@ export class TestAgentSession extends AgentSession {
   private readonly oldRepair = Promise.withResolvers<void>();
   private readonly newRepair = Promise.withResolvers<void>();
   private repairCalls = 0;
+  private readonly lifecycleStorageEnabled: boolean;
+  private lifecycleStoragePeak = 0;
   #replayHold:
     | { cid: string; entered: boolean; gate: ReturnType<typeof Promise.withResolvers<void>> }
     | undefined;
@@ -570,9 +851,11 @@ export class TestAgentSession extends AgentSession {
       FORTIPI_TEST_MODEL_CHUNK_BYTES?: 256;
       FORTIPI_TEST_LARGE_MODEL_CONTEXT?: true;
       FORTIPI_TEST_HOLD_AFTER_SUBMIT?: true;
+      FORTIPI_TEST_LIFECYCLE_STORAGE?: true;
     },
   ) {
     const completion = Promise.withResolvers<void>();
+    const completionModels = { entered: 0, waiting: 0 };
     const completionGate = {
       enabled: env.FORTIPI_TEST_HOLD_AFTER_SUBMIT === true,
       entered: false,
@@ -593,26 +876,77 @@ export class TestAgentSession extends AgentSession {
       // qualification explicitly requests64 faux tokens = actual256B deltas.
       ...(env.FORTIPI_TEST_MODEL_CHUNK_BYTES === 256 ? { tokenSize: { min: 64, max: 64 } } : {}),
     });
-    faux.setResponses(
-      Array.from({ length: 100 }, () => async (context) => {
-        const last = context.messages.filter((message) => message.role === "user").at(-1);
-        const content = last && typeof last.content === "string" ? last.content : "input";
-        if (content === "hold-completion") await completion.promise;
-        if (completionGate.enabled && content === "after-submit") {
-          completionGate.entered = true;
-          await completion.promise;
-          completionGate.replyProduced = true;
-        }
-        return fauxAssistantMessage(
-          content === "large-answer" ? "x".repeat(102400) : `answer:${content}`,
-        );
-      }),
-    );
+    const resetCompletionResponses = () =>
+      faux.setResponses(
+        Array.from({ length: 100 }, () => async (context) => {
+          const last = context.messages.filter((message) => message.role === "user").at(-1);
+          const content = last && typeof last.content === "string" ? last.content : "input";
+          if (content === "hold-completion") {
+            completionModels.entered++;
+            completionModels.waiting++;
+            try {
+              await completion.promise;
+            } finally {
+              completionModels.waiting--;
+            }
+          }
+          if (completionGate.enabled && content === "after-submit") {
+            completionGate.entered = true;
+            await completion.promise;
+            completionGate.replyProduced = true;
+          }
+          const targeted = await this.store.transaction(async (tx) => {
+            const arm = await this.store.get<TargetedToolArm>(
+              "fixture-targeted-tool",
+              "current",
+              tx,
+            );
+            if (!arm) return null;
+            const contextContains = containsString(context, arm.expectedContent);
+            const next: TargetedToolArm = {
+              ...arm,
+              calls: arm.calls + 1,
+              matched: arm.matched || contextContains,
+              lastUserContains: content.includes(arm.expectedContent),
+              contextContains,
+              ...(contextContains && !arm.invoked ? { invoked: true } : {}),
+            };
+            await this.store.put("fixture-targeted-tool", "current", next, tx);
+            return contextContains
+              ? { kind: arm.invoked ? ("settled" as const) : ("tool" as const), arm }
+              : null;
+          });
+          if (targeted?.kind === "tool")
+            return fauxAssistantMessage(
+              fauxToolCall("fortipi_dispatch", targeted.arm.argumentsValue),
+              { stopReason: "toolUse" },
+            );
+          if (targeted?.kind === "settled") return fauxAssistantMessage("tool-settled");
+          return fauxAssistantMessage(
+            content === "large-answer" ? "x".repeat(102400) : `answer:${content}`,
+          );
+        }),
+      );
+    resetCompletionResponses();
     super(ctx, env, async () => {
       const models = createModels();
       models.setProvider(faux.provider);
       return { ok: true, value: models };
     });
+    this.lifecycleStorageEnabled = env.FORTIPI_TEST_LIFECYCLE_STORAGE === true;
+    if (this.lifecycleStorageEnabled) {
+      // This local faux profile substitutes whole-admission accounting, not model metadata.
+      // Its entire observed database must fit one reservation base; production bounds stay intact.
+      const physicalBytes = this.store.physicalBytes.bind(this.store);
+      this.store.physicalBytes = () => {
+        const current = physicalBytes();
+        this.lifecycleStoragePeak = Math.max(this.lifecycleStoragePeak, current);
+        if (current > lifecycleStorageBytes)
+          throw new Error("Synthetic lifecycle database exceeds its storage cap");
+        return current;
+      };
+      this.store.modelGrowth = (inputBytes = 0) => lifecycleStorageBytes + inputBytes + 8192;
+    }
     if (nativeExecutorFirstGate) {
       const ungatedPiStart = this.pi.onStart.bind(this.pi);
       this.pi.onStart = async (...args) => {
@@ -631,8 +965,62 @@ export class TestAgentSession extends AgentSession {
       };
     }
     this.completion = completion;
+    this.resetCompletionResponses = resetCompletionResponses;
+    this.completionModels = completionModels;
     this.completionGate = completionGate;
     this.faux = faux;
+    const performTree = this.subagents.perform.bind(this.subagents);
+    this.subagents.perform = async (intent) => {
+      const hold = this.#closeReceiptHold;
+      if (
+        hold &&
+        intent.nodeId === hold.cid &&
+        intent.body.requestId === hold.requestId &&
+        intent.kind === "control" &&
+        "action" in intent.body &&
+        intent.body.action === "close"
+      ) {
+        hold.key = intent.key;
+        // Only the foreground response is held; the real committed close work can drain.
+        await hold.release.promise;
+      }
+      return performTree(intent);
+    };
+    const applyControl = this.controls.apply.bind(this.controls);
+    this.controls.apply = async (operationId) => {
+      const hold = this.#ownedControlHold;
+      if (hold && (hold.operationId === null || hold.operationId === operationId)) {
+        const work = await this.store.get<{ admission: string; input: { operationId: string } }>(
+          "control",
+          operationId,
+        );
+        const admission = work
+          ? await this.store.get<{ conversationId: string }>("admission", work.admission)
+          : undefined;
+        if (work?.input.operationId === "resumeTask" && admission?.conversationId === hold.cid) {
+          hold.operationId = operationId;
+          await hold.release.promise;
+        }
+      }
+      return applyControl(operationId);
+    };
+    const finishAdmission = this.conversations.finishAdmission.bind(this.conversations);
+    this.conversations.finishAdmission = async (admission) => {
+      const race = this.#steerRace;
+      if (
+        race?.cid === admission.conversationId &&
+        admission.steerExpected &&
+        (race.operationId === null || race.operationId === admission.operationId)
+      ) {
+        race.operationId = admission.operationId;
+        race.expectedTaskId = admission.steerExpected.taskId;
+        race.entered = true;
+        // Admission and its expected private generation are already durable;
+        // only the actual native conditional commit is delayed.
+        await race.commit.promise;
+      }
+      return finishAdmission(admission);
+    };
     const replay = this.store.replay.bind(this.store);
     this.store.replay = async (cid, query) => {
       const page = await replay(cid, query),
@@ -668,6 +1056,11 @@ export class TestAgentSession extends AgentSession {
       const created = await seed(...args);
       await this.barrier("after-seed");
       return created;
+    };
+    const closeTree = this.subagents.closeStep.bind(this.subagents);
+    this.subagents.closeStep = async (...args) => {
+      await this.barrier("before-tree-close");
+      return closeTree(...args);
     };
     const create = this.conversations.create.bind(this.conversations);
     this.conversations.create = async (...args) => {
@@ -886,6 +1279,13 @@ export class TestAgentSession extends AgentSession {
           import("../../src/agent/conversations.js").Admission
         >("admission", 100);
         const observed = async () => ({
+          lifecycleStorage: await this.lifecycleStorageReport(),
+          scheduledTreeIntents:
+            (
+              await this.store.db.get<{ n: number }>(
+                "SELECT count(*) n FROM fp_records_v1 WHERE kind='tree-intent' AND due IS NOT NULL",
+              )
+            )?.n ?? 0,
           barrier: await this.store
             .get<string | ProcessWitness>("fixture", "barrier")
             .then((marker) => (typeof marker === "string" ? marker : (marker?.point ?? null))),
@@ -917,7 +1317,32 @@ export class TestAgentSession extends AgentSession {
             taskId: value.taskId,
             hasModel: !!value.model,
           })),
-          creations: creations.map((row) => ({ conversationId: row.value.conversationId })),
+          creations: await Promise.all(
+            creations.map(async ({ value }) => {
+              const piId = value.piId ?? value.closeFound;
+              const live = piId
+                ? await harness.snapshot(
+                    LiveDoc,
+                    Number(piId) as ConversationId,
+                    BACKGROUND_CONTEXT,
+                  )
+                : undefined;
+              const tasks = piId
+                ? await harness.commit(
+                    (tx) => tx.scanTasks({ conversationId: Number(piId) as ConversationId }, 100),
+                    BACKGROUND_CONTEXT,
+                  )
+                : undefined;
+              return {
+                conversationId: value.conversationId,
+                state: value.state,
+                piId: piId ?? null,
+                nativeRun: live?.run?.taskId ?? null,
+                nonterminalTasks:
+                  tasks?.items.filter((t) => t.state.status !== "terminal").length ?? null,
+              };
+            }),
+          ),
           piIds: conversations.items.filter((c) => !c.owner).map((c) => String(c.id)),
         });
       }
@@ -926,6 +1351,24 @@ export class TestAgentSession extends AgentSession {
       if (action === "tool") {
         await this.queueTool(await request.text());
         return Response.json({ queued: true });
+      }
+      if (action === "targeted-tool") {
+        const input = (await request.json()) as {
+          dispatch: D.JsonObject;
+          content: string;
+        };
+        await this.queueTargetedTool(input.dispatch, input.content);
+        return Response.json({ queued: true });
+      }
+      if (action === "targeted-state") {
+        const state = await this.store.get<TargetedToolArm>("fixture-targeted-tool", "current");
+        return Response.json({
+          calls: state?.calls ?? 0,
+          invoked: state?.invoked ?? false,
+          matched: state?.matched ?? false,
+          lastUserContains: state?.lastUserContains ?? false,
+          contextContains: state?.contextContains ?? false,
+        });
       }
       if (action === "tool-state")
         return Response.json(await this.toolState(url.searchParams.get("cid") ?? ""));
@@ -948,8 +1391,38 @@ export class TestAgentSession extends AgentSession {
       .entries({ order: "ascending" }, 100, BACKGROUND_CONTEXT);
     const harness = await this.pi.pi();
     const inspection = await harness.inspect(BACKGROUND_CONTEXT);
+    const live = await harness.snapshot(
+      LiveDoc,
+      Number(row.piId) as ConversationId,
+      BACKGROUND_CONTEXT,
+    );
+    const wake = harness.wake();
+    const admissions = await this.store.page<import("../../src/agent/conversations.js").Admission>(
+      "admission",
+      100,
+    );
     return {
       piId: row.piId,
+      runState: {
+        taskId: live?.run?.taskId ?? null,
+        failure: live?.runFailure?.reason ?? null,
+        wakeActive: wake.active,
+        wakeScheduled: wake.at !== undefined,
+      },
+      inputStates: inspection.submissions
+        .filter(
+          (submission) =>
+            String(submission.conversationId) === row.piId && submission.type === "input",
+        )
+        .map((submission) => ({
+          submissionId: submission.id,
+          operationId: submission.requestId ?? null,
+          messageId:
+            admissions.find((item) => item.value.operationId === submission.requestId)?.value
+              .messageId ?? null,
+          state: submission.status,
+          hasEntry: submission.entry !== undefined,
+        })),
       entries: page.items.map((entry) => ({
         id: entry.id,
         kind: entry.kind,
@@ -1004,17 +1477,36 @@ export class TestAgentSession extends AgentSession {
   async disposePi() {
     await this.pi.dispose();
   }
-  async queueTool(argumentsJson: string) {
+  async queueTool(
+    argumentsJson: string,
+    name: "fortipi_dispatch" | "fortipi_subagent" = "fortipi_dispatch",
+  ) {
     await this.lifecycle.start();
     await this.pi.pi();
     if (!this.faux) throw new Error("Faux provider unavailable");
     this.faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall("fortipi_dispatch", JSON.parse(argumentsJson) as D.JsonObject),
-        { stopReason: "toolUse" },
-      ),
+      fauxAssistantMessage(fauxToolCall(name, JSON.parse(argumentsJson) as D.JsonObject), {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage("tool-settled"),
     ]);
+  }
+  async queueTargetedTool(argumentsValue: D.JsonObject, expectedContent: string) {
+    await this.lifecycle.start();
+    await this.pi.pi();
+    if (!this.faux) throw new Error("Faux provider unavailable");
+    if (!expectedContent || expectedContent.length > 65536)
+      throw new Error("Invalid targeted tool content");
+    await this.store.put("fixture-targeted-tool", "current", {
+      argumentsValue,
+      expectedContent,
+      invoked: false,
+      calls: 0,
+      matched: false,
+      lastUserContains: false,
+      contextContains: false,
+    } satisfies TargetedToolArm);
+    this.resetCompletionResponses();
   }
   async failNextModel() {
     await this.lifecycle.start();
@@ -1602,6 +2094,9 @@ export class TestAgentSession extends AgentSession {
     try {
       const original = this.authority.control;
       const control: ControlPort = {
+        bindTreeNode: (ctx, input) => original.bindTreeNode(ctx, input),
+        deriveTreeAuthority: (ctx, input) => original.deriveTreeAuthority(ctx, input),
+        bindTreeOperation: (ctx, input) => original.bindTreeOperation(ctx, input),
         fetch: (request) => original.fetch(request),
         toolTopology: (ctx, input) => original.toolTopology(ctx, input),
         authorize: (input) => original.authorize(input),
@@ -1666,12 +2161,34 @@ export class TestAgentSession extends AgentSession {
   async inspectionJson(cid: string) {
     return JSON.stringify(await this.inspectConversation(cid));
   }
+  async armCompletionModels() {
+    await this.lifecycle.start();
+    await this.pi.pi();
+    if (this.completionGate.released || this.completionModels.waiting !== 0)
+      throw new Error("Fixture completion gate cannot be rearmed");
+    this.completionModels.entered = 0;
+    this.resetCompletionResponses();
+  }
+  completionModelStateJson() {
+    return JSON.stringify({
+      ...this.completionModels,
+      released: this.completionGate.released,
+    });
+  }
   releaseCompletion() {
     this.completionGate.released = true;
     this.completion.resolve();
   }
   async runRepair() {
-    return this.projection.drain({ maxItems: 16, deadline: Date.now() + 10000 });
+    const tree = await this.subagents.drain({ maxItems: 4, deadline: Date.now() + 10000 });
+    const projection = await this.projection.drain({
+      maxItems: 16 - tree.processed,
+      deadline: Date.now() + 10000,
+    });
+    return {
+      processed: tree.processed + projection.processed,
+      remaining: tree.remaining || projection.remaining,
+    };
   }
   async storageReport() {
     await this.lifecycle.start();
@@ -1680,6 +2197,17 @@ export class TestAgentSession extends AgentSession {
       objectBytes: this.store.policy.bounds.objectBytes,
       headroomFraction: this.store.policy.bounds.headroomFraction,
     });
+  }
+  async lifecycleStorageReport() {
+    await this.lifecycle.start();
+    const current = this.store.physicalBytes();
+    return {
+      enabled: this.lifecycleStorageEnabled,
+      cap: this.lifecycleStorageEnabled ? lifecycleStorageBytes : null,
+      peak: this.lifecycleStorageEnabled ? this.lifecycleStoragePeak : null,
+      current,
+      reservationBase: this.lifecycleStorageEnabled ? lifecycleStorageBytes : null,
+    };
   }
   async sampleOracle(auth: D.AuthContext, completedReservationId: string) {
     await this.lifecycle.start();
@@ -1904,7 +2432,7 @@ export default {
     )
       return env.CONTROL_PLANE.getByName("control").fetch(request);
     const match =
-      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
+      /^\/__test\/agents\/([A-Za-z0-9_-]+)\/(canary|fault|state|barrier|inspect|tool|targeted-tool|targeted-state|tool-state|job-diagnostics|repair|growth|completion)$/.exec(
         url.pathname,
       );
     if (match) {

@@ -21,8 +21,16 @@ import {
   interruptedRevocation,
   ticketsAndRevoke,
 } from "../../apps/worker/test/integration/tickets-revoke.ts";
-import { workspaceAtomicBytes } from "../../apps/worker/test/integration/workspace-portability.ts";
-import type { AgentConversationGrantScope } from "../../packages/fortipi-contract/dist/index.js";
+import {
+  readWorkspace,
+  stageWorkspace,
+  workspaceAtomicBytes,
+} from "../../apps/worker/test/integration/workspace-portability.ts";
+import type {
+  AgentConversationGrantScope,
+  ModelConfig,
+  Protocol,
+} from "../../packages/fortipi-contract/dist/index.js";
 import {
   applicationRecoveryChannel,
   discoverApplicationRecoveryMode,
@@ -44,7 +52,12 @@ import {
 } from "../../scripts/verify-release-gates.ts";
 import { type Installed, install } from "../distribution/install.ts";
 import { compatibilityReview, imageSourceReview, supplyReview } from "../distribution/review.ts";
-import { keyboardConversationTui, keyboardTui, smokeTui } from "../pty/installed-tui.ts";
+import {
+  keyboardConversationTui,
+  keyboardTreeTui,
+  keyboardTui,
+  smokeTui,
+} from "../pty/installed-tui.ts";
 import { browser, liveBrowserPort } from "./browser.ts";
 import { localBrowser } from "./browser-local.ts";
 import {
@@ -65,13 +78,14 @@ import {
   type ScenarioEvidence,
   writeEvidence,
 } from "./evidence.ts";
-import { type LiveRecoveryBridge, liveContext } from "./live.ts";
+import { type LiveRecoveryBridge, liveContext, publicTreeContext } from "./live.ts";
 import {
   InfrastructureEvidenceUnavailable,
   type InfrastructureObserver,
 } from "./live-infrastructure-controls.ts";
 import { withLocalBrowserLane } from "./local-browser-lane.ts";
 import { observeLocalEvidence } from "./local-evidence-observation.ts";
+import { openLocalPublicExecutor } from "./local-public-executor.ts";
 import { runNativeDaemon } from "./native-daemon.ts";
 import { nativePlatform } from "./native-matrix.ts";
 import { publicFlow } from "./public-flow.ts";
@@ -81,6 +95,10 @@ import { type CleanupObservation, RoleContext } from "./roles.ts";
 export type { ClaimResult, EvidenceInput } from "./evidence.ts";
 
 const repository = resolve(import.meta.dirname, "../..");
+async function nextControlRequestWindow(): Promise<void> {
+  const next = (Math.floor(Date.now() / 60000) + 1) * 60000 + 100;
+  await new Promise<void>((accept) => setTimeout(accept, next - Date.now()));
+}
 /** No import-time I/O or test registration. Owner9 calls exactly this coordinator. */
 export async function runEvidence(
   input: EvidenceInput,
@@ -294,7 +312,7 @@ export async function runEvidence(
     await measure(
       "supply-chain",
       ["supplyReview"],
-      "Retained exact archive/SRI/license facts and both reviewed locks match the candidate's source policies and unresolved advisories remain blocking",
+      "Retained exact archive/SRI/license facts and both reviewed locks match the candidate's source policies; recorded findings are exactly governed by expiring exceptions",
       () => supplyReview(input.candidateManifest, context),
       [
         "Recorded exact graph review is time-bound; no publication provenance or future security clearance",
@@ -839,8 +857,215 @@ export async function runEvidence(
         ["Local actual service, synthetic model; wire-peer negatives are separately classified"],
       );
       await measure(
+        "public-subagents",
+        [
+          "installed-tui-PTY",
+          "independent-stdlib-Python",
+          "same-source-public-Worker",
+          "native-duplex",
+        ],
+        "Actual installed TUI and independent Python share one scoped role, retain owned public trees across fresh processes, correlate live request/reply/feedback and isolate named subtree closure; LOCAL accepted steering is applied on the real native runtime",
+        async () => {
+          const runtime = await start({ wranglerBin: ports.wranglerBin, lifecycleAdmissions: 8 }),
+            roles = new RoleContext(runtime.endpoint, runtime.admin),
+            setup = (stage: string) =>
+              process.stderr.write(
+                `${JSON.stringify({ diagnostic: "public-tree-setup", stage })}\n`,
+              );
+          let localExecutor: Awaited<ReturnType<typeof openLocalPublicExecutor>> | undefined;
+          try {
+            const state = await provision(runtime, (body) => roles.issue(body));
+            setup("provisioned");
+            const created = await roles.call({
+              operationId: "createWorkspace",
+              path: {},
+              query: {},
+              body: { requestId: crypto.randomUUID(), config: { kind: "computer" } },
+            });
+            setup("workspace-created");
+            const writer = await roles.issue({
+              requestId: crypto.randomUUID(),
+              role: "client",
+              grants: [
+                {
+                  grantId: crypto.randomUUID(),
+                  version: 1,
+                  resources: {
+                    agentIds: [],
+                    conversationIds: [],
+                    workspaceIds: [created.workspaceId],
+                    executorIds: [],
+                    backendIds: [],
+                    tools: [],
+                    actions: ["workspace.read", "workspace.write"],
+                  },
+                },
+              ],
+            });
+            setup("writer-issued");
+            const bytes = {
+              "public-canary.txt": Buffer.from("seed1010-public-subagent-workspace\n"),
+            };
+            const staged = await stageWorkspace(runtime, created, writer.token, bytes);
+            let binding = created;
+            try {
+              const committed = await staged.commit();
+              assert.equal(committed.status, 200);
+              binding = {
+                ...created,
+                revision: committed.body.revision,
+                manifestHash: committed.body.manifestHash,
+              };
+            } finally {
+              await staged.release();
+            }
+            setup("workspace-committed");
+            await readWorkspace(runtime, binding, writer.token, bytes);
+            setup("workspace-read");
+            const [model, protocol] = await Promise.all([
+              runtime.api<ModelConfig>("/__integration/model"),
+              runtime.api<Protocol>("/v1/protocol"),
+            ]);
+            assert.equal(model.status, 200);
+            assert.equal(protocol.status, 200);
+            const executorId = crypto.randomUUID();
+            const target = { kind: "executor" as const, executorId, generation: 1 };
+            const infrastructure = structuredClone(protocol.body.infrastructure);
+            infrastructure.profile = "verified";
+            infrastructure.accountPlan = "paid";
+            infrastructure.bounds.requestsPerPrincipalMinute = 1000;
+            infrastructure.bounds.requestsPerInstallMinute = 1000;
+            setup("configuration-inputs");
+            let configurationPatched = false;
+            const proof = await publicTreeContext({
+              installed: ports,
+              roles,
+              agentId: state.agent.agentId,
+              workspace: {
+                binding,
+                files: Object.entries(bytes).map(([path, b]) => ({
+                  path,
+                  size: b.length,
+                  sha256: sha256(b),
+                })),
+              },
+              target,
+              mode: "local",
+              prepareQualification: async () => {
+                setup("configuration-window-wait");
+                await nextControlRequestWindow();
+                setup("configuration-window-ready");
+              },
+              prepareDispatch: async (dispatch, content, conversationIds) => {
+                if (!configurationPatched) {
+                  await roles.call({
+                    operationId: "patchConfiguration",
+                    path: {},
+                    query: {},
+                    body: {
+                      requestId: crypto.randomUUID(),
+                      expectedVersion: 1,
+                      configuration: {
+                        version: 2,
+                        workspace: binding.config,
+                        execution: {
+                          kind: "native",
+                          executorId: target.executorId,
+                          trust: "host",
+                        },
+                        routing: {
+                          kind: "explicit",
+                          targetIds: [target.executorId],
+                        },
+                        models: [model.body],
+                        infrastructure,
+                      },
+                    },
+                  });
+                  configurationPatched = true;
+                  setup("configuration-patched");
+                }
+                if (!localExecutor) {
+                  localExecutor = await openLocalPublicExecutor({
+                    installed: ports,
+                    roles,
+                    protocol: protocol.body,
+                    agentId: state.agent.agentId,
+                    workspace: binding,
+                    executorId,
+                    conversationIds,
+                  });
+                  assert.deepEqual(localExecutor.target, target);
+                  setup("executor-online");
+                }
+                assert.equal(
+                  (
+                    await runtime.api(`/__test/agents/${state.agent.agentId}/targeted-tool`, {
+                      dispatch,
+                      content,
+                    })
+                  ).status,
+                  200,
+                );
+              },
+              dispatchState: async () => {
+                const response = await runtime.api<{
+                  calls: number;
+                  invoked: boolean;
+                  matched: boolean;
+                  lastUserContains: boolean;
+                  contextContains: boolean;
+                }>(`/__test/agents/${state.agent.agentId}/targeted-state`);
+                assert.equal(response.status, 200);
+                return response.body;
+              },
+              releaseLocalCompletion: async () => {
+                assert.equal(
+                  (
+                    await runtime.api(
+                      `/__integration/release-completion/${state.agent.agentId}`,
+                      {},
+                    )
+                  ).status,
+                  200,
+                );
+              },
+            });
+            setup("context-ready");
+            const observed = await keyboardTreeTui(ports, proof);
+            roles.assertSanitized(observed);
+            return {
+              ...observed,
+              localProfile: {
+                activeAdmissions: 8,
+                physicalBytesReadCap: 8 * 1024 * 1024,
+                defaultFreeCapacityClaim: false,
+                peakWriteRssAccountClaim: false,
+              },
+            };
+          } finally {
+            await localExecutor?.close();
+            cleanup.push(...(await roles.cleanup()));
+            await runtime.dispose();
+          }
+        },
+        [
+          ...localLimits,
+          "Explicit existing faux-provider lifecycle profile: eight admissions plus observed-at-read 8MiB whole-DB cap, not default Free concurrency or emitted candidate Worker/provider/Paid proof.",
+          "A disclosed verified/paid local routing substitute enters a fresh bounded 1000/minute request window before qualification; it is not provider or Paid account evidence.",
+          "One real installed executor session establishes target reachability; rejection occurs before assignment and is not native command execution evidence.",
+          "Actual commands, task/admission state, tree ownership and typed human decisions are public; fixture model arming/release stays outside the proof port.",
+        ],
+      );
+      await measure(
         "public-clients",
-        ["installed-node-client", "installed-browser", "installed-tui-pty", "independent-python"],
+        [
+          "installed-node-client",
+          "installed-browser",
+          "installed-tui-pty",
+          "independent-python",
+          "public-subagents",
+        ],
         "All four genuine installed/native/independent client observations agree with the same public committed-task and replay contract",
         async () => {
           const clients = [
@@ -848,6 +1073,7 @@ export async function runEvidence(
             "installed-browser",
             "installed-tui-pty",
             "independent-python",
+            "public-subagents",
           ].map((id) => results.find((row) => row.id === id));
           assert.ok(
             clients.every((row) => row?.outcome === "pass"),
@@ -1241,6 +1467,30 @@ export async function runEvidence(
           ],
         );
         await measure(
+          "public-subagents",
+          [
+            "installed-tui-PTY",
+            "independent-stdlib-Python",
+            "same-candidate-live-Worker",
+            "native-duplex",
+          ],
+          "Actual installed TUI and independent Python exchange live tree commands, feedback and one correlated typed decision; process restart and explicit named closure preserve/isolate the public tree",
+          async () => {
+            const proof = await context.publicSubagents();
+            const observed = await keyboardTreeTui(installed!, proof);
+            assert.equal(
+              observed.python.acceptedSteerTaskId,
+              null,
+              "LIVE must not label a stale-steer refusal as accepted instruction",
+            );
+            return observed;
+          },
+          [
+            "Unchanged actual candidate Worker/model/TLS endpoint; no provider replacement, held LIVE model, private probe, online executor or Paid capacity inference.",
+            "Accepted steering is exercised by the genuine LOCAL public Python/Worker native-lifecycle proof and separate core cases. LIVE accepted steering remains unobserved; its stale-turn refusal is not counted as success.",
+          ],
+        );
+        await measure(
           "public-clients",
           [
             "live-installed-node",
@@ -1248,6 +1498,7 @@ export async function runEvidence(
             "installed-tui-smoke",
             "live-installed-tui-keyboard",
             "independent-python",
+            "public-subagents",
           ],
           "All actual installed/independent clients preserve committed task correlation and offline replay on this unchanged deployed identity",
           async () => {
@@ -1257,6 +1508,7 @@ export async function runEvidence(
               "installed-tui-smoke",
               "live-installed-tui-keyboard",
               "independent-python",
+              "public-subagents",
             ];
             const clients = ids.map((id) => results.find((row) => row.id === id));
             assert.ok(clients.every((row) => row?.outcome === "pass"));

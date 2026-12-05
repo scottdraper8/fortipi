@@ -1,6 +1,7 @@
 import { publicCommitReceipt } from "fortipi-contract";
 import type { Authority } from "../agent/authority.js";
 import type { Sql, Store } from "../agent/store.js";
+import { assertTreeOpen } from "../agent/tree-state.js";
 import { check, outcome, same, scope } from "../api/common.js";
 import { validate } from "../api/validation.js";
 import type * as D from "../boundary/dto.js";
@@ -34,6 +35,7 @@ export interface JobState {
   baseManifestHash?: string;
   executorEpoch?: number;
   executorTransferLimits?: D.ExecutorTransferLimits;
+  treeNativeRun?: number;
 }
 const terminal = new Set<D.JobState>([
   "completed",
@@ -329,7 +331,11 @@ export class Jobs implements JobStore {
     initial: Partial<
       Pick<
         JobState,
-        "standaloneTask" | "baseManifestHash" | "rootBindingId" | "executorTransferLimits"
+        | "standaloneTask"
+        | "baseManifestHash"
+        | "rootBindingId"
+        | "executorTransferLimits"
+        | "treeNativeRun"
       >
     > = {},
   ): Promise<D.Job> {
@@ -359,6 +365,21 @@ export class Jobs implements JobStore {
         deadline,
         poll: 0,
       };
+      await assertTreeOpen(
+        this.store,
+        seed.job.conversationId,
+        tx,
+        scope({
+          agentIds: [seed.job.agentId],
+          conversationIds: [seed.job.conversationId],
+          workspaceIds: [seed.job.workspaceId],
+          tools: [operation.tool],
+          actions: ["jobs.dispatch"],
+          ...(operation.target.kind === "executor"
+            ? { executorIds: [operation.target.executorId] }
+            : { backendIds: [operation.target.backendId] }),
+        }),
+      );
       await this.authority.current(
         ctx,
         scope({
@@ -451,10 +472,19 @@ export class Jobs implements JobStore {
       });
     });
   }
-  decideApproval(ctx: D.AuthContext, input: D.ApprovalDecision): Promise<D.Outcome<D.Approval>> {
+  decideApproval(
+    ctx: D.AuthContext,
+    input: D.ApprovalDecision,
+    provenance?: D.AuthContext,
+  ): Promise<D.Outcome<D.Approval>> {
     return outcome(ctx.requestId, async () => {
       const approval = await this.store.get<D.Approval>("approval", input.approvalId);
       check(approval, "not_found", "Approval unavailable");
+      check(
+        !provenance || (await this.store.get("tree-node", approval.conversationId)),
+        "unauthorized",
+        "Owned approval provenance requires its tree node",
+      );
       const resources = scope({
         agentIds: [approval.agentId],
         conversationIds: [approval.conversationId],
@@ -471,7 +501,7 @@ export class Jobs implements JobStore {
       await this.authority.authorize(ctx, "approvals.decide", approval.conversationId, resources);
       const decided = await this.store.once(
         "approval-decision",
-        `${ctx.principalId}:${input.approvalId}:${input.decision.requestId}`,
+        `${provenance?.principalId ?? ctx.principalId}:${input.approvalId}:${input.decision.requestId}`,
         { approvalId: input.approvalId, decision: input.decision },
         async (tx) => {
           const current = await this.store.get<D.Approval>("approval", input.approvalId, tx);

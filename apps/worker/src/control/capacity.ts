@@ -5,6 +5,7 @@ import type { Directory } from "./directory.js";
 import type { Identities } from "./identity.js";
 import { queueRepairResume } from "./repair.js";
 import { ControlError, check, id, ref, type Store, same } from "./store.js";
+import { treeOperationBinding } from "./tree-authority.js";
 
 interface Counters {
   reserved: number;
@@ -19,6 +20,7 @@ interface Reservation {
   growthBytes?: number;
   settledAt?: number;
   covered?: true;
+  tree?: { nodeId: string; rootId: string; agentId: string; action: string };
   agentAuthority?: {
     registrationId: string;
     agentId: string;
@@ -27,6 +29,12 @@ interface Reservation {
     grantVersion: number;
   };
   settlement?: { disposition: "consumed" | "unused"; observedBytes?: number };
+}
+interface TreeOperation {
+  input: D.TreeOperationInput;
+  binding: D.TreeAuthorityBinding;
+  checkedAt: number;
+  closed?: true;
 }
 export class Capacity {
   private requestWindow = -1;
@@ -41,6 +49,179 @@ export class Capacity {
     this.store = store;
     this.identities = identities;
     this.directory = directory;
+  }
+  bindTreeOperation(ctx: D.AuthContext, input: D.TreeOperationInput): D.CapacityReservation | null {
+    this.identities.current(ctx);
+    const binding = treeOperationBinding(this.store, ctx);
+    const zeroSlots = input.action === "conversations.create" || input.action === "jobs.dispatch";
+    const authority = this.agentAuthority(ctx, input.ownerId, zeroSlots ? 0 : 1);
+    const registration = this.directory.registeredAuthority(ctx);
+    const manager =
+      binding &&
+      (input.settlementOnly || input.closeOnly) &&
+      registration?.recipient.kind === "agent" &&
+      registration.recipient.id === binding.agentId &&
+      same(registration.resources.agentIds, [binding.agentId]) &&
+      same(registration.resources.conversationIds, [binding.nodeId]) &&
+      same(registration.resources.actions, ["tasks.cancel"]) &&
+      ctx.grants.some(
+        (g) =>
+          (g.expiresAt === undefined || g.expiresAt > Date.now()) &&
+          contains(g.resources, {
+            ...registration.resources,
+            actions: ["trees.control", "tasks.cancel"],
+          }),
+      );
+    check(
+      binding &&
+        binding.nodeId === input.nodeId &&
+        (manager || (authority?.action === input.action && authority.agentId === binding.agentId)),
+      "unauthorized",
+      "Exact current tree operation authority required",
+    );
+    const sameOrigin = same(input.origin, { ...ref(ctx), principalId: ctx.principalId });
+    check(
+      sameOrigin || input.recovery,
+      "unauthorized",
+      "Fresh authority requires an explicit recovery claim",
+    );
+    const key = `${binding.nodeId}:${input.operationId}:${input.ownerId}`;
+    return this.store.tx(() => {
+      const old = this.store.get<TreeOperation>("tree-operation", key);
+      check(!old?.closed || manager, "conflict", "Closed tree operation cannot reactivate");
+      const { settlementOnly: _settlementOnly, closeOnly: _closeOnly, ...initial } = input;
+      const immutable = { ...initial, recovery: false };
+      if (old)
+        check(
+          same(old.input, immutable) && same(old.binding, binding),
+          "conflict",
+          "Tree operation provenance changed",
+        );
+      else
+        this.store.put("tree-operation", key, {
+          input: immutable,
+          binding,
+          checkedAt: Date.now(),
+        } satisfies TreeOperation);
+      if (input.closeOnly) {
+        check(manager, "unauthorized", "Current subtree control proof required");
+        this.store.put("tree-operation", key, {
+          ...(old ?? { input: immutable, binding, checkedAt: Date.now() }),
+          closed: true,
+        } satisfies TreeOperation);
+      }
+      if (!sameOrigin || manager) {
+        // Separate current-actor audit; original reservation/identity is immutable.
+        this.store.put(
+          "tree-recovery",
+          `${key}:${ctx.credentialId}:${ctx.generation}:${ctx.grantVersion}:${ctx.treeProofId}`,
+          {
+            key,
+            actor: { ...ref(ctx), principalId: ctx.principalId },
+            registrationId: ctx.registrationId,
+            treeProofId: ctx.treeProofId,
+            settlementOnly: !!manager,
+            checkedAt: Date.now(),
+          },
+        );
+      }
+      const original = this.store.get<Reservation>(
+        "capacity_request",
+        `${input.origin.principalId}:${input.operationId}:${input.ownerId}`,
+      );
+      if (original) {
+        const originRegistration = original.agentAuthority
+          ? this.store.get<D.AuthorityRegistration>(
+              "recipient",
+              original.agentAuthority.registrationId,
+            )
+          : undefined;
+        check(
+          originRegistration &&
+            same(originRegistration.credential, {
+              credentialId: input.origin.credentialId,
+              generation: input.origin.generation,
+              grantVersion: input.origin.grantVersion,
+            }),
+          "unauthorized",
+          "Original capacity credential proof changed",
+        );
+        check(
+          this.matchesTreeReservation(original, binding, input.action),
+          "unauthorized",
+          "Original capacity is not bound to this tree operation",
+        );
+        const alias = this.store.get<{ reservationId: string }>("tree-capacity", key);
+        check(
+          !alias || alias.reservationId === original.reservation.reservationId,
+          "conflict",
+          "Tree capacity identity changed",
+        );
+        this.store.put("tree-capacity", key, { reservationId: original.reservation.reservationId });
+      }
+      const bound = this.store.get<{ reservationId: string }>("tree-capacity", key);
+      if (manager && !input.closeOnly)
+        check(bound, "not_found", "Settlement recovery cannot create an absent reservation");
+      return bound
+        ? (this.store.get<Reservation>("capacity_reservation", bound.reservationId)?.reservation ??
+            null)
+        : null;
+    });
+  }
+  private matchesTreeReservation(
+    row: Reservation,
+    binding: D.TreeAuthorityBinding,
+    action: string,
+  ): boolean {
+    return row.tree
+      ? same(row.tree, {
+          nodeId: binding.nodeId,
+          rootId: binding.rootId,
+          agentId: binding.agentId,
+          action,
+        })
+      : binding.parentId === null &&
+          row.reservation.ownerId === binding.nodeId &&
+          row.agentAuthority?.agentId === binding.agentId &&
+          row.agentAuthority.action === action;
+  }
+  private currentTreeClaim(
+    ctx: D.AuthContext,
+    binding: D.TreeAuthorityBinding,
+    operationId: string,
+    ownerId: string,
+    action: string,
+    settlementOnly = false,
+  ): TreeOperation {
+    const key = `${binding.nodeId}:${operationId}:${ownerId}`;
+    const claim = this.store.get<TreeOperation>("tree-operation", key);
+    check(
+      claim && same(claim.binding, binding) && claim.input.action === action,
+      "unauthorized",
+      "Durable tree operation claim required",
+    );
+    if (
+      settlementOnly ||
+      !same(claim.input.origin, { ...ref(ctx), principalId: ctx.principalId })
+    ) {
+      const recovery = this.store.get<{
+        actor: D.CredentialRef & { principalId: string };
+        treeProofId: string;
+        settlementOnly: boolean;
+      }>(
+        "tree-recovery",
+        `${key}:${ctx.credentialId}:${ctx.generation}:${ctx.grantVersion}:${ctx.treeProofId}`,
+      );
+      check(
+        recovery &&
+          same(recovery.actor, { ...ref(ctx), principalId: ctx.principalId }) &&
+          recovery.treeProofId === ctx.treeProofId &&
+          (settlementOnly || !recovery.settlementOnly),
+        "unauthorized",
+        "Explicit current operation recovery required",
+      );
+    }
+    return claim;
   }
   usage(): Counters {
     return (
@@ -204,7 +385,45 @@ export class Capacity {
   ): Reservation {
     this.identities.current(ctx);
     const row = this.store.get<Reservation>("capacity_reservation", input.reservationId);
-    check(row && row.principal === ctx.principalId, "not_found", "Reservation unavailable");
+    const binding = treeOperationBinding(this.store, ctx);
+    const operation = row?.agentAuthority
+      ? this.agentAuthority(ctx, row.reservation.ownerId, row.reservation.admissionSlots)
+      : undefined;
+    const registration = this.directory.registeredAuthority(ctx);
+    const manage =
+      binding &&
+      row?.agentAuthority &&
+      registration?.recipient.kind === "agent" &&
+      registration.recipient.id === binding.agentId &&
+      same(registration.resources.conversationIds, [binding.nodeId]) &&
+      same(registration.resources.actions, ["tasks.cancel"]) &&
+      ctx.grants.some((g) =>
+        contains(g.resources, {
+          ...registration.resources,
+          actions: ["tasks.cancel", "trees.control"],
+        }),
+      );
+    const originalAction = row?.agentAuthority?.action;
+    const treeMatch =
+      binding &&
+      row &&
+      originalAction &&
+      (operation?.action === originalAction || manage) &&
+      this.matchesTreeReservation(row, binding, originalAction);
+    if (treeMatch)
+      this.currentTreeClaim(
+        ctx,
+        binding,
+        row.reservation.operationId,
+        row.reservation.ownerId,
+        originalAction,
+        !!manage,
+      );
+    check(
+      row && (row.principal === ctx.principalId || treeMatch),
+      "not_found",
+      "Reservation unavailable",
+    );
     if (row.workspaceId)
       check(
         this.workspaceAuthority(ctx, row.workspaceId),
@@ -213,10 +432,11 @@ export class Capacity {
       );
     else if (row.agentAuthority)
       check(
-        same(
-          this.agentAuthority(ctx, row.reservation.ownerId, row.reservation.admissionSlots),
-          row.agentAuthority,
-        ),
+        treeMatch ||
+          same(
+            this.agentAuthority(ctx, row.reservation.ownerId, row.reservation.admissionSlots),
+            row.agentAuthority,
+          ),
         "unauthorized",
         "Capacity settlement requires its original current Agent operation",
       );
@@ -291,11 +511,34 @@ export class Capacity {
     return this.store.tx(() => {
       this.identities.current(ctx);
       const key = `${ctx.principalId}:${input.operationId}:${input.ownerId}`;
-      const old = this.store.get<Reservation>("capacity_request", key);
+      const binding = treeOperationBinding(this.store, ctx);
+      const tree =
+        binding && agentAuthority
+          ? {
+              nodeId: binding.nodeId,
+              rootId: binding.rootId,
+              agentId: binding.agentId,
+              action: agentAuthority.action,
+            }
+          : undefined;
+      const treeKey = tree ? `${tree.nodeId}:${input.operationId}:${input.ownerId}` : undefined;
+      if (tree && binding)
+        check(
+          !this.currentTreeClaim(ctx, binding, input.operationId, input.ownerId, tree.action)
+            .closed,
+          "conflict",
+          "Tree operation was closed before reservation",
+        );
+      const alias = treeKey
+        ? this.store.get<{ reservationId: string }>("tree-capacity", treeKey)
+        : undefined;
+      const old = alias
+        ? this.store.get<Reservation>("capacity_reservation", alias.reservationId)
+        : this.store.get<Reservation>("capacity_request", key);
       if (old) {
         if (old.agentAuthority)
           check(
-            same(old.agentAuthority, agentAuthority),
+            (tree && same(old.tree, tree)) || same(old.agentAuthority, agentAuthority),
             "unauthorized",
             "Reservation operation authority changed",
           );
@@ -357,12 +600,15 @@ export class Capacity {
         principal: ctx.principalId,
         ...(workspace ? { workspaceId: input.ownerId } : {}),
         ...(agentAuthority ? { agentAuthority } : {}),
+        ...(tree ? { tree } : {}),
         ...(allocationKey ? { allocationKey, growthBytes: input.bytes } : {}),
       };
       if (allocationKey) this.directory.budget.pending(allocationKey, input.bytes);
       else this.directory.budget.legacy(input.bytes);
       this.store.put("capacity_request", key, row);
       this.store.put("capacity_reservation", reservation.reservationId, row);
+      if (treeKey)
+        this.store.put("tree-capacity", treeKey, { reservationId: reservation.reservationId });
       this.store.put("capacity", "counters", {
         ...totals,
         reserved: totals.reserved + input.bytes,

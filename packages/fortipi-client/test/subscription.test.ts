@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppliedCursor, cursorScopeKey, FortiPiClient } from "fortipi-client/node";
-import type { ClientCommand } from "fortipi-contract";
+import {
+  AppliedCursor,
+  type CursorScope,
+  cursorScopeKey,
+  FortiPiClient,
+  type TreeCommand,
+  TreeCommandError,
+  type TreeStreamAction,
+} from "fortipi-client/node";
+import type { ClientCommand, TreeNode, TreePendingRequest } from "fortipi-contract";
 import { Validation } from "../dist/validation.js";
 import { FixtureSocket } from "./fixtures/transport.ts";
 import {
@@ -305,6 +313,7 @@ void test("live gap repairs stored history before resubscribe; each upgrade uses
   }
   assert(sockets.every((socket) => socket.readyState === 3));
   assert(sockets.every((socket) => [...socket.listeners.values()].every((set) => set.size === 0)));
+  await treeDuplexOracle();
 });
 void test("handler failure pauses; cursor.expired replaces snapshot, cursor.invalid never silently resets", async () => {
   let socket: FixtureSocket | undefined;
@@ -392,6 +401,7 @@ void test("handler failure pauses; cursor.expired replaces snapshot, cursor.inva
       await sub.done;
     }
   }
+  await treeReplayOracle();
 });
 void test("storage pressure pauses ticket acquisition without polling; abort interrupts long quota backoff", async () => {
   for (const storage of [true, false]) {
@@ -583,6 +593,7 @@ void test("authenticated identity and agent scope retained cursors; changed auth
       await sub.done;
     }
   }
+  await treeCeilingOracle();
 });
 
 void test("deployment changes refresh discovery before resnapshot; unscoped cursor and missing identity reject", async () => {
@@ -730,3 +741,591 @@ void test("duplicates older than the bounded recent window are checked against s
     }
   }
 });
+
+/** Controlled transport only: omits TLS, server authorization, provider execution and durable Pi storage. */
+async function treeDuplexOracle() {
+  const a: TreeNode = {
+    nodeId: "root_A",
+    rootId: "root_A",
+    parentId: null,
+    agentId: "agent_1",
+    state: "open",
+    generation: 0,
+    activeGeneration: 2,
+    version: 1,
+    taskId: "task_A",
+  };
+  const b: TreeNode = { ...a, nodeId: "root_B", rootId: "root_B", taskId: "task_B" };
+  const request: TreePendingRequest = {
+    requestId: "pending_A",
+    nodeId: a.nodeId,
+    activeGeneration: 2,
+    objectId: "task_A",
+    expectedVersion: 3,
+    kind: "continuation",
+    allowed: ["resume"],
+    operationDigest: null,
+  };
+  const sockets: FixtureSocket[] = [],
+    tickets: string[] = [],
+    sent: ClientCommand[] = [];
+  const requestSent = Promise.withResolvers<void>(),
+    appliedA = Promise.withResolvers<void>(),
+    appliedB = Promise.withResolvers<void>(),
+    reconnected = Promise.withResolvers<void>();
+  let reply: Extract<ClientCommand, { type: "tree.reply" }> | undefined,
+    uncertainSends = 0,
+    online = 0;
+  const launches: Extract<ClientCommand, { type: "tree.launch" }>[] = [];
+  const actions = [
+    "events.read",
+    "conversations.read",
+    "trees.read",
+    "trees.input",
+    "messages.submit",
+    "trees.reply",
+    "tasks.resume",
+    "trees.control",
+    "tasks.cancel",
+    "trees.launch",
+    "conversations.create",
+  ] as const;
+  const ack = (socket: FixtureSocket, command: TreeCommand, node: TreeNode) =>
+    socket.frame({
+      type: "ack",
+      requestId: command.requestId,
+      operationId: command.input.operationId,
+      receipt: {
+        requestId: command.input.body.requestId,
+        operationId: `op_${command.requestId}`,
+        node,
+        admission: null,
+      },
+    });
+  const client = new FortiPiClient({
+    endpoint: "https://example.test",
+    credentials: async () => "synthetic",
+    random: () => 0,
+    fetch: async (url, init) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === "/v1/protocol") return json(protocol);
+      if (parsed.pathname.endsWith("/tickets")) {
+        const body = JSON.parse(String(init?.body));
+        assert.deepEqual(body.resources.conversationIds, [a.nodeId, b.nodeId]);
+        assert.deepEqual(
+          body.resources.actions,
+          actions,
+          "The client does not widen the requested ticket ceiling",
+        );
+        const ticket = `tree_ticket_${tickets.length}`;
+        tickets.push(ticket);
+        return json(ticketReceipt(ticket), 201);
+      }
+      const id = parsed.pathname.split("/")[3]!;
+      if (parsed.pathname.endsWith("/events")) {
+        const after = Number(parsed.searchParams.get("after"));
+        return json(replay([], after));
+      }
+      return json({ ...snapshot, conversation: { ...snapshot.conversation, conversationId: id } });
+    },
+    webSocket: () => {
+      const socket = new FixtureSocket();
+      sockets.push(socket);
+      socket.onSend = (value) => {
+        const command = value as ClientCommand;
+        sent.push(command);
+        if (command.type === "conversation.subscribe") {
+          socket.frame({
+            type: "ack",
+            requestId: command.requestId,
+            operationId: "replayEvents",
+            receipt: replay(
+              sockets.length > 1 && command.input.path.id === a.nodeId
+                ? [
+                    {
+                      ...event(2, "tree.request", a.nodeId),
+                      payload: { ...request, requestId: "pending_replay_A" },
+                    },
+                  ]
+                : [],
+              command.input.query.after,
+            ),
+          });
+          return;
+        }
+        if (command.type === "tree.reply") {
+          if (sockets.length > 1) {
+            ack(socket, command, a);
+            return;
+          }
+          reply = command;
+          requestSent.resolve();
+          return;
+        }
+        if (command.type === "tree.snapshot") {
+          socket.frame({
+            type: "ack",
+            requestId: command.requestId,
+            operationId: "snapshotSubagents",
+            receipt: {
+              root: a,
+              nodes: [a],
+              pending: [request],
+              through: 0,
+              hasMore: false,
+              nextAfter: null,
+            },
+          });
+          return;
+        }
+        if (command.type === "tree.launch") {
+          launches.push(command);
+          return;
+        }
+        if (command.type === "tree.input" && command.input.body.content === "uncertain") {
+          if (++uncertainSends === 1) {
+            socket.close(1006);
+            return;
+          }
+        }
+        if (command.type === "tree.control" && command.input.body.expectedGeneration === 91) {
+          socket.frame({
+            type: "error",
+            requestId: command.requestId,
+            error: {
+              code: "conflict",
+              message: "stale",
+              requestId: "remote_request",
+              retryable: false,
+              details: { reason: "uncertain_effects" },
+            },
+          });
+          return;
+        }
+        if (command.type === "tree.control" || command.type === "tree.input")
+          ack(socket, command, command.input.path.id === a.nodeId ? a : b);
+      };
+      return socket;
+    },
+  });
+  const session = client.trees.connect({
+    agentId: "agent_1",
+    roots: [{ rootId: a.nodeId }, { rootId: b.nodeId }],
+    actions,
+    onSnapshot: () => {},
+    onEvent: () => {},
+    onRequest: async (root, pending) => {
+      assert.equal(root, a.nodeId);
+      await session.reply(a, pending, "resume").send();
+    },
+    onCursor: (root, cursor) => {
+      if (cursor === 1) (root === a.nodeId ? appliedA : appliedB).resolve();
+    },
+    onStatus: (status) => {
+      if (status === "online" && ++online === 2) reconnected.resolve();
+    },
+  });
+  try {
+    await session.ready;
+    assert.equal(sockets.length, 1, "Two roots share one real client transport instance");
+    assert.deepEqual((await session.snapshot(a.nodeId)).pending, [request]);
+    assert.throws(() => session.reply(a, request, "next-submit"), { code: "invalid_request" });
+    assert.throws(() => session.input({ ...a, rootId: "unwatched_root" }, "refused"), {
+      code: "scope_mismatch",
+    });
+    sockets[0]!.frame({ ...event(1, "tree.request", a.nodeId), payload: request });
+    await requestSent.promise;
+    sockets[0]!.frame(event(1, "extension.future", b.nodeId));
+    await appliedB.promise;
+    await session.interrupt(b).send();
+    assert.equal(session.cursor(a.nodeId), 0, "A is not applied while its request handler waits");
+    assert.equal(
+      session.cursor(b.nodeId),
+      1,
+      "B events and control remain live during A's callback",
+    );
+    ack(sockets[0]!, reply!, a);
+    await appliedA.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(session.cursor(a.nodeId), 1);
+    const launchA = session.launch(a, "child A"),
+      launchB = session.launch(b, "child B");
+    const results = Promise.all([launchA.send(), launchB.send()]);
+    ack(sockets[0]!, launches[1]!, { ...b, nodeId: "child_B", parentId: b.nodeId });
+    ack(sockets[0]!, launches[0]!, { ...a, nodeId: "child_A", parentId: a.nodeId });
+    assert.deepEqual(
+      (await results).map((r) => r.node.nodeId),
+      ["child_A", "child_B"],
+    );
+    const stale = session.interrupt({ ...b, generation: 91 });
+    await assert.rejects(stale.send(), (error) => {
+      assert(error instanceof TreeCommandError);
+      assert.equal(error.uncertain, false);
+      assert.equal(error.code, "conflict");
+      assert.deepEqual(error.command, stale.command);
+      return true;
+    });
+    const original = { ...a };
+    const uncertain = session.input(original, "uncertain");
+    original.activeGeneration = 99;
+    if (uncertain.command.type !== "tree.input") assert.fail("Expected the captured input command");
+    assert.equal(uncertain.command.input.body.expectedActiveGeneration, 2);
+    assert(Object.isFrozen(uncertain.command.input.body));
+    await assert.rejects(uncertain.send(), (error) => {
+      assert(error instanceof TreeCommandError);
+      assert.equal(error.uncertain, true);
+      assert.deepEqual(error.command, uncertain.command);
+      return true;
+    });
+    await reconnected.promise;
+    assert.equal(uncertainSends, 1, "Reconnect never blindly replays an uncertain mutation");
+    await uncertain.send();
+    const retried = sent.filter(
+      (c) => c.type === "tree.input" && c.input.body.content === "uncertain",
+    );
+    assert.equal(retried.length, 2);
+    assert.deepEqual(retried[0], retried[1]);
+    assert.equal(new Set(tickets).size, 2);
+    assert.equal(
+      session.cursor(a.nodeId),
+      2,
+      "Replayed requests may await their own command ACK before online",
+    );
+    assert.equal(session.cursor(b.nodeId), 1);
+  } finally {
+    session.detach();
+    await session.done;
+  }
+  assert.equal(
+    sent.filter((c) => c.type === "tree.control" && c.input.body.action === "close").length,
+    0,
+    "Detach never sends a Close",
+  );
+  assert(
+    sockets.every(
+      (s) =>
+        s.readyState === 3 && [...s.listeners.values()].every((listeners) => listeners.size === 0),
+    ),
+  );
+}
+
+async function treeReplayOracle() {
+  const node: TreeNode = {
+    nodeId: "root_A",
+    rootId: "root_A",
+    parentId: null,
+    agentId: "agent_1",
+    state: "open",
+    generation: 0,
+    activeGeneration: 0,
+    version: 1,
+    taskId: null,
+  };
+  for (const scenario of ["handler", "cursor", "conflict", "scope", "node", "ack"] as const) {
+    let socket: FixtureSocket | undefined;
+    const client = new FortiPiClient({
+      endpoint: "https://example.test",
+      credentials: async () => "synthetic",
+      fetch: async (url) => {
+        const parsed = new URL(String(url));
+        if (parsed.pathname.endsWith("/protocol")) return json(protocol);
+        if (parsed.pathname.endsWith("/tickets")) return json(ticketReceipt(), 201);
+        if (parsed.pathname.endsWith("/events")) return json(replay([], 0));
+        return json({
+          ...snapshot,
+          conversation: { ...snapshot.conversation, conversationId: node.nodeId },
+        });
+      },
+      webSocket: () => {
+        const current = new FixtureSocket();
+        socket = current;
+        current.onSend = (value) => {
+          const command = value as ClientCommand;
+          if (command.type === "conversation.subscribe")
+            current.frame({
+              type: "ack",
+              requestId: command.requestId,
+              operationId: "replayEvents",
+              receipt: replay([], 0),
+            });
+          if (command.type === "tree.input")
+            current.frame({
+              type: "ack",
+              requestId: command.requestId,
+              operationId: "inputSubagent",
+              receipt: {
+                requestId: command.input.body.requestId,
+                operationId: "wrong_target",
+                node: { ...node, rootId: "root_B" },
+                admission: null,
+              },
+            });
+        };
+        return current;
+      },
+    });
+    const session = client.trees.connect({
+      agentId: "agent_1",
+      roots: [{ rootId: node.nodeId }],
+      actions: ["events.read", "conversations.read", "trees.input", "messages.submit"],
+      maxReconnects: 0,
+      onSnapshot: () => {},
+      onEvent: () => {
+        if (scenario === "handler") throw new Error("consumer failed");
+      },
+      onCursor: () => {
+        if (scenario === "cursor") throw new Error("projection persistence failed");
+      },
+    });
+    try {
+      await session.ready;
+      const code =
+        scenario === "handler" || scenario === "cursor"
+          ? "handler_failed"
+          : scenario === "conflict"
+            ? "conflicting_event_identity"
+            : "scope_mismatch";
+      if (scenario === "ack")
+        await assert.rejects(session.input(node, "wrong correlation").send(), { code });
+      else {
+        socket!.frame(
+          scenario === "node"
+            ? {
+                ...event(1, "tree.node.changed", node.nodeId),
+                payload: { ...node, rootId: "root_B" },
+              }
+            : event(1, "extension.future", scenario === "scope" ? "root_B" : node.nodeId),
+        );
+        if (scenario === "conflict")
+          socket!.frame({ ...event(1, "extension.future", node.nodeId), eventId: "conflict_1" });
+      }
+      await assert.rejects(session.done, { code });
+      assert.equal(session.cursor(node.nodeId), scenario === "conflict" ? 1 : 0);
+    } finally {
+      session.detach();
+      await session.done.catch(() => {});
+    }
+  }
+
+  const sockets: FixtureSocket[] = [],
+    cursors: [string, number][] = [];
+  const reconnect = Promise.withResolvers<void>(),
+    firstApplied = Promise.withResolvers<void>(),
+    nextApplied = Promise.withResolvers<void>();
+  let snapshots = 0,
+    tickets = 0,
+    online = 0,
+    replaced = false,
+    seenGrantVersion = 0;
+  const client = new FortiPiClient({
+    endpoint: "https://example.test",
+    credentials: async () => "synthetic",
+    random: () => 0,
+    fetch: async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname.endsWith("/protocol")) return json(protocol);
+      if (parsed.pathname.endsWith("/tickets"))
+        return json(
+          ticketReceipt(
+            `tree_replay_${++tickets}`,
+            replaced
+              ? { ...identity, credential: { ...identity.credential, grantVersion: 2 } }
+              : identity,
+          ),
+          201,
+        );
+      const rootId = parsed.pathname.split("/")[3]!;
+      const sequence = replaced ? (rootId === "root_A" ? 5 : 7) : 0;
+      if (parsed.pathname.endsWith("/events")) {
+        assert.equal(Number(parsed.searchParams.get("after")), sequence);
+        return json(replay([], sequence));
+      }
+      snapshots++;
+      return json({
+        ...snapshot,
+        lastEventSeq: sequence,
+        conversation: { ...snapshot.conversation, conversationId: rootId },
+      });
+    },
+    webSocket: () => {
+      const socket = new FixtureSocket();
+      sockets.push(socket);
+      socket.onSend = (value) => {
+        const command = value as ClientCommand;
+        if (command.type === "conversation.subscribe")
+          socket.frame({
+            type: "ack",
+            requestId: command.requestId,
+            operationId: "replayEvents",
+            receipt: replay([], command.input.query.after),
+          });
+        if (command.type === "tree.input")
+          socket.frame({
+            type: "ack",
+            requestId: command.requestId,
+            operationId: "inputSubagent",
+            receipt: {
+              requestId: command.input.body.requestId,
+              operationId: "bound_input",
+              node,
+              admission: null,
+            },
+          });
+      };
+      return socket;
+    },
+  });
+  const session = client.trees.connect({
+    agentId: "agent_1",
+    roots: [{ rootId: "root_A" }, { rootId: "root_B" }],
+    actions: ["events.read", "conversations.read", "trees.input", "messages.submit"],
+    onIdentity: (current) => {
+      seenGrantVersion = current.credential.grantVersion;
+    },
+    onSnapshot: () => {
+      assert.equal(
+        seenGrantVersion,
+        replaced ? 2 : 1,
+        "Identity scopes projection persistence before resnapshot",
+      );
+    },
+    onEvent: () => {},
+    onCursor: (root, cursor) => {
+      cursors.push([root, cursor]);
+      if (cursor === 1) firstApplied.resolve();
+      if (cursor === 8) nextApplied.resolve();
+    },
+    onStatus: (status) => {
+      if (status === "online" && ++online === 2) reconnect.resolve();
+    },
+  });
+  try {
+    await session.ready;
+    const intent = session.input(node, "bound to original authority");
+    await intent.send();
+    sockets[0]!.frame(event(1, "extension.future", "root_A"));
+    await firstApplied.promise;
+    replaced = true;
+    sockets[0]!.frame({
+      type: "resync_required",
+      requestId: "resync",
+      reason: "cursor.expired",
+      retainedFloor: 5,
+    });
+    await reconnect.promise;
+    assert.equal(snapshots, 4);
+    assert.equal(tickets, 2);
+    assert.equal(session.cursor("root_A"), 5);
+    assert.equal(session.cursor("root_B"), 7);
+    assert.equal(session.scope("root_A")!.identity.credential.grantVersion, 2);
+    await assert.rejects(intent.send(), { code: "intent_scope_changed" });
+    sockets[1]!.frame(event(8, "extension.future", "root_B"));
+    await nextApplied.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(cursors, [
+      ["root_A", 1],
+      ["root_B", 8],
+    ]);
+    assert.equal(session.cursor("root_A"), 5);
+    assert.equal(session.cursor("root_B"), 8);
+  } finally {
+    session.detach();
+    await session.done;
+  }
+}
+
+async function treeCeilingOracle() {
+  const original = {
+    agentIds: ["agent_1"],
+    conversationIds: ["root_A"],
+    actions: ["events.read", "conversations.read", "trees.input", "messages.submit"],
+    workspaceIds: [],
+    tools: [],
+    executorIds: [],
+    backendIds: [],
+  };
+  for (const variant of ["same", "actions", "roots", "missing"] as const) {
+    const rootIds = variant === "roots" ? ["root_A", "root_B"] : ["root_A"];
+    const actions = (
+      variant === "actions" ? ["events.read", "conversations.read"] : original.actions
+    ) as TreeStreamAction[];
+    const requested = { ...original, conversationIds: rootIds, actions };
+    const prior: CursorScope = {
+      ...cursorScope,
+      conversationId: "root_A",
+      ...(variant === "missing" ? {} : { requestedResources: structuredClone(original) }),
+    };
+    const snapshots: string[] = [],
+      subscriptions: [string, number][] = [];
+    const client = new FortiPiClient({
+      endpoint: "https://example.test",
+      credentials: async () => "synthetic",
+      fetch: async (url, init) => {
+        const parsed = new URL(String(url));
+        if (parsed.pathname === "/v1/protocol") return json(protocol);
+        if (parsed.pathname.endsWith("/tickets")) {
+          const input = JSON.parse(String(init?.body));
+          assert.deepEqual(
+            input.resources,
+            requested,
+            "The maintained mint receives the exact requested ceiling",
+          );
+          return json(ticketReceipt(`scope_${variant}`, identity, Date.now() + 20000), 201);
+        }
+        const root = parsed.pathname.split("/")[3]!;
+        assert(!parsed.pathname.endsWith("/events"));
+        return json({
+          ...snapshot,
+          conversation: { ...snapshot.conversation, conversationId: root },
+        });
+      },
+      webSocket: () => {
+        const socket = new FixtureSocket();
+        socket.onSend = (value) => {
+          const command = value as Extract<ClientCommand, { type: "conversation.subscribe" }>;
+          subscriptions.push([command.input.path.id, command.input.query.after]);
+          socket.frame({
+            type: "ack",
+            requestId: command.requestId,
+            operationId: "replayEvents",
+            receipt: replay([], command.input.query.after),
+          });
+        };
+        return socket;
+      },
+    });
+    const session = client.trees.connect({
+      agentId: "agent_1",
+      roots: rootIds.map((rootId) =>
+        rootId === "root_A" ? { rootId, after: 5, scope: prior } : { rootId },
+      ),
+      actions,
+      onSnapshot: (root) => {
+        snapshots.push(root);
+      },
+      onEvent: () => {},
+    });
+    try {
+      await session.ready;
+      assert.equal(
+        session.cursor("root_A"),
+        variant === "same" ? 5 : 0,
+        "Only the same requested ceiling may retain an applied cursor across ticket TTL changes",
+      );
+      assert.deepEqual(session.scope("root_A")!.identity, identity);
+      assert.deepEqual(session.scope("root_A")!.requestedResources, requested);
+      assert.deepEqual(snapshots, variant === "same" ? [] : rootIds);
+      assert.deepEqual(
+        subscriptions,
+        rootIds.map((root) => [root, variant === "same" ? 5 : 0]),
+      );
+      assert.equal(
+        cursorScopeKey(prior) === cursorScopeKey(session.scope("root_A")!),
+        variant === "same",
+      );
+    } finally {
+      session.detach();
+      await session.done;
+    }
+  }
+}

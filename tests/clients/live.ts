@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AgentConversationGrantScope,
+  BackendConfig,
+  BackendRef,
   Conversation,
   DurableEvent,
   ResourceScope,
@@ -27,6 +29,7 @@ import { runLiveTaskControls } from "./live-task-controls.ts";
 import { runLiveWorkspace } from "./live-workspace.ts";
 import {
   type ApplicationRecoveryBridge,
+  childRecoveryCanary,
   type ExistingApplicationRecoveryBridge,
   openRecoveryCanary,
   type RecoveryWorkspaceCanary,
@@ -34,7 +37,7 @@ import {
   runExistingApplicationRecovery,
 } from "./platform-recovery.ts";
 import { publicFlow } from "./public-flow.ts";
-import type { PublicRole } from "./python.ts";
+import type { PublicRole, PublicTreeCanaryPort, PublicTreeRole } from "./python.ts";
 import type { RoleContext } from "./roles.ts";
 
 /** Trusted inherited-IPC bridge only, separate from candidate read authority.
@@ -42,6 +45,127 @@ import type { RoleContext } from "./roles.ts";
 export type LiveRecoveryBridge =
   | { mode: "perform"; bridge: ApplicationRecoveryBridge }
   | { mode: "verify-existing"; bridge: ExistingApplicationRecoveryBridge };
+
+function configurationTarget(execution: BackendConfig): BackendRef {
+  return execution.kind === "native"
+    ? { kind: "executor", executorId: execution.executorId, generation: 1 }
+    : { kind: "backend", backendId: execution.backendId, generation: 1 };
+}
+
+/** One explicit role and one covering grant before any child allocation. The
+ * trusted caller supplies the already configured execution target. */
+export async function publicTreeContext(input: {
+  installed: Installed;
+  roles: RoleContext;
+  agentId: string;
+  workspace: RecoveryWorkspaceCanary;
+  target: BackendRef;
+  mode: "local" | "live";
+  prepareQualification?: PublicTreeCanaryPort["prepareQualification"];
+  prepareDispatch?: PublicTreeCanaryPort["prepareDispatch"];
+  dispatchState?: PublicTreeCanaryPort["dispatchState"];
+  releaseLocalCompletion?: PublicTreeCanaryPort["releaseLocalCompletion"];
+}): Promise<PublicTreeCanaryPort> {
+  const { installed, roles, agentId, workspace, mode } = input;
+  if (mode === "live") {
+    assert.equal(new URL(roles.endpoint).protocol, "https:");
+    assert.equal(input.prepareQualification, undefined);
+    assert.equal(input.prepareDispatch, undefined);
+    assert.equal(input.dispatchState, undefined);
+    assert.equal(input.releaseLocalCompletion, undefined);
+  } else {
+    assert.ok(input.prepareQualification);
+    assert.ok(
+      input.prepareDispatch,
+      "LOCAL must arm its existing owned faux provider outside the public proof",
+    );
+    assert.ok(input.releaseLocalCompletion);
+  }
+  const roots: string[] = [];
+  for (const label of ["A", "B"])
+    roots.push(
+      (
+        await roles.call({
+          operationId: "createConversation",
+          path: { agentId },
+          query: {},
+          body: { requestId: randomUUID(), title: `seed1010-public-tree-${label}` },
+        })
+      ).conversationId,
+    );
+  const resources: ResourceScope = {
+    agentIds: [agentId],
+    conversationIds: roots,
+    workspaceIds: [workspace.binding.workspaceId],
+    executorIds: input.target.kind === "executor" ? [input.target.executorId] : [],
+    backendIds: input.target.kind === "backend" ? [input.target.backendId] : [],
+    tools: ["shell"],
+    actions: [
+      "conversations.read",
+      "conversations.create",
+      "conversations.steer",
+      "messages.submit",
+      "events.read",
+      "tasks.read",
+      "tasks.cancel",
+      "tasks.resume",
+      "tickets.mint",
+      "trees.read",
+      "trees.launch",
+      "trees.input",
+      "trees.control",
+      "trees.reply",
+      "jobs.dispatch",
+      "jobs.read",
+      "approvals.read",
+      "approvals.decide",
+      "workspaces.read",
+      "workspace.read",
+      "workspace.write",
+    ],
+  };
+  const issued = await roles.issue({
+    requestId: randomUUID(),
+    role: "client",
+    expiresAt: Date.now() + 900000,
+    grants: [{ grantId: randomUUID(), version: 1, resources }],
+  });
+  const role: PublicTreeRole = {
+    endpoint: roles.endpoint,
+    token: issued.token,
+    agentId,
+    conversationId: roots[0]!,
+    roots: [roots[0]!, roots[1]!],
+  };
+  const module = (await import(
+    pathToFileURL(installed.resolveExport(`@${installed.candidate.scope}/fortipi-client/node`)).href
+  )) as typeof import("../../packages/fortipi-client/dist/node.js");
+  const client = new module.FortiPiClient({
+    endpoint: role.endpoint,
+    credentials: async () => role.token,
+    ...(new URL(role.endpoint).protocol === "http:" ? { allowLoopbackHttp: true } : {}),
+  });
+  return {
+    mode,
+    role,
+    client,
+    ...(input.prepareQualification ? { prepareQualification: input.prepareQualification } : {}),
+    prepareDispatch: input.prepareDispatch ?? (async () => {}),
+    ...(input.dispatchState ? { dispatchState: input.dispatchState } : {}),
+    ...(input.releaseLocalCompletion
+      ? { releaseLocalCompletion: input.releaseLocalCompletion }
+      : {}),
+    canary: (child, diagnostic) =>
+      childRecoveryCanary({
+        client,
+        child,
+        workspace,
+        target: input.target,
+        requestId: randomUUID(),
+        ...(diagnostic ? { diagnostic } : {}),
+      }),
+  };
+}
 
 async function until(read: () => Promise<boolean>, timeout = 120000) {
   const end = Date.now() + timeout;
@@ -368,6 +492,20 @@ export async function liveContext(
           authenticatedRuntimeConfigSha256: deployment.runtimeConfigSha256,
         },
       };
+    },
+    async publicSubagents() {
+      assert.ok(
+        workspaceCanary,
+        "Actual verified public workspace is required for the real child approval wait",
+      );
+      return publicTreeContext({
+        installed,
+        roles,
+        agentId: agent.agentId,
+        workspace: workspaceCanary,
+        target: configurationTarget(configuration.execution),
+        mode: "live",
+      });
     },
     async applicationRecovery(input: LiveRecoveryBridge, out: string) {
       await mkdir(out, { recursive: true, mode: 0o700 });

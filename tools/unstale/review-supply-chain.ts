@@ -5,6 +5,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import type { Manifest, Review, SupplyChain } from "../../scripts/check-pins.ts";
+import {
+  checkGovernedFindings,
+  checkSecurityOverrides,
+  loadSecurityPolicy,
+} from "../../scripts/check-security-overrides.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const file = resolve(root, "tools/unstale/supply-chain.json");
@@ -187,6 +192,20 @@ function lockIdentities(text: string): string[] {
   );
 }
 
+function governedFindings(values: string[]): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  for (const finding of values) {
+    const separator = finding.lastIndexOf(": ");
+    assert.ok(separator > 0, `Invalid OSV finding: ${finding}`);
+    const identity = finding.slice(0, separator);
+    const existing = result[identity] ?? [];
+    existing.push(finding.slice(separator + 2));
+    result[identity] = existing;
+  }
+  for (const values of Object.values(result)) values.sort();
+  return result;
+}
+
 async function main(): Promise<void> {
   const checkOnly = process.argv.includes("--check");
   const identities = new Set<string>();
@@ -280,6 +299,8 @@ async function main(): Promise<void> {
     });
   }
   state.advisory = { checkedAt: new Date().toISOString(), identities: all.length, findings };
+  const securityPolicy = await loadSecurityPolicy(root);
+  checkGovernedFindings(securityPolicy, governedFindings(findings));
   if (checkOnly) {
     assert.ok(process.argv.includes("--locks"), "Check mode requires both complete lock graphs");
     const locks: Record<string, string> = {};
@@ -290,9 +311,9 @@ async function main(): Promise<void> {
       resolve(root, "dist/supply-chain/advisory-review.json"),
       `${JSON.stringify({ format: 1, reviewSha256: hash(await readFile(file)), locks, advisory: state.advisory }, null, 2)}\n`,
     );
-    assert.deepEqual(findings, [], "Unresolved OSV advisories");
+    await checkSecurityOverrides({ root });
     console.log(
-      `Fresh OSV check: ${all.length} locked identities; source policy and locks unchanged`,
+      `Fresh OSV check: ${all.length} locked identities; exact governed findings only; source policy and locks unchanged`,
     );
     return;
   }
@@ -307,15 +328,25 @@ async function main(): Promise<void> {
         expires: new Date(expires).toISOString(),
         integrity: r.integrity,
       };
-    else delete state.exemptions[id];
+    else {
+      // A mature exact release may retain its historical reviewed exclusion.
+      // Never manufacture or carry that audit across changed archive facts.
+      const historical = state.exemptions[id];
+      if (
+        !historical?.reason ||
+        historical.integrity !== r.integrity ||
+        Date.parse(historical.expires) !== expires
+      )
+        delete state.exemptions[id];
+    }
   }
   state.packages = Object.fromEntries(
     Object.entries(state.packages).sort(([a], [b]) => a.localeCompare(b, "en")),
   );
   await writeFile(file, `${JSON.stringify(state, null, 2)}\n`);
-  assert.deepEqual(findings, [], "Unresolved OSV advisories");
+  if (process.argv.includes("--locks")) await checkSecurityOverrides({ root });
   console.log(
-    `Archive/security review: ${all.length} exact identities; no listed OSV matches. Review lifecycle source before approval. This does not certify future bundles.`,
+    `Archive/security review: ${all.length} exact identities; exact governed findings only. Review lifecycle source before approval. This does not certify future bundles.`,
   );
 }
 

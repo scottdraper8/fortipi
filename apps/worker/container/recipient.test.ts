@@ -104,7 +104,8 @@ test("recipient identity oracle uses the strict canonical archive's ordered unco
     const layers: Buffer[] = [];
     for (const value of ["first", "second"]) {
       await writeFile(resolve(directory, "public-file"), value);
-      layers.push(await tar({ cwd: directory, portable: true }, ["public-file"]).concat());
+      const archive = tar({ cwd: directory, portable: true }, ["public-file"]);
+      layers.push(Buffer.from(await new Response(archive).arrayBuffer()));
     }
     const encoded = layers.map((layer) => gzipSync(layer));
     const configuration = Buffer.from(

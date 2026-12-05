@@ -14,6 +14,9 @@ export const publicPackages = ["contract", "client", "tui", "executor", "cli"] a
 export const packagePaths = publicPackages.map((name) => `packages/fortipi-${name}`);
 export const projects = [...packagePaths, "apps/worker"];
 export const FULL_SOURCE_TEST_TIMEOUT_MS = 40 * 60_000;
+// Source files can each own multiple Wrangler, Miniflare and packager children.
+// Preserve hosted-runner concurrency while bounding larger local hosts.
+export const SOURCE_TEST_CONCURRENCY = Math.min(4, availableParallelism());
 // Local acceptance includes serial durability/infrastructure scenarios and
 // installed clients; Chromium runs alongside them. Bound the complete run and
 // leave its caller time for candidate validation and final payload checks.
@@ -127,16 +130,27 @@ export async function tests(
     "packages/fortipi-cli/test/enforcer-context-provenance.test.ts",
   );
   const gates = join(directory, "scripts/test/release/gates.test.ts");
-  const parallel = [...paths].filter((path) => path !== gates && path !== provenance);
+  // This renderer suite owns live fixture services and state deadlines. Run it
+  // without competing Wrangler/Miniflare source children on hosted runners.
+  const renderer = join(directory, "packages/fortipi-tui/test/views.test.ts");
+  // This suite profiles an owned Wrangler process. Run it without competing
+  // source-test children so profiler availability remains an asserted fact.
+  const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
+  const parallel = [...paths].filter(
+    (path) => path !== gates && path !== provenance && path !== renderer && path !== profiler,
+  );
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics
       ? ["--require", join(directory, "scripts/windows-executor-metrics.ts")]
       : [];
   // Emit each assertion immediately, even if another file outlives the aggregate runner.
-  // Keep the complete native aggregation file separate; shared-context mutation stays last.
+  // Keep renderer/profiler ownership and the complete native aggregation file
+  // separate; shared-context mutation stays last.
   for (const selected of [
     parallel,
+    paths.has(renderer) ? [renderer] : [],
+    paths.has(profiler) ? [profiler] : [],
     paths.has(gates) ? [gates] : [],
     paths.has(provenance) ? [provenance] : [],
   ])
@@ -146,7 +160,7 @@ export async function tests(
         [
           ...diagnostics,
           ...(observeProcesses && selected.length > 1
-            ? [`--test-concurrency=${availableParallelism()}`]
+            ? [`--test-concurrency=${SOURCE_TEST_CONCURRENCY}`]
             : []),
           "--test",
           "--test-reporter=tap",

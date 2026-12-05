@@ -11,7 +11,7 @@ import {
 import { FortiPiError } from "fortipi-client/node";
 import { copyText } from "./clipboard.js";
 import type { Controller } from "./controller.js";
-import { navigation } from "./keys.js";
+import { navigation, treePermissions } from "./keys.js";
 import { observer } from "./observation.js";
 import { content, header, sanitize } from "./views.js";
 
@@ -81,7 +81,7 @@ export async function runTerminal(controller: Controller, options: TerminalOptio
           if (controller.view === "profiles" && options.profiles) {
             await options.profiles.select(choice.value);
             profileName = choice.value;
-            await controller.browse("agents");
+            if (!(await controller.restoreTrees())) await controller.browse("agents");
           } else {
             await controller.choose(choice.value);
             if (controller.view === "conversation") focus = 0;
@@ -122,7 +122,8 @@ export async function runTerminal(controller: Controller, options: TerminalOptio
   async function command(value: string): Promise<void> {
     if (!value.startsWith("/")) {
       controller.composer = value;
-      await controller.send();
+      if (controller.view === "tree") await controller.inputTree(value, "queue");
+      else await controller.send();
       return;
     }
     const [name, ...args] = value.trim().split(/\s+/);
@@ -152,7 +153,75 @@ export async function runTerminal(controller: Controller, options: TerminalOptio
         break;
       case "/steer":
         controller.composer = text;
-        await controller.send("steer");
+        if (controller.view === "tree") await controller.inputTree(text, "steer");
+        else await controller.send("steer");
+        break;
+      case "/tree":
+        await controller.watchTrees(args.length ? args : undefined);
+        focus = 1;
+        break;
+      case "/tree-actions": {
+        const actions = text.split(/[\s,]+/).filter(Boolean);
+        if (
+          !actions.length ||
+          actions.some((a) => !(treePermissions as readonly string[]).includes(a))
+        )
+          throw new FortiPiError("invalid_tree_actions");
+        await controller.watchTrees(
+          undefined,
+          actions as import("fortipi-client/node").TreeStreamAction[],
+        );
+        break;
+      }
+      case "/focus":
+        await controller.focusTree(args[0] ?? "");
+        focus = 0;
+        break;
+      case "/launch":
+        await controller.launchTree(text);
+        break;
+      case "/queue":
+        await controller.inputTree(text, "queue");
+        break;
+      case "/interrupt":
+        await controller.controlTree("interrupt");
+        break;
+      case "/close-tree":
+        if (!args.length) controller.previewTreeClose();
+        else if (args.length === 1 && args[0] === "cancel") controller.cancelTreeClose();
+        else if (args.length === 3 && args[0] === "confirm")
+          await controller.confirmTreeClose(args[1]!, args[2]!);
+        else throw new FortiPiError("invalid_close_confirmation");
+        break;
+      case "/detach":
+        await controller.detachTrees();
+        break;
+      case "/tree-refresh":
+        await controller.refreshTrees(args[0]);
+        controller.showTree();
+        break;
+      case "/tree-prompts":
+        controller.showTreePrompts();
+        focus = 1;
+        break;
+      case "/tree-reply":
+        if (!["approve", "reject", "resume", "next-submit"].includes(args[1] ?? ""))
+          throw new FortiPiError("invalid_tree_reply");
+        await controller.replyTree(
+          args[0] ?? "",
+          args[1] as import("fortipi-client/node").TreeReply["reply"],
+          args.slice(2).join(" "),
+        );
+        break;
+      case "/tree-intents":
+        controller.showTreeIntents();
+        focus = 2;
+        break;
+      case "/tree-retry":
+        await controller.retryTree(args[0] ?? "", args.slice(1).join(" "));
+        break;
+      case "/tree-forget":
+        await controller.forgetTreeIntent(args[0] ?? "");
         break;
       case "/retry":
         await controller.retryIntent();
@@ -338,5 +407,6 @@ export async function runTerminal(controller: Controller, options: TerminalOptio
     process.removeListener("uncaughtException", fail);
     process.removeListener("unhandledRejection", fail);
     tui.stop();
+    await controller.flushTreeState().catch((error) => controller.report(error));
   }
 }

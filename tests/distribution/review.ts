@@ -3,6 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { imageInputs } from "../../apps/worker/container/inputs.ts";
+import {
+  checkGovernedFindings,
+  loadSecurityPolicy,
+  parseSupplyChainFindings,
+} from "../../scripts/check-security-overrides.ts";
 import { verifySourceKit } from "../../scripts/image-source-distribution.ts";
 import { type CandidateReadContext, loadCandidate } from "../../scripts/prepare-release.ts";
 import {
@@ -33,10 +38,11 @@ export async function supplyReview(path: string, context?: CandidateReadContext)
   assert.equal(review.reviewSha256, candidate.hashes.toolchainPolicy);
   const advisory = object(review.advisory);
   freshness(string(advisory.checkedAt), 24);
-  assert.deepEqual(
-    advisory.findings,
-    [],
-    "Unresolved recorded advisories cannot become an evidence pass",
+  const governedFindings = parseSupplyChainFindings({ advisory });
+  checkGovernedFindings(await loadSecurityPolicy(root), governedFindings);
+  const governedFindingCount = Object.values(governedFindings).reduce(
+    (total, advisories) => total + advisories.length,
+    0,
   );
   const policy = object(await readJson(resolve(root, "tools/unstale/supply-chain.json")));
   assert.equal(
@@ -70,9 +76,9 @@ export async function supplyReview(path: string, context?: CandidateReadContext)
     exactAttributionsAndExceptions: true,
     bothLockHashesBound: true,
     advisoryCheckedAt: advisory.checkedAt,
-    unresolvedRecordedFindings: 0,
+    governedRecordedFindings: governedFindingCount,
     limitations: [
-      "Recorded exact-graph review plus fresh consumer SRI; no blanket future-advisory clearance",
+      "Recorded exact-graph review plus fresh consumer SRI; governed expiring exceptions are not blanket advisory clearance",
       "Publication Sigstore/registry identity is a separate privileged release gate",
     ],
   };

@@ -36,6 +36,9 @@ export class Validation {
       "ByteReference",
       "Protocol",
       "TicketIdentity",
+      "TreeNode",
+      "TreePendingRequest",
+      "TreeRequestResolution",
     ]);
     for (const route of routeCatalog) {
       if ("successSchemas" in route)

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { type Fault, primary, pythonPeer, secondary } from "./fixtures/python-wire-peer.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -380,7 +381,7 @@ async function prepared(endpoint: string) {
       ok: true,
       protocolVersion: "1.0",
       schemaVersion: "1.0.0",
-      schemas: 15,
+      schemas: 16,
     });
     return python;
   } catch (error) {
@@ -484,12 +485,77 @@ test("actual stdlib Python follows canonical HTTP/ticket/socket wire, fragmented
     assert.equal(peer.observations.sends.length, 3);
     assert.deepEqual(peer.observations.sends[0], peer.observations.sends[1]);
     assert.ok(peer.observations.masks.size >= 4);
+    await treeDuplexPeerOracle();
   } finally {
     await a.dispose();
     await b.dispose();
     await peer.close();
   }
 });
+
+async function treeDuplexPeerOracle() {
+  const peer = await pythonPeer();
+  peer.enableTrees();
+  try {
+    const result = await promisify(execFile)(
+      "python3",
+      [
+        "-I",
+        "-B",
+        "-c",
+        `
+import importlib.util,json,os,sys
+spec=importlib.util.spec_from_file_location('fortipi_example',sys.argv[1])
+m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m)
+c=m.Client(sys.argv[2],os.environ['FORTIPI_CLIENT_TOKEN'],allow_loopback_http=True,timeout=3)
+s=None;applied=[];replies=[]
+actions=['events.read','conversations.read','trees.read','trees.input','messages.submit','trees.control','tasks.cancel','trees.reply','tasks.resume']
+def event(root,e):
+    if e['type']=='tree.feedback':
+        applied.append(root)
+        if root=='conversation-A':
+            r=s.command(dict(s.nodes['child-B']),'control',{'action':'interrupt'},'nested-control-B')
+            assert r['requestId']=='nested-control-B'
+def request(root,q):
+    r=s.command(dict(s.nodes[q['nodeId']]),'reply',{'pendingRequestId':q['requestId'],'expectedVersion':q['expectedVersion'],'reply':'resume','content':''},'typed-reply-A')
+    replies.append(r['requestId'])
+try:
+    s=m.TreeSession(c,'agent-A',['conversation-A','conversation-B'],actions,on_snapshot=lambda r,p:None,on_event=event,on_request=request)
+    receipt=s.command(dict(s.nodes['child-A']),'input',{'content':'private duplex input','mode':'queue'},'outer-input-A')
+    checkpoints=s.checkpoints
+    s.close()
+    s=m.TreeSession(c,'agent-A',['conversation-A','conversation-B'],actions,on_snapshot=lambda r,p:None,on_event=event,checkpoints=checkpoints)
+    print(json.dumps({'receipt':receipt['requestId'],'applied':applied,'replies':replies,'cursors':{r:p.cursor for r,p in s.checkpoints.items()},'pending':len(s.requests)}))
+finally:
+    if s:s.close()
+    c.cancel()
+`,
+        resolve(root, "examples/python-client/client.py"),
+        peer.endpoint,
+      ],
+      { cwd: root, env: pythonEnvironment(primary), timeout: 10000, maxBuffer: 65536 },
+    );
+    assert.equal(result.stderr, "");
+    assert.deepEqual(JSON.parse(result.stdout), {
+      receipt: "outer-input-A",
+      applied: ["conversation-A", "conversation-B"],
+      replies: ["typed-reply-A"],
+      cursors: { "conversation-A": 4, "conversation-B": 2 },
+      pending: 0,
+    });
+    assert.deepEqual(
+      peer.observations.treeCommands.map((c) => c.requestId),
+      ["outer-input-A", "nested-control-B", "typed-reply-A"],
+    );
+    assert.equal(peer.observations.tickets, 2);
+    assert.equal(peer.observations.upgrades, 2);
+    assert.deepEqual(peer.failures, []);
+    assert(!result.stdout.includes("private"));
+    assert(!result.stdout.includes(primary));
+  } finally {
+    await peer.close();
+  }
+}
 
 test("actual Python refuses wrong accept, oversized controls/messages, truncation, malformed known events and invalid UTF8; restored peer works", {
   timeout: 30000,

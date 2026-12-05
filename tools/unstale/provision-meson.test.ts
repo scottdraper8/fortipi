@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -159,39 +160,52 @@ test("reverification rejects source tampering, extra imports, changed launch lin
 
 test("Python identity changes fail before execution and child failures remain bounded", async () => {
   await assert.rejects(pythonIdentity("python3"), /Explicit absolute Python path required/);
-  const path = await realpath(process.execPath);
-  const expected = { path, sha256: "0".repeat(64), version: "3.15.2" };
-  await assert.rejects(pythonIdentity(path, expected), /Python identity changed/);
-  // A real executable of the wrong kind must not inherit an ambient Python fallback;
-  // its raw stderr/error object is never surfaced.
-  await assert.rejects(
-    pythonIdentity(path, { ...expected, sha256: hash(await readFile(path)) }),
-    (error) => {
-      assert.ok(error instanceof Error);
-      assert.equal(error.message, "Meson provisioner: tool failed or timed out");
-      assert.deepEqual(mesonFailure(error), {
-        probe: "meson-provisioning",
-        passed: false,
-        reason: "tool",
-        operation: "python",
-        kind: "nonzero",
-      });
-      for (const key of ["stderr", "stdout", "actual", "expected", "cause"])
-        assert.equal(Object.hasOwn(error, key), false);
-      return true;
-    },
-  );
-  const canary = "PRIVATE_MESON_ERROR_CANARY_53a9";
-  const foreign = Object.assign(new Error(canary, { cause: canary }), {
-    kind: canary,
-    operation: canary,
-    stderr: canary,
-    actual: canary,
-  });
-  assert.deepEqual(mesonFailure(foreign), {
-    probe: "meson-provisioning",
-    passed: false,
-    reason: "unknown",
-  });
-  assert.equal(JSON.stringify(mesonFailure(foreign)).includes(canary), false);
+  const parent = resolve("dist/meson-fixtures");
+  await mkdir(parent, { recursive: true });
+  const directory = await realpath(await mkdtemp(resolve(parent, "python-")));
+  const path = resolve(directory, "node");
+  try {
+    // Runner caches may expose writable executables. Test with our own protected
+    // copy; never alter the permissions of the shared runtime.
+    await copyFile(await realpath(process.execPath), path);
+    await chmod(path, 0o777);
+    await assert.rejects(pythonIdentity(path), /Unsafe Python executable/);
+    await chmod(path, 0o500);
+    const expected = { path, sha256: "0".repeat(64), version: "3.15.2" };
+    await assert.rejects(pythonIdentity(path, expected), /Python identity changed/);
+    // A real executable of the wrong kind must not inherit an ambient Python fallback;
+    // its raw stderr/error object is never surfaced.
+    await assert.rejects(
+      pythonIdentity(path, { ...expected, sha256: hash(await readFile(path)) }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, "Meson provisioner: tool failed or timed out");
+        assert.deepEqual(mesonFailure(error), {
+          probe: "meson-provisioning",
+          passed: false,
+          reason: "tool",
+          operation: "python",
+          kind: "nonzero",
+        });
+        for (const key of ["stderr", "stdout", "actual", "expected", "cause"])
+          assert.equal(Object.hasOwn(error, key), false);
+        return true;
+      },
+    );
+    const canary = "PRIVATE_MESON_ERROR_CANARY_53a9";
+    const foreign = Object.assign(new Error(canary, { cause: canary }), {
+      kind: canary,
+      operation: canary,
+      stderr: canary,
+      actual: canary,
+    });
+    assert.deepEqual(mesonFailure(foreign), {
+      probe: "meson-provisioning",
+      passed: false,
+      reason: "unknown",
+    });
+    assert.equal(JSON.stringify(mesonFailure(foreign)).includes(canary), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

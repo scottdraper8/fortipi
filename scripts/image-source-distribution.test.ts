@@ -189,7 +189,7 @@ test("kit membership, payload and notices are independently bound, including neg
   linked.set("context/notices/LICENSE", { ...notice, type: "SymbolicLink", link: "/etc/passwd" });
   assert.throws(() => verifyKitInventory(linked, inventory));
 
-  const revision = { node: "26.13.1", pnpm: "12.22.0", tar: "7.5.23" };
+  const revision = { node: "26.13.1", pnpm: "12.22.0", tar: "8.1.0" };
   const manifest = (pnpm: string) => ({
     packageManager: `pnpm@${pnpm}`,
     engines: { pnpm },

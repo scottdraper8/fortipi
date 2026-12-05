@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { TextDecoder } from "node:util";
 import { createGunzip } from "node:zlib";
-import { t as listTar, Pack } from "tar";
+import { entries, Pack } from "tar";
 import {
   assertRuntimeConfig,
   filePolicy,
@@ -183,60 +184,39 @@ export async function canonicalizeImageArchive(
     );
 
   const target = await open(output, "wx", 0o600);
-  const pack = new Pack({ strict: true });
-  let outputFailed = false;
-  let active: { resume(): unknown } | undefined;
-  pack.on("error", () => {
-    outputFailed = true;
-    active?.resume();
-  });
-  const writing = pipeline(pack, target.createWriteStream()).catch(() => {
-    outputFailed = true;
-    active?.resume();
-  });
-  try {
-    const seen = new Set<string>();
-    let changed = false;
-    await listTar({
-      file: input,
-      strict: true,
-      noResume: true,
-      onReadEntry(entry) {
-        active = entry;
-        if (entry.type === "Directory" && (entry.path === "." || entry.path === "./"))
-          return entry.resume();
-        const path = entry.path.replace(/^\.\//, "").replace(/\/$/, "");
-        const original = members.get(path);
-        if (
-          outputFailed ||
-          seen.has(path) ||
-          !(entry.type === "File"
+  const seen = new Set<string>();
+  const retained = async function* () {
+    for await (const entry of entries(createReadStream(input), { strict: true })) {
+      if (entry.type === "Directory" && (entry.path === "." || entry.path === "./")) continue;
+      const path = entry.path.replace(/^\.\//, "").replace(/\/$/, "");
+      const original = members.get(path);
+      assert.ok(
+        !seen.has(path) &&
+          (entry.type === "File"
             ? original && entry.size === original.size
-            : entry.type === "Directory" && directories.has(path))
-        ) {
-          changed = true;
-          return entry.resume();
+            : entry.type === "Directory" && directories.has(path)),
+        "Export changed during canonicalization",
+      );
+      seen.add(path);
+      if (discard.has(path)) {
+        const hash = createHash("sha256");
+        let size = 0;
+        for await (const bytes of entry.body) {
+          hash.update(bytes);
+          size += bytes.length;
         }
-        seen.add(path);
-        if (discard.has(path)) {
-          const hash = createHash("sha256");
-          let size = 0;
-          entry.on("data", (bytes: Buffer) => {
-            hash.update(bytes);
-            size += bytes.length;
-          });
-          entry.on("end", () => {
-            if (size !== original?.size || `sha256:${hash.digest("hex")}` !== original.digest)
-              changed = true;
-          });
-          return entry.resume();
-        }
-        pack.add(entry);
-      },
-    });
-    pack.end();
-    await writing;
-    assert.ok(!outputFailed && !changed, "Export changed during canonicalization");
+        assert.ok(
+          size === original?.size && `sha256:${hash.digest("hex")}` === original.digest,
+          "Export changed during canonicalization",
+        );
+        continue;
+      }
+      yield entry;
+    }
+  };
+  const pack = new Pack({ strict: true }).add(retained()).end();
+  try {
+    await pipeline(Readable.from(pack), target.createWriteStream());
     assert.equal(seen.size, members.size + directories.size, "Export members changed");
     const result = await imageMembers(output);
     assert.equal(result.members.size, keep.size, "Canonical member set changed");
@@ -250,10 +230,9 @@ export async function canonicalizeImageArchive(
     }
     return saved;
   } catch (error) {
-    pack.destroy();
-    active?.resume();
-    await writing;
-    await rm(output);
+    await pack.return().catch(() => {});
+    await target.close().catch(() => {});
+    await rm(output, { force: true });
     throw error;
   }
 }
@@ -270,50 +249,42 @@ async function imageMembers(file: string) {
   const directories = new Set<string>();
   let invalid = false;
   let buffered = 0;
-  await listTar({
-    file,
-    strict: true,
-    onReadEntry(entry) {
-      if (entry.type === "Directory" && (entry.path === "." || entry.path === "./"))
-        return entry.resume();
-      const path = entry.path.replace(/^\.\//, "").replace(/\/$/, "");
-      if (
-        !path ||
-        path.startsWith("/") ||
-        path.includes("\\") ||
-        path.split("/").some((part) => part === ".." || part === ".") ||
-        names.has(path) ||
-        (entry.type !== "File" && entry.type !== "Directory") ||
-        names.size >= 4096
-      )
-        invalid = true;
-      names.add(path);
-      if (entry.type !== "File") {
-        directories.add(path);
-        return entry.resume();
-      }
-      const hash = createHash("sha256");
-      const parts: Buffer[] = [];
-      const keep = entry.size <= 1024 * 1024 && buffered + entry.size <= 16 * 1024 * 1024;
-      if (entry.size <= 1024 * 1024 && !keep) invalid = true;
-      if (keep) buffered += entry.size;
-      let size = 0;
-      entry.on("data", (bytes: Buffer) => {
-        hash.update(bytes);
-        size += bytes.length;
-        if (keep) parts.push(bytes);
-      });
-      entry.on("end", () => {
-        if (size !== entry.size) invalid = true;
-        members.set(path, {
-          digest: `sha256:${hash.digest("hex")}`,
-          size,
-          ...(keep ? { bytes: Buffer.concat(parts) } : {}),
-        });
-      });
-      entry.resume();
-    },
-  });
+  for await (const entry of entries(createReadStream(file), { strict: true })) {
+    if (entry.type === "Directory" && (entry.path === "." || entry.path === "./")) continue;
+    const path = entry.path.replace(/^\.\//, "").replace(/\/$/, "");
+    if (
+      !path ||
+      path.startsWith("/") ||
+      path.includes("\\") ||
+      path.split("/").some((part) => part === ".." || part === ".") ||
+      names.has(path) ||
+      (entry.type !== "File" && entry.type !== "Directory") ||
+      names.size >= 4096
+    )
+      invalid = true;
+    names.add(path);
+    if (entry.type !== "File") {
+      directories.add(path);
+      continue;
+    }
+    const hash = createHash("sha256");
+    const parts: Buffer[] = [];
+    const keep = entry.size <= 1024 * 1024 && buffered + entry.size <= 16 * 1024 * 1024;
+    if (entry.size <= 1024 * 1024 && !keep) invalid = true;
+    if (keep) buffered += entry.size;
+    let size = 0;
+    for await (const bytes of entry.body) {
+      hash.update(bytes);
+      size += bytes.length;
+      if (keep) parts.push(Buffer.from(bytes));
+    }
+    if (size !== entry.size) invalid = true;
+    members.set(path, {
+      digest: `sha256:${hash.digest("hex")}`,
+      size,
+      ...(keep ? { bytes: Buffer.concat(parts) } : {}),
+    });
+  }
   assert.equal(invalid, false, "Unsafe, duplicate or truncated image archive member");
   return { members, directories };
 }
@@ -519,58 +490,47 @@ export async function inspectImageArchive(
       ]),
     );
     const inventories: (Map<string, FsEntry> | undefined)[] = [];
-    const tasks: Promise<void>[] = [],
-      failures: unknown[] = [];
-    await listTar({
-      file,
+    const failures: unknown[] = [];
+    for await (const entry of entries(createReadStream(file), {
       strict: true,
-      noResume: true,
       filter: (path) => layers.has(path.replace(/^\.\//, "")),
-      onReadEntry(entry) {
-        const item = layers.get(entry.path.replace(/^\.\//, ""));
-        if (!item) return entry.resume();
-        const hash = createHash("sha256");
-        let size = 0;
-        const meter = new Transform({
-          transform(bytes: Buffer, _encoding, callback) {
-            hash.update(bytes);
-            size += bytes.length;
-            callback(null, bytes);
-          },
-        });
-        const policy = options.pruning ? filePolicy(options.pruning) : undefined;
-        const scan = async (source: AsyncIterable<Uint8Array>) => {
-          const iterator = source[Symbol.asyncIterator]();
-          // A format/policy rejection still drains the containing tar member so
-          // the outer parser can finish and surface the bounded failure.
-          const readable = { [Symbol.asyncIterator]: () => ({ next: () => iterator.next() }) };
-          try {
-            inventories[item.index] = await scanRootfs(readable, policy);
-          } catch (error) {
-            while (!(await iterator.next()).done) {}
-            throw error;
-          }
-        };
-        const task = (
-          gzipTypes.includes(item.layer.mediaType)
-            ? pipeline(Readable.from(entry), meter, createGunzip(), scan)
-            : pipeline(Readable.from(entry), meter, scan)
-        )
-          .then(() => {
-            assert.equal(size, item.layer.size);
-            assert.equal(
-              `sha256:${hash.digest("hex")}`,
-              item.layer.digest,
-              "Inspected filesystem layer changed",
-            );
-          })
-          .catch((error: unknown) => {
-            failures.push(error);
-          });
-        tasks.push(task);
-      },
-    });
-    await Promise.all(tasks);
+    })) {
+      const item = layers.get(entry.path.replace(/^\.\//, ""));
+      if (!item) continue;
+      const hash = createHash("sha256");
+      let size = 0;
+      const meter = new Transform({
+        transform(bytes: Buffer, _encoding, callback) {
+          hash.update(bytes);
+          size += bytes.length;
+          callback(null, bytes);
+        },
+      });
+      const policy = options.pruning ? filePolicy(options.pruning) : undefined;
+      const scan = async (source: AsyncIterable<Uint8Array>) => {
+        const iterator = source[Symbol.asyncIterator]();
+        const readable = { [Symbol.asyncIterator]: () => ({ next: () => iterator.next() }) };
+        try {
+          inventories[item.index] = await scanRootfs(readable, policy);
+        } catch (error) {
+          while (!(await iterator.next()).done) {}
+          throw error;
+        }
+      };
+      try {
+        if (gzipTypes.includes(item.layer.mediaType))
+          await pipeline(Readable.from(entry.body), meter, createGunzip(), scan);
+        else await pipeline(Readable.from(entry.body), meter, scan);
+        assert.equal(size, item.layer.size);
+        assert.equal(
+          `sha256:${hash.digest("hex")}`,
+          item.layer.digest,
+          "Inspected filesystem layer changed",
+        );
+      } catch (error) {
+        failures.push(error);
+      }
+    }
     assert.equal(
       failures.length,
       0,
@@ -585,31 +545,29 @@ export async function inspectImageArchive(
   // Containerd preserves compressed blobs. DiffIDs hash decompressed tar bytes,
   // whereas descriptors hash compressed bytes; verify both without extracting files.
   if (compressed.size) {
-    const pending: Promise<void>[] = [];
     const failures: unknown[] = [];
     const completed = new Set<string>();
     let expanded = 0;
-    await listTar({
-      file,
+    for await (const entry of entries(createReadStream(file), {
       strict: true,
-      noResume: true,
       filter: (path) => compressed.has(path.replace(/^\.\//, "")),
-      onReadEntry(entry) {
-        const path = entry.path.replace(/^\.\//, "");
-        const expected = compressed.get(path);
-        if (!expected) return entry.resume();
-        const raw = createHash("sha256");
-        const unpacked = createHash("sha256");
-        let rawSize = 0;
-        const checkRaw = new Transform({
-          transform(bytes: Buffer, _encoding, callback) {
-            raw.update(bytes);
-            rawSize += bytes.length;
-            callback(null, bytes);
-          },
-        });
-        const task = pipeline(
-          Readable.from(entry),
+    })) {
+      const path = entry.path.replace(/^\.\//, "");
+      const expected = compressed.get(path);
+      if (!expected) continue;
+      const raw = createHash("sha256");
+      const unpacked = createHash("sha256");
+      let rawSize = 0;
+      const checkRaw = new Transform({
+        transform(bytes: Buffer, _encoding, callback) {
+          raw.update(bytes);
+          rawSize += bytes.length;
+          callback(null, bytes);
+        },
+      });
+      try {
+        await pipeline(
+          Readable.from(entry.body),
           checkRaw,
           createGunzip(),
           async (source) => {
@@ -623,28 +581,23 @@ export async function inspectImageArchive(
             }
           },
           { signal: AbortSignal.timeout(120000) },
-        )
-          .then(() => {
-            assert.equal(rawSize, expected.layer.size, "Compressed layer length changed");
-            assert.equal(
-              `sha256:${raw.digest("hex")}`,
-              expected.layer.digest,
-              "Compressed layer hash changed",
-            );
-            assert.equal(
-              `sha256:${unpacked.digest("hex")}`,
-              expected.diffId,
-              "Compressed layer DiffID mismatch",
-            );
-            completed.add(path);
-          })
-          .catch((error: unknown) => {
-            failures.push(error);
-          });
-        pending.push(task);
-      },
-    });
-    await Promise.all(pending);
+        );
+        assert.equal(rawSize, expected.layer.size, "Compressed layer length changed");
+        assert.equal(
+          `sha256:${raw.digest("hex")}`,
+          expected.layer.digest,
+          "Compressed layer hash changed",
+        );
+        assert.equal(
+          `sha256:${unpacked.digest("hex")}`,
+          expected.diffId,
+          "Compressed layer DiffID mismatch",
+        );
+        completed.add(path);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
     assert.equal(
       failures.length,
       0,

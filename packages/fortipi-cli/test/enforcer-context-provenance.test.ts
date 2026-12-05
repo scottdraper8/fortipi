@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { t as listTar } from "tar";
+import { entries } from "tar";
 import { prepare, verifyAssets, verifyPrepared } from "../dist/assets.js";
 import { packageWorkerAssets } from "../scripts/package-worker-assets.ts";
 import { config, temp } from "./fixtures.ts";
@@ -44,18 +44,8 @@ test("actual AD source-kit context cannot retain old built-image provenance afte
   const input = join(generated, member);
   const original = await readFile(input);
   let conveyed: Buffer | undefined;
-  await listTar({
-    file: kitPath,
-    strict: true,
-    onReadEntry(entry) {
-      if (entry.path !== member) return;
-      const chunks: Buffer[] = [];
-      entry.on("data", (bytes) => chunks.push(Buffer.from(bytes)));
-      entry.on("end", () => {
-        conveyed = Buffer.concat(chunks);
-      });
-    },
-  });
+  for await (const entry of entries(createReadStream(kitPath), { strict: true }))
+    if (entry.path === member) conveyed = Buffer.from(await entry.bytes());
   assert.ok(conveyed, "The metadata-bound AD kit must actually convey this context input");
   assert.deepEqual(original, conveyed);
   assert.ok(original.length > 0);

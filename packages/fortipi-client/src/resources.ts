@@ -12,6 +12,12 @@ import { FortiPiError } from "./errors.js";
 import { sameOrigin, sha256 } from "./http.js";
 import type { SubscriptionOptions } from "./subscription.js";
 import { subscribe } from "./subscription.js";
+import {
+  type TreeSessionOptions,
+  type TreeStreamAction,
+  treeResourceScope,
+  treeSession,
+} from "./tree-session.js";
 import type { OperationInput, RequestOptions } from "./types.js";
 
 type Body<K extends OperationId> = OperationRequest<K>["body"];
@@ -55,6 +61,19 @@ export function resources(client: FortiPiClient) {
       events: (id: string, query: ReplayQuery, options?: RequestOptions) =>
         call("replayEvents", { id }, query, undefined, options),
       subscribe: (id: string, options: SubscriptionOptions) => subscribe(client, id, options),
+    },
+    trees: {
+      snapshot: (id: string, query: PageQuery = {}, options?: RequestOptions) =>
+        call("snapshotSubagents", { id }, query, undefined, options),
+      launch: (id: string, body: Body<"launchSubagent">, options?: RequestOptions) =>
+        call("launchSubagent", { id }, {}, body, options),
+      input: (id: string, body: Body<"inputSubagent">, options?: RequestOptions) =>
+        call("inputSubagent", { id }, {}, body, options),
+      control: (id: string, body: Body<"controlSubagent">, options?: RequestOptions) =>
+        call("controlSubagent", { id }, {}, body, options),
+      reply: (id: string, body: Body<"replySubagent">, options?: RequestOptions) =>
+        call("replySubagent", { id }, {}, body, options),
+      connect: (options: TreeSessionOptions) => treeSession(client, options),
     },
     tasks: {
       get: (id: string, options?: RequestOptions) =>
@@ -149,6 +168,29 @@ export function resources(client: FortiPiClient) {
       ) => call("getCommitReceipt", { workspaceId, commitId }, query, undefined, options),
     },
     tickets: {
+      tree: (
+        agentId: string,
+        rootIds: readonly string[],
+        actions: readonly TreeStreamAction[],
+        options?: RequestOptions,
+      ) => {
+        const resources = treeResourceScope(agentId, rootIds, actions);
+        return call(
+          "mintConnectionTicket",
+          {},
+          {},
+          {
+            requestId: globalThis.crypto.randomUUID(),
+            audience: "client-stream",
+            originMode:
+              client.http.options.originMode?.kind === "browser"
+                ? { kind: "browser", value: client.http.options.originMode.origin }
+                : { kind: "native" },
+            resources,
+          },
+          options,
+        );
+      },
       mint: (agentId: string, conversationId: string, options?: RequestOptions) =>
         call(
           "mintConnectionTicket",

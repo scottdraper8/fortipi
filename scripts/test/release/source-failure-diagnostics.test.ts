@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type ClientRequest, createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,11 @@ import {
   processProfile,
   processProfileLines,
 } from "../../../apps/worker/test/agent/process-profile.ts";
-import { observeCandidateDiagnostics, observeSourceTestFailures } from "../../build-workspaces.ts";
+import {
+  observeCandidateDiagnostics,
+  observeSourceTestFailures,
+  repository,
+} from "../../build-workspaces.ts";
 import {
   nativeRecoveryFailureLine,
   nativeRecoveryObservationLine,
@@ -985,6 +989,87 @@ process.exitCode=result.code ?? 1;
 });
 
 test("bounded TAP and closed-record validation discard unknown/private fields and resynchronize", async () => {
+  const controlsPath = "apps/worker/test/agent/controls.test.ts";
+  const controlsSource = await readFile(resolve(repository, controlsPath), "utf8");
+  const controlNames = [
+    "cancelling a completed actual Pi task retains an already-terminal receipt and uncertain external effects",
+    "kept input resumes its actual Pi transcript and public task without another user message",
+    "cancellation durably stops an unapproved actual Pi child and retains one control receipt",
+    "durable trees use real native delegation and concurrent duplex clients; interrupt and detach preserve descendants",
+    "two authorized same-tree clients race typed kept-input replies with one durable Pi effect",
+  ];
+  for (const name of controlNames) {
+    const definition = controlsSource
+      .split("\n")
+      .findIndex((line) => line.startsWith(`test(${JSON.stringify(name)},`));
+    assert.ok(definition >= 0, "The diagnostic name must be an actual source test");
+    const location = `${controlsPath}:${definition + 1}:1`;
+    const records: string[] = [];
+    const consume = sourceFailureLines((line) => records.push(line));
+    for (const line of [
+      `not ok 1 - ${name}`,
+      "  ---",
+      "  failureType: 'testTimeoutFailure'",
+      "  code: 'ERR_TEST_FAILURE'",
+      `  location: '${location}'`,
+      `  error: '${canary}'`,
+      `  actual: '${canary}'`,
+      "  ...",
+    ])
+      consume(line);
+    assert.deepEqual(
+      records.map((line) => JSON.parse(line)),
+      [
+        {
+          diagnostic: "source-test-failure",
+          name,
+          location,
+          category: "testTimeoutFailure",
+          code: "ERR_TEST_FAILURE",
+        },
+      ],
+    );
+    assert.equal(records.join("").includes(canary), false);
+    assert.equal(sourceTestDiagnostic((records[0] ?? "").trimEnd()), true);
+  }
+  const controlStages = [
+    "setup",
+    "duplex-connected",
+    "delegated-feedback",
+    "three-generation-admissions",
+    "parent-interrupted",
+    "feedback-recovered",
+    "subtree-closed",
+    "reply-single-winner",
+    "before-afterRun-idle",
+    "afterRun-hook-held",
+    "distinct-native-run-held",
+  ];
+  const stageLines = controlStages.map((stage) => `# subagent-core:${stage}`);
+  for (const line of stageLines)
+    assert.ok(controlsSource.includes(`t.diagnostic(${JSON.stringify(line.slice(2))})`));
+  const forwarded: string[] = [];
+  const staged = new PassThrough();
+  observeCandidateDiagnostics(staged, (line) => forwarded.push(line));
+  const stagesEnded = once(staged, "end");
+  const stageInput = [
+    canary.repeat(100),
+    ...stageLines,
+    `# subagent-core:${canary}`,
+    `${stageLines[0]} ${canary}`,
+    ` ${stageLines[0]}`,
+    `${stageLines[0]}${"x".repeat(512)}`,
+    stageLines.at(-1),
+    "",
+  ].join("\n");
+  for (const byte of Buffer.from(stageInput)) staged.write(Buffer.from([byte]));
+  staged.end();
+  await stagesEnded;
+  assert.deepEqual(
+    forwarded,
+    [...stageLines, stageLines.at(-1)].map((line) => `${line}\n`),
+  );
+  assert.equal(forwarded.join("").includes(canary), false);
   const output: string[] = [],
     stream = new PassThrough();
   observeSourceTestFailures(stream, (line) => output.push(line));

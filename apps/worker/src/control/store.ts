@@ -212,6 +212,12 @@ export class Store {
       "admin_job",
       "admin_request",
       "admin_artifact",
+      "tree-binding",
+      "tree-proof",
+      "tree-proof-key",
+      "tree-operation",
+      "tree-recovery",
+      "tree-capacity",
     ];
     if (
       admissions.includes(kind) &&

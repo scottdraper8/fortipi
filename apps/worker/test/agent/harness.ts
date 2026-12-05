@@ -29,11 +29,15 @@ export async function harness(
     main?: string;
     modelChunkBytes?: 256;
     largeModelContext?: true;
+    lifecycleAdmissions?: 8;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-agent-"));
   const configPath = join(directory, "wrangler.json");
   const policy = structuredClone(freeInfrastructurePolicy);
+  // Opt-in lifecycle oracle: three held generations, one independent root,
+  // three outcome inputs and one control/steer. This does not qualify Free cadence.
+  if (options.lifecycleAdmissions === 8) policy.bounds.activeMutatingJobs = 8;
   // Synthetic traffic headroom isolates state oracles from CP RPC amplification.
   // This fixture makes no claim about the default Free request cadence.
   if (options.traffic !== "free") {
@@ -56,6 +60,7 @@ export async function harness(
           ? { FORTIPI_TEST_MODEL_CHUNK_BYTES: options.modelChunkBytes }
           : {}),
         ...(options.largeModelContext ? { FORTIPI_TEST_LARGE_MODEL_CONTEXT: true } : {}),
+        ...(options.lifecycleAdmissions === 8 ? { FORTIPI_TEST_LIFECYCLE_STORAGE: true } : {}),
       },
       durable_objects: {
         bindings: [

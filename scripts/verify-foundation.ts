@@ -11,6 +11,7 @@ import { hash } from "../tools/unstale/review-supply-chain.ts";
 import { filesBelow, packagePaths, repository, run } from "./build-workspaces.ts";
 import type { Manifest } from "./check-pins.ts";
 import { checkPins, json, rootArgument } from "./check-pins.ts";
+import { checkSecurityOverrides } from "./check-security-overrides.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
 import { nativeRunnerHealth, runnerHardenerFailureMessage } from "./runner-hardener-health.ts";
 
@@ -127,7 +128,7 @@ export async function egressChecks(): Promise<void> {
   const mode = process.env.FORTIPI_RUNNER_HARDENING_MODE ?? "block";
   assert.equal(mode, process.platform === "linux" ? "block" : "audit");
   const allowedRegistry = async () => {
-    const response = await fetch("https://registry.npmjs.org/pnpm/12.23.0", {
+    const response = await fetch("https://registry.npmjs.org/pnpm/12.25.1", {
       signal: AbortSignal.timeout(15_000),
     });
     try {
@@ -175,6 +176,7 @@ export async function egressChecks(): Promise<void> {
 
 async function metadata(root: string): Promise<void> {
   await checkPins(root);
+  await checkSecurityOverrides({ root });
   for (const path of packagePaths) {
     const manifest = await json<
       Manifest & {

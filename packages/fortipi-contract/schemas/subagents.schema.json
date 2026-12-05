@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json",
+  "title": "subagents schema",
+  "description": "Durable SQL-owned Pi conversation trees. Public nodes never include private Pi IDs or credential values.",
+  "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeSnapshot",
+  "$defs": {
+    "TreeNode": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "rootId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agentId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "state": {
+          "enum": ["starting", "open", "closing", "closed"]
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "activeGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "taskId": {
+          "anyOf": [
+            {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "nodeId",
+        "rootId",
+        "parentId",
+        "agentId",
+        "state",
+        "generation",
+        "activeGeneration",
+        "version",
+        "taskId"
+      ],
+      "additionalProperties": false
+    },
+    "TreeLaunch": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "expectedGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": ["requestId", "expectedGeneration", "title"],
+      "additionalProperties": false
+    },
+    "TreeInput": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "expectedGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "enum": ["queue", "steer"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "requestId",
+        "expectedGeneration",
+        "expectedActiveGeneration",
+        "mode",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "TreeControl": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "expectedGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "enum": ["interrupt", "close"]
+        }
+      },
+      "required": ["requestId", "expectedGeneration", "expectedActiveGeneration", "action"],
+      "additionalProperties": false
+    },
+    "TreePendingRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "nodeId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "activeGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "objectId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "enum": ["approval", "continuation"]
+        },
+        "allowed": {
+          "type": "array",
+          "items": {
+            "enum": ["approve", "reject", "resume", "next-submit"]
+          },
+          "maxItems": 4
+        },
+        "operationDigest": {
+          "anyOf": [
+            {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "nodeId",
+        "activeGeneration",
+        "objectId",
+        "expectedVersion",
+        "kind",
+        "allowed",
+        "operationDigest"
+      ],
+      "additionalProperties": false
+    },
+    "TreeReply": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "pendingRequestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "expectedGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reply": {
+          "enum": ["approve", "reject", "resume", "next-submit"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "requestId",
+        "pendingRequestId",
+        "expectedGeneration",
+        "expectedActiveGeneration",
+        "expectedVersion",
+        "reply",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "TreeReceipt": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "operationId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "node": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode"
+        },
+        "admission": {
+          "anyOf": [
+            {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/conversations.schema.json#/$defs/AdmissionReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["requestId", "operationId", "node", "admission"],
+      "additionalProperties": false
+    },
+    "TreeSnapshot": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreeNode"
+          },
+          "maxItems": 100
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "https://fortipi.dev/schemas/1.0.0/subagents.schema.json#/$defs/TreePendingRequest"
+          },
+          "maxItems": 100
+        },
+        "through": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextAfter": {
+          "anyOf": [
+            {
+              "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["root", "nodes", "pending", "through", "hasMore", "nextAfter"],
+      "additionalProperties": false
+    },
+    "TreeFeedback": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "parentId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "sourceSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": ["nodeId", "parentId", "sourceSeq", "content"],
+      "additionalProperties": false
+    },
+    "TreeRequestResolution": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "nodeId": {
+          "$ref": "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id"
+        },
+        "resolution": {
+          "enum": ["replied", "interrupted", "closed"]
+        }
+      },
+      "required": ["requestId", "nodeId", "resolution"],
+      "additionalProperties": false
+    }
+  }
+}
