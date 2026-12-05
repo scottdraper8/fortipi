@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "9fa52fe0954de472349dfb94645bfcbdad4b1926",
+        "commit": "8a58a4b06da02756825044dfcab33f2edcd8e457",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "6c078abd06ea31141d8230990d63a63112933f7a450d8e98df040406e07faf2b"
+          "src/content/compatibility-flags": "0340043351daa86f0e397d20d8d0c439ddfe397df89df3230d115f44983c90ae"
         },
-        "sha256": "1e6353a432e640f7baa55562c67dc1692bd4704399399ac65f9d871aeb76e043"
+        "sha256": "1a19646530831bb96fb4a9cb2aaa62663395194489fac2fdbc4a068c450e6511"
       },
       "pins": {},
-      "reviewedAt": "2026-12-03T09:20:00.000Z",
-      "reviewNote": "Reviewedd6e410ed..9fa52fe: compatibility-dates and compatibility-flags overviews are byte-identical. The complete flag listing grows 139 to 140 only by webcrypto-ed25519-spec-verify.md. webcrypto_ed25519_spec_verify enables 2027-01-12; Ed25519 subtle.verify then returns false for small-order points and non-64-byte signatures. node:crypto is unaffected. FortiPi date2026-11-10 and flags nodejs_compat/enable_request_signal/request_signal_passthrough stay; owned code uses SHA-256 digest and AES-GCM, not Ed25519 verify. No date, flag or opt-in migration. Prior udp_ingress and fetch_redirect_error2026-12-22 notes remain. Docs acknowledgment only; not hosted/runtime/security clearance."
+      "reviewedAt": "2026-12-05T04:50:39.081Z",
+      "reviewNote": "Reviewed9fa52fe..8a58a4b. The overview files are byte-identical. The flag catalog corrects the documented AsyncLocalStorage opt-out spelling and adds rpc_dispose_cancels_call for compatibility dates from2027-01-12: disposing a pending RPC promise cancels the caller, but a Durable Object keeps running unless explicitly stopped. FortiPi retains date2026-11-10 with nodejs_compat/enable_request_signal/request_signal_passthrough, so neither behavior activates and no date or flag migration is adopted."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "e98c5f351008394ecaf825da535640af336508f3",
-        "version": "0.34.1",
+        "commit": "010234f9d527ce2279eb1fa4c23e74ab7c7be839",
+        "version": "0.35.0",
         "paths": {
-          "packages/agents": "6afa484a62b09b7ecdc836242cb9036440e45a5f1c658b4986978a771c7f4ba8",
-          "packages/agents/package.json": "db0734ae327b09f394ffffa2b79f583a20efb3280130ad19ef03c18deadc45aa",
+          "packages/agents": "39de5066d91dbc1d4534be104418ab25706f99d122a8add5e87143a32335e0a9",
+          "packages/agents/package.json": "2a7b02f7d607c4ae19d5edaea397e4df8453a413cc4cb009751328f39cebd665",
           "docs/agents/harnesses/pi.md": "7f16d0f749924d52d0c2560a11bee8277bc19e2b7ab623cee10135b214387432"
         },
-        "sha256": "9c4b1c9baecabaa6d7fa01b19b6d594b4ec0537c94527c4d10fb81806b3da675"
+        "sha256": "5e319f508ef0d0d90fec5dc0ab273083e31d88aa0e482c5a9fa1390cd8bd88d2"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-03T20:15:00.000Z",
-      "reviewNote": "Reviewed7231e5b..e98c5f3. Watched Agents changes affect Think/AIChat warm-turn read optimization, a bounded ThinkChat reply cache, upgrade row-retention tests/helpers and documentation; PiHarness, Lifecycle, SQLite adapter, package manifest and Pi harness guide are unchanged. Deprecated @cloudflare/shell is removed outside FortiPi dependencies. FortiPi retains exact agents0.34.0 and Pi/Chord1.6.0; no storage migration, dependency, API or release adoption."
+      "reviewedAt": "2026-12-05T04:50:39.081Z",
+      "reviewNote": "Reviewede98c5f3..010234f and Agents0.35.0. The release moves the Pi harness peer cohort to~1.8, migrates its session store on open with roll-forward-only guidance, changes experimental task/storage APIs and fixes reset recovery. The lifecycle schema keeps existing added columns in their migrated order; the Pi harness guide is unchanged. FortiPi retains exact agents0.34.0 and Pi/Chord1.6.0, so no peer, storage migration, API or release adoption is approved."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "4d05188c914807810c2126cd58a78ddb654245db",
+        "commit": "800bd82733d8ef7bbface0d9dc687b9bb857af19",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
-          "packages/ai": "487849dd3c49c80aeb9d74a1962ac3195b3d98782a0f6897d41e19402d4161ee",
-          "packages/chord": "d2465d03ebca5f2e4474d084ba2b40b4fe13baf610a09a87cf5f34505f6deb52",
+          "packages/ai": "a3c5318174fafd32893a13997ae26c434b277657dc4779265bb638a90fd71aa5",
+          "packages/chord": "4bc3a314ff55434d917a3862178a97e8322320c7a81ae2d28931250e778c1da1",
           "packages/codemode": "4aa649f0c4dc6386b7747d75c7e49c21a79746a66ad7277f6ba97a58142c7bee",
           "packages/durable": "12472381848ddbd24bf165b11354dc74f43b8bbc52600ec05c5527170107b67a",
-          "packages/env": "2123d9d20cc9e6cca85b7b87f37563daac2f3f8566484f05f80a4b06530c9b99",
+          "packages/env": "d5272416cf865de6a962a1efadf0fb1dc9ee89e01f44d33294b9b79bc5190bcd",
           "packages/mcp": "7851f97cda5a43fb846e07d97d01dcad0f801006ea64a6d980c16cf0e10ed9b0",
           "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
           "packages/telemetry": "c6ac98b0c33b1baf3c8f91c8216001ad018f402d58db8a18334d1b01681d2019",
           "packages/tui": "28f7478cadfb57ba1f8f8b03fc36f41607e5562553a32974b6434a0aa0780e9a",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "ef22e469a89a679bfca57a08fde510ac3dcc2d3a09f5f077390d1bad797c1941"
+        "sha256": "2b19e954b106f105c9be42fc751d98e5bb3b3e460b869367fb0ae78c73b3579a"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,40 +147,40 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-03T20:15:00.000Z",
-      "reviewNote": "Reviewed9f9eb42..4d05188 across every watched Pi package tree. Durable changes only spec wording for the already-typed optional InputEntry. Chord fixes archive/import/batch validation for bool index columns and centralizes key/index type sets; other watched agent, AI, codemode, env, MCP, schema, telemetry and TUI trees are unchanged. FortiPi retains exact Pi/Chord1.6.0 and does not adopt the upstream1.8 code or storage behavior. No pin, migration or release approval."
+      "reviewedAt": "2026-12-05T04:50:39.081Z",
+      "reviewNote": "Reviewed4d05188..800bd82 across every watched Pi package tree. Durable, agent, codemode, MCP, schema, telemetry and TUI are unchanged. AI now rejects unsupported custom fetch use in the Bedrock adapter. Chord1.8 adds declared followed-member hydration and fixes restart/draining mappings and duplicate failure delivery; env only changes release/build metadata. FortiPi retains exact Pi/Chord1.6.0, so no protocol, storage, provider or release adoption is approved."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "c7e9f2586e3f30cdcca9d575d9b18d5f7157577b",
+        "commit": "4e2992a00ebaf2e3eff394de3449de7e79c9df37",
         "version": "4.171.0",
         "paths": {
-          "packages/wrangler": "b4a5d685d7d28954e8e0b3fb0ae34370b74d792c4c2d6ea7221ba1ab4a67caba",
+          "packages/wrangler": "844cba895605e752f0d616a640db2abd4f71af47c3fe1c1b9eee9cca111f0cf1",
           "packages/wrangler/package.json": "edfe33d830932733b05b7f7a2ef08b80d2dfcf94487cf1cfdb097a558959615a"
         },
-        "sha256": "55e33da111c09df5083ebcf9ff602516bdb035e6c0a5e9d33c7d27fb617f79ec"
+        "sha256": "3a1c563cc186cd57663697df864290ce36d005b273ab461b8916505d7329b095"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
       },
-      "reviewedAt": "2026-12-03T20:15:00.000Z",
-      "reviewNote": "Reviewed701ac9e..c7e9f25, Wrangler4.171.0. The release adds nonblocking default-container scheduling warnings, observability-gated default source-map upload, fixed ws8.23.1 in the newly published Miniflare beta, newer workerd/types, setup newline preservation and local Workflow validation parity; the following commit only adjusts an exports e2e fixture to durable-object scheduling. FortiPi retains exact Wrangler4.168.0 and explicit compatibility date; its locked older Miniflare still requires the exact ws override. No pin, config, image schema or release adoption."
+      "reviewedAt": "2026-12-05T04:50:39.081Z",
+      "reviewNote": "Reviewedc7e9f25..4e2992a on Wrangler4.171.0 main. Deployment changes add conflict-recovery guidance, permit Workflow deploys with tokens lacking workers.dev subdomain read access and preserve workerd-native Node modules during bundling on hosts such as Node26. Config-loader and autoconfig changes do not alter FortiPi's pinned deployment path, and no image schema change was found. FortiPi retains exact Wrangler4.168.0; the existing Miniflare ws override remains required. No pin or release adoption."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "2358d16361402f5f378d05940fdda4a46e5e8df7",
-        "version": "v1.20261202.1",
-        "sha256": "87c3ff98e2d9a2d793d064e310ab2777b0441d6bb2224fc498b81272f616afc1",
+        "commit": "cf5c5f4ba246ebc29223c6c838b7f28cb1a08033",
+        "version": "v1.20261203.1",
+        "sha256": "4ee4a984b543c7ae78a64596d80c28eaef675a49c24bb9b19d89ba24f0cc6cc8",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-03T18:41:00.000Z",
-      "reviewNote": "Reviewed workerd v1.20261201.1..v1.20261202.1. The release changes cluster leadership/fencing, S3 temporary credential refresh, worker-factory loop I/O, UTF-8 stream BOM handling, filesystem backing, module resolution and tracing ownership, plus build tooling. FortiPi’s locked Wrangler graph resolves workerd1.20261123.1 and workers-types5.20261124.2; the newer runtime is not installed or adopted. Existing durability, filesystem and module behavior must remain qualified by exact candidate and deployment tests. No pin, runtime or release approval."
+      "reviewedAt": "2026-12-05T04:50:39.081Z",
+      "reviewNote": "Reviewed workerd v1.20261202.1..v1.20261203.1. Relevant changes deliver onHibernate through the normal custom-event path with separate storage flushing, cancel a settled socket's disconnect watcher, add a TypeScript-streams autogate, make Rust MemoryCache the workerd default and add internal sqlite-rs; clustered local KV/Queues support also changes. FortiPi's Wrangler graph still resolves workerd1.20261123.1 and workers-types5.20261124.2. No runtime, pin or release adoption; exact candidate and deployed durability tests remain authoritative."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
