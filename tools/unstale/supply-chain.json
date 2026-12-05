@@ -11770,6 +11770,29 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "verified 2026-11-21T04:34:53.663Z: npm publish and SLSA, trusted Sigstore roots, registry ECDSA, Fulcio/SCT, Merkle inclusion and signed checkpoints; exact compressed subject; https://github.com/nodejs/undici@2d30c323d2fd0906e2339beac8a8e7c360eb6445; reverify exact release inputs"
     },
+    "undici@8.14.1": {
+      "name": "undici",
+      "version": "8.14.1",
+      "integrity": "sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==",
+      "published": "2026-12-04T12:42:33.868Z",
+      "reviewedAt": "2026-12-05T12:46:09.446Z",
+      "license": "MIT",
+      "archiveSha256": "9819815615cee4bb63cdab40ae6cc46b5956970c001ba6b27670338de42c1979",
+      "manifestSha256": "ca05cc81b226c5810211e6a2ecdfd7f00a03a38bc2dd7193a50f32fa65f7a502",
+      "engines": {
+        "node": ">=22.19.0"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/lib/web/fetch/LICENSE": "a21d6c8d3fc631198b97e57584697f7f9c37805c71c6cf9a12e4442b40394b88",
+        "package/LICENSE": "a6db8096b2707bc0102d256917d4d33f298ba36d8c3f25de067a2b5bb379db27",
+        "package/lib/milo/LICENSE.md": "ca5cc852fbcbe4598fe1f8b04c103c8073a64fa9cbb14b358bfdd87232ae8bd9"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/undici@8.14.1; Sigstore transparency verification required at release"
+    },
     "unenv@2.0.0-rc.24": {
       "name": "unenv",
       "version": "2.0.0-rc.24",
@@ -12446,7 +12469,7 @@
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-04T09:32:08.470Z",
+    "checkedAt": "2026-12-05T12:46:12.155Z",
     "identities": 425,
     "findings": [
       "tar@7.5.23: GHSA-25mm-r35j-6hgm",
