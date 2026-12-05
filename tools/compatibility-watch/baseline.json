@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "800bd82733d8ef7bbface0d9dc687b9bb857af19",
+        "commit": "0c09d43a7262fcf1142a0ec0ea54f36bf46cd934",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
           "packages/ai": "a3c5318174fafd32893a13997ae26c434b277657dc4779265bb638a90fd71aa5",
-          "packages/chord": "4bc3a314ff55434d917a3862178a97e8322320c7a81ae2d28931250e778c1da1",
+          "packages/chord": "126093ce12861c3b48943a0cff228c2b2aa8cdab95d31cdbd460b4508e6cfbde",
           "packages/codemode": "4aa649f0c4dc6386b7747d75c7e49c21a79746a66ad7277f6ba97a58142c7bee",
           "packages/durable": "12472381848ddbd24bf165b11354dc74f43b8bbc52600ec05c5527170107b67a",
           "packages/env": "d5272416cf865de6a962a1efadf0fb1dc9ee89e01f44d33294b9b79bc5190bcd",
@@ -135,7 +135,7 @@
           "packages/tui": "28f7478cadfb57ba1f8f8b03fc36f41607e5562553a32974b6434a0aa0780e9a",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "2b19e954b106f105c9be42fc751d98e5bb3b3e460b869367fb0ae78c73b3579a"
+        "sha256": "441a0896db7682c63102922018398f1850a7f056e32db4268d8f436c339469fa"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-05T04:50:39.081Z",
-      "reviewNote": "Reviewed4d05188..800bd82 across every watched Pi package tree. Durable, agent, codemode, MCP, schema, telemetry and TUI are unchanged. AI now rejects unsupported custom fetch use in the Bedrock adapter. Chord1.8 adds declared followed-member hydration and fixes restart/draining mappings and duplicate failure delivery; env only changes release/build metadata. FortiPi retains exact Pi/Chord1.6.0, so no protocol, storage, provider or release adoption is approved."
+      "reviewedAt": "2026-12-05T13:06:43.308Z",
+      "reviewNote": "Reviewed 800bd827..0c09d43a. Only the watched Chord tree changed: unreleased post-1.8 references now retain their final synchronous value/grant state after denial, release, revocation, object end or host closure, while calls, watches, followMembers and remote sources continue rejecting; related P4 application changes are outside FortiPi. FortiPi retains exact Pi/Chord 1.6.0, so no reference-lifecycle, protocol, storage, provider or runtime behavior is adopted. Future adoption would require explicit revocation and stale-state compatibility tests."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -275,17 +275,17 @@
     "format": 1,
     "cohort": {
       "rootManifest": "c37b24400971e986123fc274380558194bceee007735ba5da35a0d101fcc904a",
-      "rootLock": "9596bbafbbbb26eeb6ff61f8299ff2b44fcf2f31d9f028c30b14801c5d70f532",
+      "rootLock": "f125527b18640dcd2f6eec4e9247dadfa6e6eb389610755977239f0e3a1326a3",
       "workspaceInputs": "01e7b2fb50018536712fe74204db38050c3b1b905060ee9f2984b6b8fa48fc65",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
-      "sourcePolicyInputs": "ea4b4ac49b0833c52c4fa114b765201ede72610a5e57f4e0ee17d58194ca5792",
+      "sourcePolicyInputs": "6025dbac0b00ac0b5403011f0358dea31536a72f3c1d8c6091b30a6ccbc75f82",
       "patchReview": "104a43724cee5616a39ad2417104197c10c3aaa3e6d7423be5cd7bddc854bbee",
       "patchTree": "cfec8038802723b4b6b67320841c77bce827cac6",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
         "worker": "54e52f12323edef99999efd8b3aab46977f29e5e",
-        "packages": "1ef4a14ec11880ef6f96c94a1754b2d4158108ff"
+        "packages": "e4830ba80b5671c79014ad0374a36ae523b88357"
       },
       "image": {
         "sourceCommit": "69d7a888bc891c4c5bd54ad3d1fc78427c604244",
@@ -294,12 +294,12 @@
         "sourceKitSha256": "cacfbf89c0a283d4d5f8f5447860743beabc31429931e480e914dd0ca47fbfc9"
       }
     },
-    "cohortSha256": "8008b1a65c3baf0f1e1abc0938cc239f3a9142b0e23ed3cede5ec1009357460a",
+    "cohortSha256": "50de2c8052b834146712e7443e614fa327d336c3fb52f0ec24364914036d5102",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-03T13:08:00.000Z",
+        "basisReviewedAt": "2026-12-05T13:06:43.308Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -330,7 +330,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort a62b2d ACK: exact Pi1.6.0 archives/source facts and the real PiHarness durable loop remain unchanged. Generic security overrides, tar8 migration and nested ticket-ceiling enforcement alter the lock/policy/Worker cohort but not Pi package bytes. Rootful/rootless Linux image proof passed, and the authenticated rootless release image binds the complete tar8 source-notice path, metadata, source kit and built manifest. Reviewed tip592bd97 releases1.8.0 with package version/dependency bumps, Baseten models and the already-known required FileSystem.flushDir break, then adds unadopted post-quantum TLS only to pi-env's daemon and Chord test diagnostics only; the final intervals add no new Durable/Chord production implementation. Pi1.7/1.8 remain incompatible through transaction submit/admit, tagged park/signal/commit forms, FileSystem.flushDir, SQLite schema3 and Chord protocol changes. No hosted/provider/deployed equivalence follows. Approval, cancellation, idempotency, wake/recovery, large-SSE performance and current-candidate acceptance remain release gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 800bd827..0c09d43a: only watched Chord production changed, adding final synchronous value/grant reads after a reference ends or is denied/revoked while calls, watches, followMembers and remote sources still reject; unrelated P4 and CI changes are not FortiPi inputs. FortiPi does not adopt those post-1.8 semantics. Current approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain separately gated by exact-candidate evidence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
