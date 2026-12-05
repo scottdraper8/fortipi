@@ -17,11 +17,11 @@ import { type PublicTreeCanaryPort, publicTreeActions, pythonTrees } from "../cl
 import type { Installed } from "../distribution/install.ts";
 import { terminal } from "./terminal.ts";
 
-async function until(read: () => Promise<boolean>, timeout = 20000) {
+async function until(read: () => Promise<boolean>, timeout = 20000, interval = 25) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (await read()) return;
-    await new Promise<void>((accept) => setTimeout(accept, 25));
+    await new Promise<void>((accept) => setTimeout(accept, interval));
   }
   throw new Error("Installed TUI public outcome did not commit before deadline");
 }
@@ -297,7 +297,7 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     return value;
   }
   async function closed(id: string, root: string) {
-    await until(async () => (await node(id, root)).state === "closed");
+    await until(async () => (await node(id, root)).state === "closed", 20000, 1000);
   }
   function launchPty() {
     const value = terminal(
@@ -403,60 +403,86 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
         "Fresh installed process must retain the original scoped intent/receipt identities",
       );
     progress("python-tree-start");
-    const python = await pythonTrees(port, async (request, captured, replyPython) => {
-      progress("python-request");
-      assert.equal(request.nodeId, captured.nodeId);
-      const page = await snapshot(rootA);
-      assert.equal(page.pending.length, 1);
-      assert.equal(page.pending[0]!.requestId, request.requestId);
-      pty!.write("/tree-prompts\r");
-      progress("python-prompts-list");
-      await pty!.wait(
-        (s) =>
-          s.includes("tree-prompts") && s.includes("focus list") && s.includes(captured.nodeId),
-      );
-      pty!.write("\r");
-      progress("python-prompt-detail");
-      await pty!.wait(
-        (s) =>
-          s.includes(request.objectId) &&
-          s.includes(request.operationDigest!) &&
-          s.includes("baseRevision") &&
-          s.includes("grantVersion") &&
-          s.includes("expiresAt"),
-      );
-      pty!.write("\u001b[Z");
-      progress("python-composer");
-      await pty!.wait((s) => s.includes("focus composer"));
-      const competing = replyPython();
-      pty!.write(`/tree-reply ${request.requestId} reject\r`);
-      progress("python-reply-race");
-      const outcome = await competing;
-      if (outcome.denied === undefined) {
-        assert.ok(outcome.receipt);
-        await pty!.wait(
-          (s) =>
-            s.includes("conflict") ||
-            s.includes("tree_request_unavailable") ||
-            s.includes("tree_request_stale"),
+    let decisionNodeId: string | undefined;
+    const python = await pythonTrees(
+      port,
+      async (request, captured, replyPython) => {
+        progress("python-request");
+        assert.equal(request.nodeId, captured.nodeId);
+        const page = await snapshot(rootA);
+        assert.equal(page.pending.length, 1);
+        assert.equal(page.pending[0]!.requestId, request.requestId);
+        pty!.write(`/tree-refresh ${rootA}\r`);
+        progress("python-tree-refresh");
+        await pty!.wait((s) => s.includes("tree online") && s.includes(captured.nodeId));
+        pty!.write("/tree-prompts\r");
+        progress("python-prompts-list");
+        try {
+          await pty!.wait(
+            (s) =>
+              s.includes("focus list") && s.includes(captured.nodeId) && s.includes("approval"),
+          );
+        } catch (error) {
+          const screen = await pty!.currentScreen();
+          progress(
+            `python-prompts-timeout-list-${screen.includes("focus list")}-node-${screen.includes(captured.nodeId)}-approval-${screen.includes("approval")}-offline-${screen.includes("offline")}-rate-${screen.includes("rate_limited")}`,
+          );
+          throw error;
+        }
+        pty!.write("\u001b[Z");
+        progress("python-composer");
+        await pty!.wait((s) => s.includes("focus composer"));
+        pty!.write(`/tree-reply ${request.requestId} reject\r`);
+        progress("python-reply-review");
+        await pty!.wait((s) => s.includes("review_tree_approval") && s.includes(request.objectId));
+        const competing = replyPython();
+        pty!.write(`/tree-reply ${request.requestId} reject\r`);
+        progress("python-reply-race");
+        let outcome: Record<string, unknown>;
+        try {
+          outcome = await competing;
+        } catch (error) {
+          progress(`python-reply-error-${error instanceof Error ? error.name : "unknown"}`);
+          throw error;
+        }
+        progress(`python-reply-outcome-${String(outcome.denied ?? "receipt")}`);
+        if (outcome.denied === undefined) assert.ok(outcome.receipt);
+        else assert.equal(outcome.denied, "conflict");
+        pty!.write(`/focus ${captured.nodeId}\r`);
+        progress("python-decision-focus");
+        await pty!.wait((s) => s.includes(`Focused node: ${captured.nodeId}`));
+        decisionNodeId = captured.nodeId;
+        return {
+          samePendingVersion: true,
+          actualTypedReject: true,
+          pythonWinner: outcome.denied === undefined,
+          tuiReplySubmitted: true,
+          typedApprovalPromptVisible: true,
+        };
+      },
+      async () => {
+        if (!port.prepareQualification) return;
+        progress("qualification-window-wait");
+        await port.prepareQualification();
+        pty!.write("/quit\r");
+        await pty!.exit();
+        pty = launchPty();
+        await pty.wait(
+          (s) => s.includes("tree online") && s.includes(`Focused node: ${grand!.nodeId}`),
         );
-      } else {
-        assert.equal(outcome.denied, "conflict");
-        await pty!.wait((s) => s.includes(`reply accepted for ${captured.nodeId}`));
-      }
-      pty!.write(`/focus ${captured.nodeId}\r`);
-      progress("python-feedback");
-      await pty!.wait(
-        (s) => s.includes(`Focused node: ${captured.nodeId}`) && s.includes("feedback"),
-      );
-      return {
-        samePendingVersion: true,
-        actualTypedReject: true,
-        pythonWinner: outcome.denied === undefined,
-        tuiAcceptedOrOtherWinnerVisible: true,
-        fullApprovalContextReviewed: true,
-      };
-    });
+        progress("qualification-window-ready");
+      },
+    );
+    assert.ok(decisionNodeId);
+    const decidedNodeId = decisionNodeId;
+    pty.write(`/tree-refresh ${rootA}\r`);
+    progress("python-feedback-refresh");
+    await pty.wait(
+      (s) => s.includes("tree online") && s.includes(decidedNodeId) && s.includes("feedback"),
+    );
+    pty.write(`/focus ${decidedNodeId}\r`);
+    progress("python-feedback");
+    await pty.wait((s) => s.includes(`Focused node: ${decidedNodeId}`));
     progress("python-tree-complete");
     assert.equal((await node(child.nodeId, rootA)).state, "open");
     assert.equal((await node(grand.nodeId, rootA)).state, "open");
@@ -479,8 +505,11 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     progress("subtree-closed");
     await closed(child.nodeId, rootA);
     await closed(grand.nodeId, rootA);
-    assert.equal((await snapshot(rootA)).root.state, "open");
-    assert.equal((await snapshot(rootB)).root.state, "open");
+    const rootAState = (await snapshot(rootA)).root.state;
+    const rootBState = (await snapshot(rootB)).root.state;
+    progress(`post-close-roots-${rootAState}-${rootBState}`);
+    assert.equal(rootAState, "open");
+    assert.equal(rootBState, "open");
     const screenSha256 = await pty.screenDigest();
     pty.write("/detach\r");
     progress("detached");

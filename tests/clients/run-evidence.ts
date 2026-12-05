@@ -85,6 +85,7 @@ import {
 } from "./live-infrastructure-controls.ts";
 import { withLocalBrowserLane } from "./local-browser-lane.ts";
 import { observeLocalEvidence } from "./local-evidence-observation.ts";
+import { openLocalPublicExecutor } from "./local-public-executor.ts";
 import { runNativeDaemon } from "./native-daemon.ts";
 import { nativePlatform } from "./native-matrix.ts";
 import { publicFlow } from "./public-flow.ts";
@@ -94,6 +95,10 @@ import { type CleanupObservation, RoleContext } from "./roles.ts";
 export type { ClaimResult, EvidenceInput } from "./evidence.ts";
 
 const repository = resolve(import.meta.dirname, "../..");
+async function nextControlRequestWindow(): Promise<void> {
+  const next = (Math.floor(Date.now() / 60000) + 1) * 60000 + 100;
+  await new Promise<void>((accept) => setTimeout(accept, next - Date.now()));
+}
 /** No import-time I/O or test registration. Owner9 calls exactly this coordinator. */
 export async function runEvidence(
   input: EvidenceInput,
@@ -867,6 +872,7 @@ export async function runEvidence(
               process.stderr.write(
                 `${JSON.stringify({ diagnostic: "public-tree-setup", stage })}\n`,
               );
+          let localExecutor: Awaited<ReturnType<typeof openLocalPublicExecutor>> | undefined;
           try {
             const state = await provision(runtime, (body) => roles.issue(body));
             setup("provisioned");
@@ -916,35 +922,14 @@ export async function runEvidence(
             setup("workspace-committed");
             await readWorkspace(runtime, binding, writer.token, bytes);
             setup("workspace-read");
-            const executorId = crypto.randomUUID();
-            await roles.issue({
-              requestId: crypto.randomUUID(),
-              role: "executor",
-              executorId,
-              expiresAt: Date.now() + 900000,
-              grants: [
-                {
-                  grantId: crypto.randomUUID(),
-                  version: 1,
-                  resources: {
-                    agentIds: [],
-                    conversationIds: [],
-                    workspaceIds: [],
-                    executorIds: [executorId],
-                    backendIds: [],
-                    tools: [],
-                    actions: ["tickets.mint", "executors.register"],
-                  },
-                },
-              ],
-            });
-            setup("executor-issued");
             const [model, protocol] = await Promise.all([
               runtime.api<ModelConfig>("/__integration/model"),
               runtime.api<Protocol>("/v1/protocol"),
             ]);
             assert.equal(model.status, 200);
             assert.equal(protocol.status, 200);
+            const executorId = crypto.randomUUID();
+            const target = { kind: "executor" as const, executorId, generation: 1 };
             const infrastructure = structuredClone(protocol.body.infrastructure);
             infrastructure.profile = "verified";
             infrastructure.accountPlan = "paid";
@@ -964,9 +949,14 @@ export async function runEvidence(
                   sha256: sha256(b),
                 })),
               },
-              target: { kind: "executor", executorId, generation: 1 },
+              target,
               mode: "local",
-              prepareDispatch: async (dispatch, content) => {
+              prepareQualification: async () => {
+                setup("configuration-window-wait");
+                await nextControlRequestWindow();
+                setup("configuration-window-ready");
+              },
+              prepareDispatch: async (dispatch, content, conversationIds) => {
                 if (!configurationPatched) {
                   await roles.call({
                     operationId: "patchConfiguration",
@@ -978,8 +968,15 @@ export async function runEvidence(
                       configuration: {
                         version: 2,
                         workspace: binding.config,
-                        execution: { kind: "native", executorId, trust: "host" },
-                        routing: { kind: "explicit", targetIds: [executorId] },
+                        execution: {
+                          kind: "native",
+                          executorId: target.executorId,
+                          trust: "host",
+                        },
+                        routing: {
+                          kind: "explicit",
+                          targetIds: [target.executorId],
+                        },
                         models: [model.body],
                         infrastructure,
                       },
@@ -987,6 +984,19 @@ export async function runEvidence(
                   });
                   configurationPatched = true;
                   setup("configuration-patched");
+                }
+                if (!localExecutor) {
+                  localExecutor = await openLocalPublicExecutor({
+                    installed: ports,
+                    roles,
+                    protocol: protocol.body,
+                    agentId: state.agent.agentId,
+                    workspace: binding,
+                    executorId,
+                    conversationIds,
+                  });
+                  assert.deepEqual(localExecutor.target, target);
+                  setup("executor-online");
                 }
                 assert.equal(
                   (
@@ -1034,6 +1044,7 @@ export async function runEvidence(
               },
             };
           } finally {
+            await localExecutor?.close();
             cleanup.push(...(await roles.cleanup()));
             await runtime.dispose();
           }
@@ -1041,7 +1052,8 @@ export async function runEvidence(
         [
           ...localLimits,
           "Explicit existing faux-provider lifecycle profile: eight admissions plus observed-at-read 8MiB whole-DB cap, not default Free concurrency or emitted candidate Worker/provider/Paid proof.",
-          "A disclosed verified/paid local routing substitute permits the eight-admission fixture with bounded 1000/minute synthetic request headroom; it is not provider or Paid account evidence.",
+          "A disclosed verified/paid local routing substitute enters a fresh bounded 1000/minute request window before qualification; it is not provider or Paid account evidence.",
+          "One real installed executor session establishes target reachability; rejection occurs before assignment and is not native command execution evidence.",
           "Actual commands, task/admission state, tree ownership and typed human decisions are public; fixture model arming/release stays outside the proof port.",
         ],
       );

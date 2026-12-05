@@ -45,7 +45,9 @@ export interface PublicTreeCanaryPort {
   prepareDispatch(
     dispatch: ReturnType<typeof childRecoveryCanary>["dispatch"],
     content: string,
+    conversationIds: string[],
   ): Promise<void>;
+  prepareQualification?(): Promise<void>;
   dispatchState?(): Promise<{
     calls: number;
     invoked: boolean;
@@ -65,6 +67,7 @@ export async function pythonTrees(
     node: TreeNode,
     pythonReply: () => Promise<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>>,
+  prepareQualification?: () => Promise<void>,
 ) {
   const progress = (stage: string) =>
     process.stderr.write(`${JSON.stringify({ diagnostic: "python-tree-progress", stage })}\n`);
@@ -110,17 +113,22 @@ export async function pythonTrees(
       const node = stateNode(await p.command({ op: "tree-state", refresh: true }), id);
       observed = node.state;
       if (node.state === state) return node;
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 1000));
     }
     progress(`node-timeout-wanted-${state}-observed-${observed}`);
     throw new Error("Public tree state deadline");
   }
   async function waitTask(id: string, state: string) {
     const end = Date.now() + 120000;
+    let observed = "unobserved";
     while (Date.now() < end) {
-      if ((await client.tasks.get(id)).status.state === state) return;
-      await new Promise((r) => setTimeout(r, 100));
+      const next = (await client.tasks.get(id)).status.state;
+      if (next !== observed) progress(`task-state-${next}`);
+      observed = next;
+      if (observed === state) return;
+      await new Promise((r) => setTimeout(r, 1000));
     }
+    progress(`task-timeout-wanted-${state}-observed-${observed}`);
     throw new Error("Public child task outcome deadline");
   }
   try {
@@ -181,9 +189,13 @@ export async function pythonTrees(
       );
       childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
     }
+    await prepareQualification?.();
     const canary = port.canary(childA, (stage) => progress(`canary-${stage}`));
     const inputEventFloor = (await client.conversations.get(childA.nodeId)).lastEventSeq;
-    await port.prepareDispatch(canary.dispatch, canary.body.content);
+    await port.prepareDispatch(canary.dispatch, canary.body.content, [
+      childA.nodeId,
+      childB.nodeId,
+    ]);
     progress("canary-armed");
     const originalNode = structuredClone(childA),
       originalId = canary.body.clientRequestId;
@@ -231,22 +243,42 @@ export async function pythonTrees(
     progress("request-observed");
     childA = stateNode(requested, childA.nodeId);
     await b.command({ op: "tree-state", refresh: true });
-    const winner = await decide(pending, childA, () =>
-      b.command({
-        op: "tree-command",
-        node: childA,
-        kind: "reply",
-        requestId: crypto.randomUUID(),
-        body: {
-          pendingRequestId: pending.requestId,
-          expectedVersion: pending.expectedVersion,
-          reply: "reject",
-          content: "",
-        },
-      }),
-    );
-    await waitTask(before.admission.taskId, "completed");
-    const settled = await verifyCompletedRecoveryCanary(client, before);
+    const decisionSubscription = client.conversations.subscribe(childA.nodeId, {
+      agentId: role.agentId,
+      maxReconnects: 0,
+      onSnapshot() {},
+      onEvent() {},
+    });
+    let winner: Record<string, unknown>;
+    let settled: Awaited<ReturnType<typeof verifyCompletedRecoveryCanary>>;
+    try {
+      await decisionSubscription.ready;
+      progress("decision-subscription-ready");
+      winner = await decide(pending, childA, () =>
+        b.command({
+          op: "tree-command",
+          node: childA,
+          kind: "reply",
+          requestId: crypto.randomUUID(),
+          body: {
+            pendingRequestId: pending.requestId,
+            expectedVersion: pending.expectedVersion,
+            reply: "reject",
+            content: "",
+          },
+        }),
+      );
+      progress("decision-complete");
+      const decidedApproval = await client.approvals.get(before.approval.approvalId);
+      progress(`decision-approval-${decidedApproval.state}-v${decidedApproval.version}`);
+      await waitTask(before.admission.taskId, "completed");
+      progress("decision-task-completed");
+      settled = await verifyCompletedRecoveryCanary(client, before);
+      progress("decision-settled");
+    } finally {
+      decisionSubscription.close();
+      await decisionSubscription.done.catch(() => {});
+    }
     const feedback = await a.command({
       op: "tree-next",
       rootId: rootA,
@@ -255,22 +287,26 @@ export async function pythonTrees(
       sourceAfter: inputEventFloor,
     });
     assert.equal((feedback.event as { nodeId: string }).nodeId, childA.nodeId);
+    progress("decision-feedback");
     const rootHistory = await client.conversations.events(rootA, { after: 0, limit: 100 });
-    assert.equal(
-      rootHistory.events.filter(
-        (e) =>
-          e.type === "tree.request.resolved" &&
-          (e.payload as { requestId: string }).requestId === pending.requestId,
-      ).length,
-      1,
-    );
-    await a.command({ op: "tree-disconnect" });
+    const resolutionCount = rootHistory.events.filter(
+      (e) =>
+        e.type === "tree.request.resolved" &&
+        (e.payload as { requestId: string }).requestId === pending.requestId,
+    ).length;
+    progress(`decision-resolution-count-${resolutionCount}`);
+    assert.equal(resolutionCount, 1);
+    progress("decision-resolution-history");
     await a.close();
+    progress("disconnected-client-closed");
+    await port.prepareQualification?.();
+    progress("reconnect-window-ready");
     a = pythonClient(role);
     const reopened = await a.command(connect);
     assert.equal(reopened.principalId, sa.principalId);
     assert.equal(stateNode(reopened, childA.nodeId).nodeId, childA.nodeId);
     assert.equal(stateNode(reopened, ga.node.nodeId).parentId, childA.nodeId);
+    progress("reopened");
     const repeated = await command(
       a,
       originalNode,
@@ -283,8 +319,12 @@ export async function pythonTrees(
       inputReceipt,
       "Fresh process retries only the original explicit operation and receipt",
     );
+    progress("retry-receipt");
     const interruptedCanary = port.canary(childB, (stage) => progress(`interrupted-${stage}`));
-    await port.prepareDispatch(interruptedCanary.dispatch, interruptedCanary.body.content);
+    await port.prepareDispatch(interruptedCanary.dispatch, interruptedCanary.body.content, [
+      childA.nodeId,
+      childB.nodeId,
+    ]);
     const held = await interruptedCanary.seed(async () => {
       const r = await command(
         b,
@@ -296,6 +336,7 @@ export async function pythonTrees(
       assert.ok(r.admission);
       return r.admission;
     });
+    progress("interrupted-seeded");
     childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
     if (port.mode === "live") {
       assert.ok(childB.activeGeneration > 0);
@@ -311,19 +352,32 @@ export async function pythonTrees(
     }
     childB = stateNode(await b.command({ op: "tree-state", refresh: true }), childB.nodeId);
     const interrupted = await command(b, childB, "control", { action: "interrupt" });
+    progress("interrupted-command");
     assert.ok(interrupted.node.activeGeneration > childB.activeGeneration);
     assert.ok(childB.taskId);
     await waitTask(childB.taskId, "cancelled");
+    progress("interrupted-task-cancelled");
     const cancelled = await client.jobs.get(held.jobId);
+    progress(`interrupted-job-${cancelled.state}`);
     assert.equal(cancelled.state, "cancelled");
     assert.equal(cancelled.execution, undefined);
     assert.equal((await waitNode(b, gb.node.nodeId, "open")).parentId, childB.nodeId);
+    progress("interrupted-grandchild-open");
+    await port.prepareQualification?.();
+    progress("close-window-ready");
     childA = stateNode(await a.command({ op: "tree-state", refresh: true }), childA.nodeId);
     await command(a, childA, "control", { action: "close" });
-    await waitNode(a, childA.nodeId, "closed");
-    await waitNode(a, ga.node.nodeId, "closed");
-    assert.equal((await waitNode(b, childB.nodeId, "open")).rootId, rootB);
-    await waitNode(b, gb.node.nodeId, "open");
+    progress("owned-branch-close-command");
+    await waitNode(b, childA.nodeId, "closed");
+    await waitNode(b, ga.node.nodeId, "closed");
+    progress("owned-branch-closed");
+    await a.close();
+    a = pythonClient(role);
+    const finalState = await a.command(connect);
+    assert.equal(stateNode(finalState, childB.nodeId).rootId, rootB);
+    assert.equal(stateNode(finalState, childB.nodeId).state, "open");
+    assert.equal(stateNode(finalState, gb.node.nodeId).state, "open");
+    progress("unowned-branch-open");
     return {
       independentStdlibDuplex: true,
       samePrincipal: sa.principalId,

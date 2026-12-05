@@ -61,6 +61,7 @@ export async function publicTreeContext(input: {
   workspace: RecoveryWorkspaceCanary;
   target: BackendRef;
   mode: "local" | "live";
+  prepareQualification?: PublicTreeCanaryPort["prepareQualification"];
   prepareDispatch?: PublicTreeCanaryPort["prepareDispatch"];
   dispatchState?: PublicTreeCanaryPort["dispatchState"];
   releaseLocalCompletion?: PublicTreeCanaryPort["releaseLocalCompletion"];
@@ -68,10 +69,12 @@ export async function publicTreeContext(input: {
   const { installed, roles, agentId, workspace, mode } = input;
   if (mode === "live") {
     assert.equal(new URL(roles.endpoint).protocol, "https:");
+    assert.equal(input.prepareQualification, undefined);
     assert.equal(input.prepareDispatch, undefined);
     assert.equal(input.dispatchState, undefined);
     assert.equal(input.releaseLocalCompletion, undefined);
   } else {
+    assert.ok(input.prepareQualification);
     assert.ok(
       input.prepareDispatch,
       "LOCAL must arm its existing owned faux provider outside the public proof",
@@ -146,6 +149,7 @@ export async function publicTreeContext(input: {
     mode,
     role,
     client,
+    ...(input.prepareQualification ? { prepareQualification: input.prepareQualification } : {}),
     prepareDispatch: input.prepareDispatch ?? (async () => {}),
     ...(input.dispatchState ? { dispatchState: input.dispatchState } : {}),
     ...(input.releaseLocalCompletion
