@@ -286,15 +286,9 @@
       "productTrees": {
         "worker": "54e52f12323edef99999efd8b3aab46977f29e5e",
         "packages": "e4830ba80b5671c79014ad0374a36ae523b88357"
-      },
-      "image": {
-        "sourceCommit": "69d7a888bc891c4c5bd54ad3d1fc78427c604244",
-        "metadataSha256": "e91c51e3e6e02cb445e0e7408e5cf2d0d9441b98889ae6a95938f6b7913c26fc",
-        "builtManifestDigest": "sha256:705df3f10ecdf30e54c862bbd8d067c7eb9faf7e449235373b223fa618b0d7a6",
-        "sourceKitSha256": "cacfbf89c0a283d4d5f8f5447860743beabc31429931e480e914dd0ca47fbfc9"
       }
     },
-    "cohortSha256": "50de2c8052b834146712e7443e614fa327d336c3fb52f0ec24364914036d5102",
+    "cohortSha256": "6d3c0e0cd131df0099295acb5f01ad4cdb178f93ac6d190ba0ab668e7660c51d",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
