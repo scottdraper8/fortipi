@@ -102,20 +102,20 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "b1c689c26bf5cf6b8f3b079ee9865d4ff26a97da",
+        "commit": "84076a7d4b4eba103a3a2d01859606632346ea3b",
         "version": "0.35.0",
         "paths": {
-          "packages/agents": "47a9812d1934f613546a3b9b3cd52bee526ef198b91e78c0adaa3773817e6358",
+          "packages/agents": "ba7f8a647d126c8d3cd0db3062c61fb5fd22076f483b2af91e7a3538ca39ce01",
           "packages/agents/package.json": "50e5ffaa2388aa4716910405a40a2889d7c6d72c6e603183046dc39863373a26",
           "docs/agents/harnesses/pi.md": "7f16d0f749924d52d0c2560a11bee8277bc19e2b7ab623cee10135b214387432"
         },
-        "sha256": "e725c644de4c6676bf2109c99c554401ed946ebe0de5ab030529ec1bc64f007d"
+        "sha256": "858afd1d19d056d8a0ab50c8e5860fc12997cadd801f0cce35d7a48362a15e0b"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-08T11:50:00.000Z",
-      "reviewNote": "Reviewed c28f7784..b1c689c2 across all 32 changed files. Current Agents main adds Google/Gemini pi-ai transport, resume/reconnect handling, empty-segment route rejection and Think media-path sanitization. FortiPi imports PiHarness, Lifecycle, WebSockets and createAI only; it does not import routeAgentRequest, AgentClient, React chat or Think media eviction. PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets, the Pi harness guide and the 0.35.0 manifest are unchanged. Retain exact agents 0.34.0 with Pi/Chord 1.6.0; no model, route, UI or storage behavior is adopted."
+      "reviewedAt": "2026-12-08T14:39:10.428Z",
+      "reviewNote": "Reviewed b1c689c2..84076a7d across all 13 changed files. Current Agents main normalizes leading/trailing client and MCP route prefixes, handles basePath root URLs and documents CORS OPTIONS hook ordering; changes are confined to client, React chat, MCP callback routing, route documentation and tests. FortiPi imports PiHarness, Lifecycle, WebSockets and createAI only; it does not import AgentClient, agentFetch, React chat, routeAgentRequest or MCP client routing. PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets, the Pi harness guide and the 0.35.0 manifest are byte-identical. Retain exact agents 0.34.0 with Pi/Chord 1.6.0; no route, CORS, client, model, UI or storage behavior is adopted."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
@@ -329,14 +329,14 @@
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T11:50:00.000Z",
+        "basisReviewedAt": "2026-12-08T14:39:10.428Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed c28f7784..b1c689c2: Google/Gemini pi-ai transport, resume/reconnect handling, route empty-segment rejection and Think media-path sanitization changed current main. FortiPi imports none of the changed route, React chat or Think paths; PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets and the Pi harness guide are unchanged. No model, route, UI or storage behavior is adopted. Current admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
+        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed b1c689c2..84076a7d: current main normalizes client/MCP route prefixes, handles basePath root URLs and documents CORS OPTIONS hook ordering. FortiPi imports none of the changed AgentClient, agentFetch, React chat, routeAgentRequest or MCP client paths; PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets and the Pi harness guide are byte-identical. No route, CORS, client, model, UI or storage behavior is adopted. Current admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
