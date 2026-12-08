@@ -12469,15 +12469,18 @@
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-05T12:46:12.155Z",
+    "checkedAt": "2026-12-08T02:00:51.717Z",
     "identities": 425,
     "findings": [
       "tar@7.5.23: GHSA-25mm-r35j-6hgm",
+      "tar@7.5.23: GHSA-343g-5v7x-x325",
       "tar@7.5.23: GHSA-3wwj-8j6r-q339",
       "tar@7.5.23: GHSA-4pf9-5fpx-xmr6",
+      "tar@7.5.23: GHSA-5qxq-cgm8-6j7r",
       "tar@7.5.23: GHSA-6wwr-g865-f46r",
       "tar@7.5.23: GHSA-72fp-85cc-g945",
       "tar@7.5.23: GHSA-7c32-79xj-j3jp",
+      "tar@7.5.23: GHSA-9239-v992-p74f",
       "tar@7.5.23: GHSA-98v3-7xjr-fg83",
       "tar@7.5.23: GHSA-9hmx-4f52-v64x",
       "tar@7.5.23: GHSA-ffhw-4r4q-5cwv",
