@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T20:40:36.703Z",
+        "basisReviewedAt": "2026-12-08T22:03:06.035Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 251322fa..b9134c40: all watched runtime packages are byte-identical except pi-env, whose separate p4 SSH-host work adds SSH command construction and fixed trust/identity options. FortiPi imports or pins no pi-env package and adopts no SSH, process, provider, storage, tool or replay behavior. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed b9134c40..8b70ad1e: AI/TUI add optional model rank/label and fuzzy penalties, while Durable permits pi.* input kinds by convention and identifies built-in hook tasks by installed definition. FortiPi adopts none of those model-selection, namespace or hook changes. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T20:40:36.703Z",
+        "basisReviewedAt": "2026-12-08T22:03:06.035Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
