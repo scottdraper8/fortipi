@@ -102,20 +102,20 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "84076a7d4b4eba103a3a2d01859606632346ea3b",
-        "version": "0.35.0",
+        "commit": "8f26a43edbb4ff274a1fbf9f3e7793bee1bf8cee",
+        "version": "0.35.1",
         "paths": {
-          "packages/agents": "ba7f8a647d126c8d3cd0db3062c61fb5fd22076f483b2af91e7a3538ca39ce01",
-          "packages/agents/package.json": "50e5ffaa2388aa4716910405a40a2889d7c6d72c6e603183046dc39863373a26",
+          "packages/agents": "a5269245e5910d6247e5aa6f6ac89f71bfe73f222de648bd6de2ee21d44652ab",
+          "packages/agents/package.json": "40e99832b3bb15ac9c86cc5b3bd1a5fd468cdc935a5e8806fd9beeca6b780eef",
           "docs/agents/harnesses/pi.md": "7f16d0f749924d52d0c2560a11bee8277bc19e2b7ab623cee10135b214387432"
         },
-        "sha256": "858afd1d19d056d8a0ab50c8e5860fc12997cadd801f0cce35d7a48362a15e0b"
+        "sha256": "5801a76ee68a552b5bc12d6d68b40e46e43ced8f2c51bf7f770505de06f98889"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-08T14:39:10.428Z",
-      "reviewNote": "Reviewed b1c689c2..84076a7d across all 13 changed files. Current Agents main normalizes leading/trailing client and MCP route prefixes, handles basePath root URLs and documents CORS OPTIONS hook ordering; changes are confined to client, React chat, MCP callback routing, route documentation and tests. FortiPi imports PiHarness, Lifecycle, WebSockets and createAI only; it does not import AgentClient, agentFetch, React chat, routeAgentRequest or MCP client routing. PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets, the Pi harness guide and the 0.35.0 manifest are byte-identical. Retain exact agents 0.34.0 with Pi/Chord 1.6.0; no route, CORS, client, model, UI or storage behavior is adopted."
+      "reviewedAt": "2026-12-08T16:20:00.000Z",
+      "reviewNote": "Reviewed 84076a7d..8f26a43e across the complete release commit. It removes consumed changesets and publishes agents 0.35.1, ai-chat 0.12.5 and Think 0.25.1 changelogs/manifests for the previously reviewed Gemini transport, Clef decisions, route normalization, chat recovery and Think fixes. No implementation or Pi harness guide changed in this commit. FortiPi retains exact agents 0.34.0 with Pi/Chord 1.6.0 and imports neither the changed client/React/Think surfaces nor the new release; PiHarness, Lifecycle/SQLite, wake, eviction, recovery and WebSockets remain unchanged. No dependency, route, client, model, UI or storage behavior is adopted."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
@@ -329,14 +329,14 @@
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T14:39:10.428Z",
+        "basisReviewedAt": "2026-12-08T16:20:00.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed b1c689c2..84076a7d: current main normalizes client/MCP route prefixes, handles basePath root URLs and documents CORS OPTIONS hook ordering. FortiPi imports none of the changed AgentClient, agentFetch, React chat, routeAgentRequest or MCP client paths; PiHarness, Lifecycle/SQLite, wake, eviction, recovery, WebSockets and the Pi harness guide are byte-identical. No route, CORS, client, model, UI or storage behavior is adopted. Current admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
+        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed 84076a7d..8f26a43e: the release commit publishes agents 0.35.1, ai-chat 0.12.5 and Think 0.25.1 metadata for previously reviewed client, model, route, recovery and Think changes; it changes no implementation or Pi harness guide. FortiPi imports none of the affected client/React/Think paths and does not adopt the new release; PiHarness, Lifecycle/SQLite, wake, eviction, recovery and WebSockets remain unchanged. Current admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
