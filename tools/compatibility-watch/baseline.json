@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "b9134c40f6c22c9c07b26edffd433561e8e7a578",
+        "commit": "8b70ad1eb989377fdf31331bd6a6a05d4703175c",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
-          "packages/ai": "f3dc535bb86d54ab32f59dbd7d8f0a9af539e9b1c9273c7c34e0b0ace545270a",
+          "packages/ai": "15e9e8f50302822b607654793a3d5b2a0c380403599996319b27f3e4f7854720",
           "packages/chord": "c3e5da06771c62bb192d7b174e737d0eff6cc9be5180408af1638d8fa1fb1e2b",
           "packages/codemode": "e2d9988bd48e520acf70d88a7cc0faf1f5d5e6813c9bfb38056cbb6799131026",
-          "packages/durable": "af27ae0e2fffcb1a5dda984ac5c52f1fc51cc1c7ff136e49aff42cb841450ee6",
+          "packages/durable": "47cc060c89647bb48fc30a83f6bd6849676b60483fc0a63e1d8d9d13e5cdca9f",
           "packages/env": "05f7116bc46297f645396a329545674f584c8a26b048402017de17c022381805",
           "packages/mcp": "4eb9aba59ffa84fc2312b4d0d96787ecce23cfbc3d156df292368a41d2a8810f",
           "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
           "packages/telemetry": "c6ac98b0c33b1baf3c8f91c8216001ad018f402d58db8a18334d1b01681d2019",
-          "packages/tui": "28f7478cadfb57ba1f8f8b03fc36f41607e5562553a32974b6434a0aa0780e9a",
+          "packages/tui": "e1253192bb818523df36c19a2d121cf579e353769f88e374a47c7f3bcfe8811e",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "0e04ece31167e94c2975e4f75d31c30a09763e490712b5565c423ea131c37875"
+        "sha256": "c56bcd8a47d2721b2d789d2f71fadc79b1e1338f95317339247ee898d725ef0f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-08T20:40:36.703Z",
-      "reviewNote": "Reviewed 251322fa..b9134c40 across all ten commits and every watched Pi tree. Agent, AI, Chord, Codemode, Durable, MCP, Schema, Telemetry, TUI and Durable package metadata are byte-identical; only packages/env changes, adding SSH command construction, fixed host-key/identity options, and tests for the separate p4 SSH-host feature. FortiPi retains exact Pi/Chord 1.6.0 and does not import or pin pi-env, so no runtime, provider, storage, tool, replay, SSH or process behavior is adopted."
+      "reviewedAt": "2026-12-08T22:03:06.035Z",
+      "reviewNote": "Reviewed b9134c40..8b70ad1e across all six commits and every watched Pi tree. Agent, Chord, Codemode, Env, MCP, Schema, Telemetry and Durable package metadata are unchanged. AI/TUI add optional model rank/label and fuzzy penalties for llama.cpp selection. Durable permits pi.* input kinds by convention and blocks hook-launched built-ins by installed task identity rather than prefix. FortiPi retains exact Pi/Chord 1.6.0, so no model-selection, namespace, hook, runtime, provider, storage or replay behavior is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -199,16 +199,16 @@
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
       "snapshot": {
-        "commit": "efe9d4f9042f73c46217a1810ea246d625d670c1",
-        "version": "v12.26.0",
-        "sha256": "59275832378c6ba2bcaba622e47d1a549c76170f3c327570c4041668d1bde1c9",
+        "commit": "cb96b2d49cf10cef666a7b0e83b28ee8d2a82889",
+        "version": "v12.28.0",
+        "sha256": "dcba21776cc0d44884e17234576e839bb97086f636463a396176427bac9a7b75",
         "paths": {}
       },
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-03T11:50:00.000Z",
-      "reviewNote": "Reviewed stable12.26.0 releaseefe9d4f. Security changes hard-code the platform shell for lifecycle scripts, align malformed tar termination with npm and sanitize human pnpm-view metadata; install/node-gyp, filtered lock, package-manager switching and workspace fixes also land. The exact reviewed graph has no dependency-provided sh command, malformed retained tarball or pnpm-view automation, and lifecycle/build scripts remain allowlisted with strict trust/release-age controls. Aqua tools, split supportedArchitectures and sideEffectsCache keys are unadopted. Retain exact installed12.25.1 for the authenticated candidate cohort rather than changing the manager during acceptance; this is a bounded non-adoption review, not a claim that12.25.1 has every12.26 hardening. Three-platform/current-candidate and publication gates remain."
+      "reviewedAt": "2026-12-08T22:03:06.035Z",
+      "reviewNote": "Reviewed efe9d4f9..cb96b2d4 across all 76 commits and releases 12.27.0 through 12.28.0. Movement covers tool registries, platform selectors, overrides/peer resolution, tar/node-gyp, publish/OIDC diagnostics, pack/SBOM, stale-override memory bounds, registry integrity handling, Windows/MSYS shims, serde_json advisories, release packaging and CI. FortiPi retains the authenticated native pnpm 12.25.1 binary, exact lock and reviewed patches; no resolver, lockfile, pack, publish, trust, lifecycle, shim or dependency behavior is adopted. The node-gyp tar 7 exception remains governed until the installed compatible upstream changes."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
