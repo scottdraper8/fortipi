@@ -547,11 +547,12 @@ export function assertCandidateImageMetadata(
   bytes: Uint8Array,
 ): void {
   const metadata = object(JSON.parse(Buffer.from(bytes).toString()));
-  assert.equal(
-    candidate.image.sourceCommit,
-    candidate.sourceCommit,
-    "Candidate image source differs",
-  );
+  if (candidate.publishable)
+    assert.equal(
+      candidate.image.sourceCommit,
+      candidate.sourceCommit,
+      "Publishable candidate image source differs",
+    );
   assert.equal(
     candidate.image.metadataSha256,
     sha256(bytes),

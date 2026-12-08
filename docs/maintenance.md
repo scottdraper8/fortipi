@@ -133,7 +133,9 @@ exact pins and archives, declared patches, both locks, current product trees and
 reviewed image inputs. The candidate separately binds the authenticated final
 image metadata and source kit from the qualified image producer; source-bound
 image outputs cannot be part of a source-committed compatibility fixed point.
-The other twelve references—five Cloudflare policy/flag sources and seven
+A nonpublishable PR merge candidate may exercise a qualified head image, but only
+a publishable candidate requires and authorizes the identical final source/image
+commit. The other twelve references—five Cloudflare policy/flag sources and seven
 latest-release sources—must be freshly unchanged. Future main is neither
 installed code nor a blanket safety claim.
 

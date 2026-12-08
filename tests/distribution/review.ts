@@ -11,6 +11,7 @@ import {
 import { verifySourceKit } from "../../scripts/image-source-distribution.ts";
 import { type CandidateReadContext, loadCandidate } from "../../scripts/prepare-release.ts";
 import {
+  assertCandidateImageMetadata,
   freshness,
   object,
   readJson,
@@ -93,21 +94,12 @@ export async function compatibilityReview(path: string, context?: CandidateReadC
     resolve(dirname(resolve(path)), "image/image-metadata.json"),
     8_000_000,
   );
-  assert.equal(sha256(imageMetadata), candidate.image.metadataSha256);
+  assertCandidateImageMetadata(candidate, imageMetadata);
   const advisoryReview = await regularBytes(
     resolve(dirname(resolve(path)), "supply-chain/advisory-review.json"),
     1_000_000,
   );
   assert.equal(candidate.hashes.lock, sha256(await regularBytes(resolve(root, "pnpm-lock.yaml"))));
-  const image = object(
-    object(await readJson(resolve(root, "tools/compatibility-watch/baseline.json")))
-      .releaseReference,
-  ).cohort;
-  for (const key of ["sourceCommit", "metadataSha256", "builtManifestDigest", "sourceKitSha256"])
-    assert.equal(
-      candidate.image[key as keyof typeof candidate.image],
-      object(object(image).image)[key],
-    );
   const report = await validateReleaseReport(
     root,
     JSON.parse(bytes.toString()),

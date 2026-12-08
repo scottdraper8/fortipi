@@ -116,8 +116,13 @@ test("candidate image identity matches authenticated metadata", () => {
   for (const mutate of mutations) {
     const changed = structuredClone(c);
     mutate(changed);
-    assert.throws(() => assertCandidateImageMetadata(changed, metadata), /Candidate image/);
+    assert.throws(() => assertCandidateImageMetadata(changed, metadata), /candidate image/i);
   }
+  const synthetic = structuredClone(c);
+  synthetic.scope = SYNTHETIC_SCOPE;
+  synthetic.publishable = false;
+  synthetic.sourceCommit = "b".repeat(40);
+  assert.doesNotThrow(() => assertCandidateImageMetadata(synthetic, metadata));
 });
 
 test("evidence origin binds the actual workflow/job and synthetic observations cannot authorize a privileged gate", async () => {
