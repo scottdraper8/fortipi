@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "8b70ad1eb989377fdf31331bd6a6a05d4703175c",
+        "commit": "47bca3d7832386010c73952d5904da6e71d2e1b4",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
           "packages/ai": "15e9e8f50302822b607654793a3d5b2a0c380403599996319b27f3e4f7854720",
           "packages/chord": "c3e5da06771c62bb192d7b174e737d0eff6cc9be5180408af1638d8fa1fb1e2b",
           "packages/codemode": "e2d9988bd48e520acf70d88a7cc0faf1f5d5e6813c9bfb38056cbb6799131026",
-          "packages/durable": "47cc060c89647bb48fc30a83f6bd6849676b60483fc0a63e1d8d9d13e5cdca9f",
+          "packages/durable": "1be09a46c7e8da6a3aae13a021def9df0440a3ab85110d082c74b50741b0df5f",
           "packages/env": "05f7116bc46297f645396a329545674f584c8a26b048402017de17c022381805",
           "packages/mcp": "4eb9aba59ffa84fc2312b4d0d96787ecce23cfbc3d156df292368a41d2a8810f",
           "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
@@ -135,7 +135,7 @@
           "packages/tui": "e1253192bb818523df36c19a2d121cf579e353769f88e374a47c7f3bcfe8811e",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "c56bcd8a47d2721b2d789d2f71fadc79b1e1338f95317339247ee898d725ef0f"
+        "sha256": "46fefe0a219509343f9c6b8ecffd146e26a2728243e0dd4c85cd003bec5ad7e4"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-08T22:03:06.035Z",
-      "reviewNote": "Reviewed b9134c40..8b70ad1e across all six commits and every watched Pi tree. Agent, Chord, Codemode, Env, MCP, Schema, Telemetry and Durable package metadata are unchanged. AI/TUI add optional model rank/label and fuzzy penalties for llama.cpp selection. Durable permits pi.* input kinds by convention and blocks hook-launched built-ins by installed task identity rather than prefix. FortiPi retains exact Pi/Chord 1.6.0, so no model-selection, namespace, hook, runtime, provider, storage or replay behavior is adopted."
+      "reviewedAt": "2026-12-08T23:29:25.964Z",
+      "reviewNote": "Reviewed 8b70ad1e..47bca3d7 across all seven commits and every watched Pi tree. Only Durable changes: prompt/tool deltas now use one minimal pi.system entry, preserve existing section/tool positions until the next full baseline, and use pi-ai getToolStateChanges; compaction accounting and tests follow that representation. Other watched packages are byte-identical. FortiPi retains exact Pi/Chord 1.6.0, so no prompt-cache, tool-order, compaction, runtime, provider, storage or replay behavior is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "76cde5665573d0089801c0bc734e18d5688ff847",
-        "version": "4.172.0",
+        "commit": "cc229b0ee4c8291249d47fd111cef2e455b6a136",
+        "version": "4.172.1",
         "paths": {
-          "packages/wrangler": "973a629197157d09d13c61961230831b2a7f3b00911833273c1c2080e018b307",
-          "packages/wrangler/package.json": "73f8da3536814524dcd2d88078b0b8388e43dcc2efaa3f9d5820a4eac4f58b7a"
+          "packages/wrangler": "d04ff0f3598ecdb7e09f9904e590e6742df6b5e54b8d1a0f4a631e5833521ba3",
+          "packages/wrangler/package.json": "dd159bada716051e215e69585aad1864bf3e09d002e6f729b648c73d0e99d4cd"
         },
-        "sha256": "97cc995b919717679ffa7e38eb8325465beddd4cfc42381ce351f047241f41a4"
+        "sha256": "fa452014386308f2b111bfed1cc17e3b16b6b787ee722d116d1b8772897b4ccc"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
       },
-      "reviewedAt": "2026-12-08T20:40:36.703Z",
-      "reviewNote": "Reviewed d45921ea..76cde566 and Wrangler 4.172.0 across all five commits. The watched Wrangler implementation is byte-identical: only packages/wrangler/CHANGELOG.md and package.json change for the release. Other SDK movement affects config JSDoc/types, cf migrate guidance, scaffolding and dependency release metadata outside the watched Wrangler tree. FortiPi retains exact Wrangler 4.168.0 and its locked runtime graph; no config, deployment, scaffolding, binding or dependency behavior is adopted."
+      "reviewedAt": "2026-12-08T23:29:25.964Z",
+      "reviewNote": "Reviewed 76cde566..cc229b0e and Wrangler 4.172.1. Remote preview now authenticates in-process fetches and rejects browser-origin, rebound-host and nonlocal requests before attaching developer preview credentials; tests cover the validation. FortiPi retains exact Wrangler 4.168.0 and uses local test/deployment paths under its own origin, credential and network controls, so no remote-preview, request-validation, proxy, deployment or dependency behavior is adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
