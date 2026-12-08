@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "a0773e1615ca824dc14e5b26a103950fa566cd90",
+        "commit": "04701229ade7698c6a0f7707373afcfc7fe75328",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "6e20bf91c41e1c04844cfed185f549ea5d28940443b3c1568a77eec24f291bba",
+          "src/content/docs/workers/platform": "fcaadfcd698702886982b892df36df937f258b23d2016eed1c9953e771024a0f",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "f1e89d733b166f26d6cb008497f7ef2afdf3778b8868850e0876d40a34f88447"
+        "sha256": "651897a09ead0c587e47c129c44d3423c81672ddeb25a7f1c8d7e34e6a5602b4"
       },
       "pins": {},
-      "reviewedAt": "2026-12-08T12:14:36.000Z",
-      "reviewNote": "Reviewed 703837a9..a0773e16 across the complete watched Workers policy tree. The sole changed file documents Deploy to Cloudflare button behavior for repositories using the new cf CLI: project detection, fixed setup commands, binding creation and secret-prompt limitations. The request-body, wall-time and compute partials and all other platform files are byte-identical. FortiPi deploys exact installed Wrangler bytes through its protected workflow, not repository deploy buttons or cf, so no Free/Paid limit, pricing, compatibility-date, secret, binding or deployment behavior is adopted."
+      "reviewedAt": "2026-12-08T15:02:05.000Z",
+      "reviewNote": "Reviewed a0773e16..04701229 across the complete watched Workers policy tree. The only watched change is platform/pricing.mdx: R2 Standard storage rises from $0.015 to $0.0185 per GB-month on January 1, 2027, with existing pay-as-you-go subscriptions moving March 15, 2027; the 10 GB-month Free allowance, operation prices, no-egress charge, request-body limits, wall-time limits and compute limits are unchanged. FortiPi declares no R2 binding and does not depend on paid R2 storage, so no binding, plan, budget, admission or deployment behavior changes."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
