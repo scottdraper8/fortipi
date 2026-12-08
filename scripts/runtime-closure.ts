@@ -576,8 +576,9 @@ export async function createRuntimeLayout(
     await verifyPnpmExecutable(pnpm, env);
     // Deployment's credential-free environment must use the same content store
     // as the frozen source install. Host pnpm/XDG configuration is not inherited.
-    // Store metadata locates cached bytes only; inspectRuntimeLayout still
-    // authenticates every deployed member against the reviewed closure.
+    // collectRuntimeClosure already authenticates the exact lock, review and
+    // archives, so pnpm may trust that lock while materializing it offline.
+    // inspectRuntimeLayout then authenticates every deployed member again.
     const modules = parseAllDocuments(
       await readFile(resolve(source.root, "node_modules/.modules.yaml"), "utf8"),
     );
@@ -604,6 +605,7 @@ export async function createRuntimeLayout(
         "deploy",
         "--ignore-scripts",
         "--offline",
+        "--trust-lockfile",
         destination,
       ],
       { cwd: source.root, env, timeout: 120_000, maxBuffer: 1024 * 1024 },
