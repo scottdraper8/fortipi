@@ -20,6 +20,7 @@ import {
   assessReleaseReport,
   compatibilityDetail,
   immutablePolicyInputs,
+  releaseBasis,
   releaseHash,
   validateReleaseReport,
 } from "./release.ts";
@@ -130,6 +131,30 @@ test("required current references, source bindings, fresh evidence and detail2 r
     { ...detail, pass: true },
   ])
     assert.throws(() => assertCompatibilityDetail(bad, report, bytes, candidate));
+});
+
+test("source-bound image outputs do not create a compatibility fixed point", async () => {
+  const { basis } = await controlledCompatibility(root);
+  const metadata = JSON.parse(
+    await readFile(resolve(root, "apps/worker/dist/container/image-metadata.json"), "utf8"),
+  );
+  const changed = {
+    ...metadata,
+    sourceCommit: "f".repeat(40),
+    sourceKitSha256: "1".repeat(64),
+    builtManifestDigest: `sha256:${"2".repeat(64)}`,
+  };
+  const changedBasis = await releaseBasis(
+    root,
+    basis.sourceCommit,
+    Buffer.from(JSON.stringify(changed)),
+  );
+  assert.deepEqual(changedBasis.cohort, basis.cohort);
+  assert.equal(changedBasis.cohortSha256, basis.cohortSha256);
+  changed.computerSource = "0".repeat(40);
+  await assert.rejects(
+    releaseBasis(root, basis.sourceCommit, Buffer.from(JSON.stringify(changed))),
+  );
 });
 
 test("lawful maturity and review metadata preserve byte identity, never raw enforcement bindings", async () => {

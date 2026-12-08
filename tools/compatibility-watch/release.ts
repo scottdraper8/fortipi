@@ -129,7 +129,7 @@ export function immutablePolicyInputs(workspaceBytes: Uint8Array, policyBytes: U
   };
 }
 
-/** Current trusted source and existing archive/patch/image facts; no new resolver or authority. */
+/** Current trusted source and reviewed archive, patch and image-input facts. */
 export async function releaseBasis(
   root: string,
   sourceCommit: string,
@@ -190,12 +190,6 @@ export async function releaseBasis(
     productTrees: {
       worker: await git("rev-parse", `${sourceCommit}:apps/worker`),
       packages: await git("rev-parse", `${sourceCommit}:packages`),
-    },
-    image: {
-      sourceCommit: metadata.sourceCommit,
-      metadataSha256: bytesHash(metadataBytes),
-      builtManifestDigest: metadata.builtManifestDigest,
-      sourceKitSha256: metadata.sourceKitSha256,
     },
   };
   const sourceFacts = {} as ReleaseBasis["sourceFacts"],

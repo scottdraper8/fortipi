@@ -286,15 +286,9 @@
       "productTrees": {
         "worker": "54e52f12323edef99999efd8b3aab46977f29e5e",
         "packages": "e4830ba80b5671c79014ad0374a36ae523b88357"
-      },
-      "image": {
-        "sourceCommit": "69d7a888bc891c4c5bd54ad3d1fc78427c604244",
-        "metadataSha256": "e91c51e3e6e02cb445e0e7408e5cf2d0d9441b98889ae6a95938f6b7913c26fc",
-        "builtManifestDigest": "sha256:705df3f10ecdf30e54c862bbd8d067c7eb9faf7e449235373b223fa618b0d7a6",
-        "sourceKitSha256": "cacfbf89c0a283d4d5f8f5447860743beabc31429931e480e914dd0ca47fbfc9"
       }
     },
-    "cohortSha256": "50de2c8052b834146712e7443e614fa327d336c3fb52f0ec24364914036d5102",
+    "cohortSha256": "6d3c0e0cd131df0099295acb5f01ad4cdb178f93ac6d190ba0ab668e7660c51d",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
@@ -358,7 +352,7 @@
             "sha256": "2df412cef0d8359ce190e34d5f0962209019667af393b7703c3f93aa7f4ce27a"
           }
         ],
-        "limitation": "Computer/FUSE cohort ACK: exact Computer0.11.4 client archive/source facts and the authenticated matching image remain unchanged. Reviewed upstream tipbb6557b is same-version unreleased main: experimental codemode objects/errors/iterables, abort and retained reattach behavior, remote-exec protocol2 and a computerd ws^8.23.0 manifest update. FortiPi does not mix that client/protocol/daemon with published0.11.4 and retains its exact authenticated runtime cohort. Rootful/rootless image proof must pass for the final source. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance and deployed workspace continuity remain release gates."
+        "limitation": "Computer/FUSE cohort ACK: exact Computer0.11.4 client archive/source facts and reviewed image inputs remain unchanged. Reviewed upstream tipbb6557b is same-version unreleased main: experimental codemode objects/errors/iterables, abort and retained reattach behavior, remote-exec protocol2 and a computerd ws^8.23.0 manifest update. FortiPi does not mix that client/protocol/daemon with published0.11.4. Rootful/rootless proof and the candidate independently authenticate the exact final image metadata, source kit and runtime cohort for the final source. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance and deployed workspace continuity remain release gates."
       },
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
