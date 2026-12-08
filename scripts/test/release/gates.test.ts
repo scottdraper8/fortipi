@@ -39,6 +39,7 @@ import {
 import {
   type ArtifactReference,
   assertActualFreeDeployment,
+  assertCandidateImageMetadata,
   assertDeployment,
   assertGate,
   assertSyntheticLocalGate,
@@ -82,6 +83,42 @@ import {
   temporary,
   workflow,
 } from "./fixtures.ts";
+
+test("candidate image identity matches authenticated metadata", () => {
+  const c = candidate();
+  const metadata = Buffer.from(
+    `${canonicalJson({
+      sourceCommit: c.image.sourceCommit,
+      imageId: c.image.imageId,
+      builtManifestDigest: c.image.builtManifestDigest,
+      sourceKitSha256: c.image.sourceKitSha256,
+    })}\n`,
+  );
+  c.image.metadataSha256 = sha256(metadata);
+  assert.doesNotThrow(() => assertCandidateImageMetadata(c, metadata));
+  const mutations: ((value: typeof c) => void)[] = [
+    (value) => {
+      value.image.sourceCommit = "b".repeat(40);
+    },
+    (value) => {
+      value.image.metadataSha256 = "0".repeat(64);
+    },
+    (value) => {
+      value.image.imageId = `sha256:${"0".repeat(64)}`;
+    },
+    (value) => {
+      value.image.builtManifestDigest = `sha256:${"0".repeat(64)}`;
+    },
+    (value) => {
+      value.image.sourceKitSha256 = "0".repeat(64);
+    },
+  ];
+  for (const mutate of mutations) {
+    const changed = structuredClone(c);
+    mutate(changed);
+    assert.throws(() => assertCandidateImageMetadata(changed, metadata), /Candidate image/);
+  }
+});
 
 test("evidence origin binds the actual workflow/job and synthetic observations cannot authorize a privileged gate", async () => {
   const keys = [
@@ -1002,7 +1039,22 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
   c.sourceCommit = source;
   c.hashes.lock = String(basis.cohort.rootLock);
   c.hashes.toolchainPolicy = basis.validationInputs.sourcePolicySha256;
-  c.image = { ...c.image, ...object(basis.cohort.image) };
+  const authenticatedImage = object(
+    JSON.parse(
+      (
+        await regularBytes(resolve(repository, "apps/worker/dist/container/image-metadata.json"))
+      ).toString(),
+    ),
+  );
+  authenticatedImage.sourceCommit = source;
+  const imageMetadata = Buffer.from(`${canonicalJson(authenticatedImage)}\n`);
+  c.image = {
+    sourceCommit: source,
+    metadataSha256: sha256(imageMetadata),
+    imageId: string(authenticatedImage.imageId),
+    builtManifestDigest: string(authenticatedImage.builtManifestDigest),
+    sourceKitSha256: string(authenticatedImage.sourceKitSha256),
+  };
   const compatibilityBytes = Buffer.from(`${canonicalJson(report)}\n`);
   c.files.push({
     path: "compatibility.json",
@@ -1010,9 +1062,6 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
     mode: 0o600,
     sha256: sha256(compatibilityBytes),
   });
-  const imageMetadata = await regularBytes(
-    resolve(repository, "apps/worker/dist/container/image-metadata.json"),
-  );
   c.files.push({
     path: "image/image-metadata.json",
     size: imageMetadata.length,

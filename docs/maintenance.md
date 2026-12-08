@@ -130,9 +130,12 @@ exit code in a format2 report. The scheduled/manual full-watch command above kee
 its honest nonzero alerts; PR mode supplies no installed-release authority.
 Four source-committed installed references (Pi, Agents, Computer, Wrangler) bind
 exact pins and archives, declared patches, both locks, current product trees and
-the retained image identity. The other twelve references—five
-Cloudflare policy/flag sources and seven latest-release sources—must be freshly
-unchanged. Future main is neither installed code nor a blanket safety claim.
+reviewed image inputs. The candidate separately binds the authenticated final
+image metadata and source kit from the qualified image producer; source-bound
+image outputs cannot be part of a source-committed compatibility fixed point.
+The other twelve references—five Cloudflare policy/flag sources and seven
+latest-release sources—must be freshly unchanged. Future main is neither
+installed code nor a blanket safety claim.
 
 A reviewed installed reference records its immutable primary byte identities,
 semantic review time, current-impact disposition and limits. Equal bytes with
@@ -147,8 +150,11 @@ excluded from immutable identity projections. Complete current workspace and
 source-policy hashes remain validation inputs; normal pins, exact age-review
 validation, SRI/signature/lifecycle/patch/license and fresh advisory enforcement
 still run.
-A lock, archive, patch, image or coarse Worker/packages tree change invalidates
-the source reference. It needs normal review, never a copied timestamp.
+A lock, archive, patch, image input or coarse Worker/packages tree change
+invalidates the source reference. A final image-output identity change instead
+requires a newly authenticated image proof and candidate; it cannot reuse or be
+relabelled as prior output. Both paths require normal review, never a copied
+timestamp.
 
 Runtime pins belong to the Worker/CLI manifests and frozen lock; coordinate their
 runtime guards and review a new release cohort when those inputs change. Active

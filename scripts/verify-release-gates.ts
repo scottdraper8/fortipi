@@ -542,6 +542,24 @@ export function assertCandidate(value: unknown): asserts value is CandidateManif
     "Missing SBOM/source delivery",
   );
 }
+export function assertCandidateImageMetadata(
+  candidate: CandidateManifest,
+  bytes: Uint8Array,
+): void {
+  const metadata = object(JSON.parse(Buffer.from(bytes).toString()));
+  assert.equal(
+    candidate.image.sourceCommit,
+    candidate.sourceCommit,
+    "Candidate image source differs",
+  );
+  assert.equal(
+    candidate.image.metadataSha256,
+    sha256(bytes),
+    "Candidate image metadata hash differs",
+  );
+  for (const key of ["sourceCommit", "imageId", "builtManifestDigest", "sourceKitSha256"] as const)
+    assert.equal(candidate.image[key], string(metadata[key]), `Candidate image ${key} differs`);
+}
 export function assertProducer(value: unknown, trusted = true): asserts value is Producer {
   const p = object(value);
   closed(p, ["workflowPath", "workflowSha256", "workflowId", "runId", "runAttempt"]);
@@ -1181,10 +1199,10 @@ export async function readCompatibilityGate(
   assert.ok(
     imageMetadata &&
       imageMetadata.length === imageRecord.size &&
-      sha256(imageMetadata) === imageRecord.sha256 &&
-      sha256(imageMetadata) === candidate.image.metadataSha256,
+      sha256(imageMetadata) === imageRecord.sha256,
     "Authenticated candidate image metadata differs",
   );
+  assertCandidateImageMetadata(candidate, imageMetadata);
   const advisoryRecord = candidate.files.find(
     (f) => f.path === "supply-chain/advisory-review.json",
   );
@@ -1207,11 +1225,6 @@ export async function readCompatibilityGate(
   );
   const cohort = object(object(baseline.releaseReference).cohort);
   assert.equal(cohort.rootLock, candidate.hashes.lock);
-  for (const key of ["sourceCommit", "metadataSha256", "builtManifestDigest", "sourceKitSha256"])
-    assert.equal(
-      candidate.image[key as keyof CandidateManifest["image"]],
-      object(cohort.image)[key],
-    );
   const report = await validateReleaseReport(
     repository,
     JSON.parse(bytes.toString()),
