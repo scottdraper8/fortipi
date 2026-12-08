@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "703837a92cb018ef87a89661d84520f80f3bce5b",
+        "commit": "a0773e1615ca824dc14e5b26a103950fa566cd90",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "c1f757a122f1b0d0e0aa1e26a925889cd99e498d41c886db025eaf66ae8063d9",
+          "src/content/docs/workers/platform": "6e20bf91c41e1c04844cfed185f549ea5d28940443b3c1568a77eec24f291bba",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "cec539300c2c35b5cded4ac503274d8af2ef7df056a6701a2841dab96a619f7b"
+        "sha256": "f1e89d733b166f26d6cb008497f7ef2afdf3778b8868850e0876d40a34f88447"
       },
       "pins": {},
-      "reviewedAt": "2026-12-03T14:00:00.000Z",
-      "reviewNote": "Reviewed003c417c..703837a with complete watched-path tree identities. Of 13 Workers platform files, only pricing.mdx changes: its Workers Logs note replaces the old logs billing-example link with the Observability pricing example. The three monitored request-body, wall-time and compute partials are byte-identical. No Free/Paid limit, price, route, deployment, retention, Durable Object or configuration rule changes. Existing conservative Free defaults, unknown account headroom, paid gates and exact deployment verification remain. Documentation link acknowledgment only; no package, plan, configuration or release approval."
+      "reviewedAt": "2026-12-08T12:14:36.000Z",
+      "reviewNote": "Reviewed 703837a9..a0773e16 across the complete watched Workers policy tree. The sole changed file documents Deploy to Cloudflare button behavior for repositories using the new cf CLI: project detection, fixed setup commands, binding creation and secret-prompt limitations. The request-body, wall-time and compute partials and all other platform files are byte-identical. FortiPi deploys exact installed Wrangler bytes through its protected workflow, not repository deploy buttons or cf, so no Free/Paid limit, pricing, compatibility-date, secret, binding or deployment behavior is adopted."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
