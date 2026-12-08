@@ -17,6 +17,8 @@ import { operationDigest } from "fortipi-contract";
 import type { Admission, Conversations } from "../agent/conversations.js";
 import type { Projection } from "../agent/projection.js";
 import { repairRetryAt } from "../agent/repair-retry.js";
+import type { Subagents } from "../agent/subagents.js";
+import { assertTreeTurn, treeLineage } from "../agent/tree-state.js";
 import { check, digest, resourceId, ServiceError, same, scope, unwrap } from "../api/common.js";
 import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
@@ -105,6 +107,32 @@ const contextParameters = {
 const validContext = new Ajv({ strict: true }).compile<
   Omit<D.ToolContextRequest, "agentId" | "conversationId">
 >(contextParameters);
+const treeParameters = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    action: {
+      type: "string",
+      enum: ["launch", "queue", "steer", "status", "interrupt", "close", "reply"],
+    },
+    nodeId: { type: "string", maxLength: 128 },
+    content: { type: "string", maxLength: 65536 },
+    pendingRequestId: { type: "string", maxLength: 128 },
+    expectedVersion: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    reply: { type: "string", enum: ["approve", "reject", "resume", "next-submit"] },
+    title: { type: "string", maxLength: 256 },
+  },
+  required: ["action"],
+} as const;
+const validTree = new Ajv({ strict: false }).compile<{
+  action: string;
+  nodeId?: string;
+  content?: string;
+  title?: string;
+  pendingRequestId?: string;
+  expectedVersion?: number;
+  reply?: D.TreeReply["reply"];
+}>(treeParameters);
 interface DispatchResult {
   output: string;
   isError: boolean;
@@ -122,12 +150,14 @@ interface Intent {
   taskId: string;
   /** Resolved once, before child creation. Older retained intents recover it from their existing job. */
   target?: D.BackendRef;
+  nativeGeneration?: number;
 }
 export function buildRegistry(deps: {
   jobs: Jobs;
   dispatch: Dispatch;
   projection: Projection;
   conversations: Conversations;
+  subagents: Subagents;
   env: Env;
   dispatchReady?: (task: DispatchTask) => void;
 }) {
@@ -294,6 +324,9 @@ export function buildRegistry(deps: {
           auth: owner.auth,
           conversationId: owner.conversationId,
           taskId: owner.taskId,
+          ...(owner.nativeGeneration === undefined
+            ? {}
+            : { nativeGeneration: owner.nativeGeneration }),
         };
         const candidate = intent;
         intent = await jobs.store.transaction(async (tx) => {
@@ -443,6 +476,14 @@ export function buildRegistry(deps: {
       };
       if (!existing) {
         await jobs.authority.physical.beforeGrowth(auth, resources);
+        await jobs.authority.operation(
+          auth,
+          intent.conversationId,
+          intent.operationId,
+          intent.conversationId,
+          "jobs.dispatch",
+          intent.auth,
+        );
         const capacity = unwrap(
           await jobs.authority.control.reserveCapacity(auth, {
             operationId: intent.operationId,
@@ -535,6 +576,9 @@ export function buildRegistry(deps: {
           intent.deadline,
           {
             baseManifestHash: binding.manifestHash,
+            ...(intent.nativeGeneration === undefined
+              ? {}
+              : { treeNativeRun: intent.nativeGeneration }),
             ...(binding.config.kind === "local"
               ? { rootBindingId: binding.config.rootBindingId }
               : {}),
@@ -571,9 +615,119 @@ export function buildRegistry(deps: {
     },
   });
   const registry = createRegistry();
+  const treeTool = defineTool({
+    name: "fortipi_subagent",
+    description:
+      "Manage this durable parent's descendants through the same authorized protocol as public clients. Launch does not wait for child completion. Queue, steer, inspect, interrupt or close only this subtree. Child feedback is delivered durably; client or parent-turn interruption does not close children.",
+    parameters: treeParameters,
+    replay: "safe",
+    execute: async (input, api, context) => {
+      check(validTree(input), "invalid_request", "Invalid subagent input");
+      const owner = await initiatingAdmission(api, context, conversations);
+      const auth = { ...owner.auth, deadline: Date.now() + 30000 };
+      const parent = await deps.subagents.ensure(auth, owner.conversationId);
+      await deps.subagents.refresh(parent.node.nodeId);
+      context.abortSignal?.throwIfAborted();
+      const target = typeof input.nodeId === "string" ? input.nodeId : owner.conversationId;
+      check(
+        (await treeLineage(jobs.store, target)).some((p) => p.node.nodeId === owner.conversationId),
+        "unauthorized",
+        "Native caller cannot manage another subtree",
+      );
+      const node = await deps.subagents.refresh(target);
+      check(owner.nativeGeneration !== undefined, "unauthorized", "Native generation unavailable");
+      const initiator = {
+        nodeId: owner.conversationId,
+        nativeRun: owner.nativeGeneration,
+        checkAbort: () => context.abortSignal?.throwIfAborted(),
+      };
+      const source = `tree-tool:${api.conversationId}:${api.taskId}`;
+      const fingerprint = await digest(input);
+      const stable = await jobs.store.once("tree-tool", source, input, async () => ({
+        requestId: resourceId("m", jobs.authority.agentId),
+        digest: fingerprint,
+        generation: node.node.generation,
+        activeGeneration: node.node.activeGeneration,
+      }));
+      check(stable.digest === fingerprint, "conflict", "Native delegation arguments changed");
+      let value: D.TreeReceipt | D.TreeSnapshot;
+      if (input.action === "status")
+        value = await deps.subagents.snapshot(auth, target, { limit: 100 });
+      else {
+        const expected = {
+          requestId: stable.requestId,
+          expectedGeneration: stable.generation,
+          expectedActiveGeneration: stable.activeGeneration,
+        };
+        if (input.action === "launch")
+          value = await deps.subagents.request(
+            auth,
+            target,
+            "launch",
+            {
+              requestId: stable.requestId,
+              expectedGeneration: stable.generation,
+              title: typeof input.title === "string" && input.title ? input.title : "Subagent",
+            },
+            initiator,
+          );
+        else if (input.action === "queue" || input.action === "steer") {
+          check(
+            typeof input.content === "string" && input.content.length > 0,
+            "invalid_request",
+            "Subagent input required",
+          );
+          value = await deps.subagents.request(
+            auth,
+            target,
+            "input",
+            {
+              ...expected,
+              mode: input.action === "queue" ? "queue" : "steer",
+              content: input.content,
+            },
+            initiator,
+          );
+        } else if (input.action === "reply") {
+          check(
+            input.pendingRequestId && input.expectedVersion !== undefined && input.reply,
+            "invalid_request",
+            "Typed pending reply required",
+          );
+          value = await deps.subagents.request(
+            auth,
+            target,
+            "reply",
+            {
+              ...expected,
+              pendingRequestId: input.pendingRequestId,
+              expectedVersion: input.expectedVersion,
+              reply: input.reply,
+              content: input.content ?? "",
+            },
+            initiator,
+          );
+        } else {
+          check(
+            input.action === "interrupt" || input.action === "close",
+            "invalid_request",
+            "Unknown delegation action",
+          );
+          value = await deps.subagents.request(
+            auth,
+            target,
+            "control",
+            { ...expected, action: input.action },
+            initiator,
+          );
+        }
+      }
+      return { output: [{ type: "text" as const, text: JSON.stringify(value) }] };
+    },
+  });
   registry.install({
     name: "fortipi",
-    tools: [contextTool, tool],
+    tools: [contextTool, tool, treeTool],
     tasks: [dispatchTask, projectTask],
     hooks: [
       hook(GenerationTask, {
@@ -626,5 +780,20 @@ async function initiatingAdmission(
     "unauthorized",
     "Mixed initiating identities require a separately authorized operation",
   );
-  return first;
+  await conversations.host.treeProgress?.(first.conversationId);
+  await assertTreeTurn(conversations.host.store, first.conversationId);
+  // A delayed tool cannot borrow the next model generation's initiating input.
+  const currentRun = live.run!.taskId;
+  await harness.commit(async (tx) => {
+    let task = await tx.task(api.taskId);
+    let depth = 0;
+    while (task && task.id !== currentRun && task.owner !== undefined && depth++ < 64)
+      task = await tx.task(task.owner);
+    check(
+      task?.id === currentRun && !task.abortRequested,
+      "unauthorized",
+      "Stale native generation",
+    );
+  }, context);
+  return { ...first, nativeGeneration: currentRun };
 }

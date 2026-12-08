@@ -20,6 +20,11 @@ const expected = [
   "POST /v1/conversations/{id}/messages",
   "POST /v1/conversations/{id}/steer",
   "POST /v1/conversations/{id}/fork",
+  "POST /v1/conversations/{id}/children",
+  "POST /v1/conversations/{id}/tree/input",
+  "POST /v1/conversations/{id}/tree/control",
+  "POST /v1/conversations/{id}/tree/replies",
+  "GET /v1/conversations/{id}/tree",
   "GET /v1/conversations/{id}/events",
   "GET /v1/tasks/{id}",
   "POST /v1/tasks/{id}/cancel",
@@ -76,10 +81,64 @@ const expected = [
 test("full independently enumerated route surface and resolvable schema/OpenAPI refs", () => {
   assert.deepEqual(routeCatalog.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
   assert.equal(new Set(routeCatalog.map((r) => r.operationId)).size, expected.length);
-  assert.equal(routeCatalog.length, 74);
+  assert.equal(routeCatalog.length, 79);
   const spec = JSON.parse(readFileSync(new URL("../openapi.yaml", import.meta.url), "utf8"));
   assert.equal(spec.openapi, "3.1.0");
   const { get, ajv } = validators();
+  const treeNode = {
+    nodeId: "child_1",
+    rootId: "root_1",
+    parentId: "root_1",
+    agentId: "agent_1",
+    state: "open",
+    generation: 0,
+    activeGeneration: 1,
+    version: 1,
+    taskId: null,
+  };
+  assert.equal(get("TreeNode")(treeNode), true);
+  for (const extra of [
+    { piId: 1 },
+    { authority: "synthetic-private" },
+    { credential: "synthetic-private" },
+  ])
+    assert.equal(
+      get("TreeNode")({ ...treeNode, ...extra }),
+      false,
+      "Public tree nodes cannot carry private native or credential state",
+    );
+  for (const value of [-1, Number.MAX_SAFE_INTEGER + 1, 0.5])
+    assert.equal(get("TreeNode")({ ...treeNode, generation: value }), false);
+  const treeControl = {
+    type: "tree.control",
+    requestId: "wire_1",
+    input: {
+      operationId: "controlSubagent",
+      path: { id: "root_1" },
+      query: {},
+      body: {
+        requestId: "control_1",
+        expectedGeneration: 0,
+        expectedActiveGeneration: 1,
+        action: "interrupt",
+      },
+    },
+  };
+  assert.equal(get("ClientCommand")(treeControl), true);
+  const body = treeControl.input.body;
+  assert.equal(
+    get("ClientCommand")({
+      ...treeControl,
+      input: { ...treeControl.input, body: { ...body, nativeTaskId: 1 } },
+    }),
+    false,
+  );
+  const { expectedActiveGeneration: _removed, ...unfenced } = body;
+  assert.equal(
+    get("ClientCommand")({ ...treeControl, input: { ...treeControl.input, body: unfenced } }),
+    false,
+    "Tree controls require explicit generation correlation",
+  );
   for (const route of routeCatalog) {
     const op = spec.paths[route.path][route.method.toLowerCase()];
     assert.equal(op.operationId, route.operationId);
@@ -147,7 +206,7 @@ test("full independently enumerated route surface and resolvable schema/OpenAPI 
     }),
     false,
   );
-  assert.equal(Object.keys(schemaRegistry).length, 15);
+  assert.equal(Object.keys(schemaRegistry).length, 16);
   // Follow only definitions actually used by HTTP and executor messages, not unused private schema definitions.
   const forbidden = new Set(["childId", "authorityId", "allocationId"]);
   const visited = new Set<string>();

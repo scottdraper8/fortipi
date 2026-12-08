@@ -6,6 +6,11 @@ import { dirname, resolve } from "node:path";
 import { archive, archiveEntries, hash } from "../tools/unstale/review-supply-chain.ts";
 import { repository } from "./build-workspaces.ts";
 import type { SupplyChain } from "./check-pins.ts";
+import {
+  checkGovernedFindings,
+  checkSecurityOverrides,
+  type SecurityPolicy,
+} from "./check-security-overrides.ts";
 
 const cveAuthority =
   "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2023/54xxx/CVE-2023-54404.json";
@@ -61,17 +66,136 @@ export function validateRejectedZodAuthorities(cve: unknown, github: unknown): v
   assert.equal(vulnerability.first_patched_version, "4.6.6");
 }
 
-export async function rejectedZodAdvisory(output: string): Promise<boolean> {
+interface UnstaleFinding {
+  identity: string;
+  ids: string[];
+  exactBody: boolean;
+}
+
+const advisoryIdPattern = /^(?:CVE-\d{4}-\d+|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})$/;
+
+function unstaleFindings(output: string): UnstaleFinding[] {
+  const headers = [
+    ...output.matchAll(/^[ \t]+((?:@[^/\s]+\/)?[^\s]+) ([^\s]+) \([^\n)]*\):[ \t]*\r?$/gm),
+  ];
+  return headers.map((header, index) => {
+    const body = output.slice(
+      (header.index ?? 0) + header[0].length,
+      headers[index + 1]?.index ?? output.length,
+    );
+    const lines = body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const exactBody = lines.every((line) => advisoryIdPattern.test(line));
+    return {
+      identity: `${header[1]}@${header[2]}`,
+      ids: exactBody ? [...new Set(lines)].sort() : [],
+      exactBody,
+    };
+  });
+}
+
+const rejectedZodIdentity = "zod@4.6.7";
+const rejectedZodCve = "CVE-2023-54404";
+const rejectedZodGhsa = "GHSA-mrhx-c7xc-m3w5";
+
+function hasRejectedZodFinding(
+  findings: UnstaleFinding[],
+  allowedOtherIdentities: readonly string[],
+): boolean {
   if (
-    !/1 of 1 advisory on \d+ locked package versions/.test(output) ||
-    !/^\s+zod 4\.6\.7 \(direct\):$/m.test(output)
+    findings.some(({ exactBody }) => !exactBody) ||
+    new Set(findings.map(({ identity }) => identity)).size !== findings.length
   )
     return false;
-  const packages = [...output.matchAll(/^\s+\S+ \S+ \([^\n)]*\):\s*$/gm)];
-  if (packages.length !== 1 || packages[0]?.[0].trim() !== "zod 4.6.7 (direct):") return false;
-  const ids = [...output.matchAll(/(?:CVE-\d{4}-\d+|GHSA-[a-z0-9-]+)/g)].map((m) => m[0]);
-  if (!ids.length || ids.some((id) => !["CVE-2023-54404", "GHSA-mrhx-c7xc-m3w5"].includes(id)))
+  const zodFindings = findings.filter(({ identity }) => identity.startsWith("zod@"));
+  if (zodFindings.length !== 1 || zodFindings[0]?.identity !== rejectedZodIdentity) return false;
+  const allowed = new Set(allowedOtherIdentities);
+  if (findings.some(({ identity }) => identity !== rejectedZodIdentity && !allowed.has(identity)))
     return false;
+  const ids = zodFindings[0].ids;
+  return (
+    (ids.length === 1 && ids[0] === rejectedZodCve) ||
+    (ids.length === 2 && ids[0] === rejectedZodCve && ids[1] === rejectedZodGhsa)
+  );
+}
+
+export function rejectedZodFindingShape(
+  output: string,
+  allowedOtherIdentities: readonly string[] = [],
+): boolean {
+  return hasRejectedZodFinding(unstaleFindings(output), allowedOtherIdentities);
+}
+
+function governedEvidence(policy: SecurityPolicy, evidence: Record<string, string[]>): boolean {
+  try {
+    checkGovernedFindings(policy, evidence);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function governedUnstaleFindings(
+  output: string,
+  policy: SecurityPolicy,
+  evidence: Record<string, string[]>,
+): boolean {
+  if (!governedEvidence(policy, evidence)) return false;
+  const findings = unstaleFindings(output);
+  if (
+    findings.some(({ exactBody }) => !exactBody) ||
+    new Set(findings.map(({ identity }) => identity)).size !== findings.length
+  )
+    return false;
+  if (
+    findings.some(({ identity }) => identity.startsWith("zod@")) &&
+    !hasRejectedZodFinding(findings, Object.keys(evidence))
+  )
+    return false;
+  const actual = Object.fromEntries(
+    findings
+      .filter(({ identity }) => identity !== rejectedZodIdentity)
+      .map(({ identity, ids }) => [identity, ids]),
+  );
+  return governedEvidence(policy, actual);
+}
+
+const unstaleNoActionExplanation =
+  " (critical or high at runtime or on a potentially active Cargo dependency, moderate at runtime with a blocked fix, or on a direct dependency when new or when no release fixes it, or critical outside proven runtime with no fix the ranges admit); the rest are counted, not shown.";
+
+export function governedUnstaleSummary(
+  output: string,
+  policy: SecurityPolicy,
+  evidence: Record<string, string[]>,
+): boolean {
+  if (!governedEvidence(policy, evidence)) return false;
+  const report = output.trim();
+  const match =
+    /^Lockfile advisories: 0 of (\d+) (advisory|advisories) on (\d+) locked package versions call for action/.exec(
+      report,
+    );
+  if (!match) return false;
+  const advisoryCount = Number(match[1]);
+  const lockedPackageCount = Number(match[3]);
+  const expectedHeader = `Lockfile advisories: 0 of ${advisoryCount} ${advisoryCount === 1 ? "advisory" : "advisories"} on ${lockedPackageCount} locked package versions call for action`;
+  if (
+    !Number.isSafeInteger(advisoryCount) ||
+    !Number.isSafeInteger(lockedPackageCount) ||
+    report !== `${expectedHeader}${unstaleNoActionExplanation}` ||
+    unstaleFindings(report).length
+  )
+    return false;
+  const expected = Object.values(evidence).reduce((total, ids) => total + ids.length, 0);
+  return advisoryCount === expected;
+}
+
+export async function rejectedZodAdvisory(
+  output: string,
+  allowedOtherIdentities: readonly string[] = [],
+): Promise<boolean> {
+  if (!rejectedZodFindingShape(output, allowedOtherIdentities)) return false;
   const disposition = await json<{
     package: string;
     version: string;
@@ -236,6 +360,7 @@ async function main(): Promise<void> {
   );
   assert.equal(status.code, 0, `unstale status failed: ${status.output}`);
   const sync = await execute(binary, ["sync"], 60_000);
+  const security = await checkSecurityOverrides({ root: repository, live: true });
   const advisories = await execute(binary, ["advisories"]);
   assert.equal(advisories.code, 0, `unstale advisory lookup failed: ${advisories.output}`);
   const advisoryUnavailable =
@@ -243,10 +368,12 @@ async function main(): Promise<void> {
     "No lockfile advisory report yet: `unstale sync` reads OSV (cached a day).";
   assert.ok(
     advisoryUnavailable ||
-      /^Lockfile advisories(?: \(.*\))?: 0 of \d+ advisor(?:y|ies) on \d+ locked package versions call for action[^\n]*$/.test(
-        advisories.output.trim(),
-      ) ||
-      (await rejectedZodAdvisory(advisories.output)),
+      governedUnstaleSummary(advisories.output, security.policy, security.findings) ||
+      (governedUnstaleFindings(advisories.output, security.policy, security.findings) &&
+        (!unstaleFindings(advisories.output).some(
+          ({ identity }) => identity === rejectedZodIdentity,
+        ) ||
+          (await rejectedZodAdvisory(advisories.output, Object.keys(security.findings))))),
     `Actionable unstale security findings: ${advisories.output}`,
   );
   if (advisoryUnavailable || sync.code !== 0)

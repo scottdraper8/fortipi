@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.25.1",
   "engines": {
     "node": ">=26.13.1",
-    "pnpm": "12.23.0"
+    "pnpm": "12.25.1"
   },
   "scripts": {
     "build": "node scripts/build-workspaces.ts build",
@@ -17,6 +17,7 @@
     "lint": "biome check .",
     "schema:check": "node packages/fortipi-contract/scripts/generate.ts --check",
     "check:pins": "node scripts/check-pins.ts",
+    "check:security-overrides": "node scripts/check-security-overrides.ts --check",
     "review:supply-chain": "node tools/unstale/review-supply-chain.ts --locks --check",
     "check:licenses": "node scripts/check-licenses.ts",
     "unstale:check": "node scripts/run-unstale.ts",
@@ -41,14 +42,14 @@
     "node-gyp": "13.1.0",
     "node-pty": "1.1.0",
     "playwright": "1.65.1",
-    "tar": "7.5.23",
+    "tar": "8.1.0",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   },
   "fortipi": {
     "toolchain": {
       "node": "26.13.1",
-      "pnpm": "12.23.0",
+      "pnpm": "12.25.1",
       "python": "3.15.2",
       "go": "1.27.4",
       "preCommit": "4.7.0",

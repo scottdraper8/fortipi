@@ -10,6 +10,7 @@ import openapi from "../../../../packages/fortipi-contract/openapi.yaml" with { 
 import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
 import { check, errorResponse, id, resourceAgent, scope, unwrap } from "./common.js";
+import { treeOrdinaryAction, treePurposeFor } from "./tree-actions.js";
 import { boundedBody, boundedJson, valid, validate } from "./validation.js";
 
 export const implementedOperations = new Set(routeCatalog.map((r) => r.operationId));
@@ -132,6 +133,7 @@ function discovery(
       "explicit-approval",
       "query-only-recovery",
       "executor-ledger-instance-v1",
+      "durable-agent-trees-v1",
     ],
     schemas: Object.values(schemaRegistry).map((s) => ({
       name: s.$id.split("/").at(-1)!,
@@ -298,6 +300,29 @@ export async function routeRequest(request: Request, env: Env): Promise<Response
           : [],
       actions: [route.action],
     });
+    let treeBody: unknown;
+    const treeRoute = route.action.startsWith("trees.");
+    if (treeRoute && route.body) {
+      treeBody = await boundedJson(
+        request,
+        "bodyBytes" in route ? route.bodyBytes : wireLimits.jsonBytes,
+        auth.deadline,
+      );
+      validate(route.body, treeBody);
+    }
+    if (route.owner === "agent" && agentId && resources.conversationIds[0]) {
+      const requested = treeRoute
+        ? { ...resources, actions: [route.action, treeOrdinaryAction(route.action, treeBody)] }
+        : resources;
+      auth = unwrap(
+        await control.deriveTreeAuthority(auth, {
+          agentId,
+          nodeId: resources.conversationIds[0],
+          resources: requested,
+          ...(treeRoute ? { purpose: treePurposeFor(route.action) } : {}),
+        }),
+      );
+    }
     // The owner performs current role/scope checks. Resource registration below
     // also checks the exact original grants before any authority use. An extra
     // authorize RPC here would duplicate those checks and charge another request.
@@ -377,13 +402,15 @@ export async function routeRequest(request: Request, env: Env): Promise<Response
         : control.fetch(forwarded));
       return merge(response, exposed);
     }
-    const body = route.body
-      ? await boundedJson(
-          request,
-          "bodyBytes" in route ? route.bodyBytes : wireLimits.jsonBytes,
-          auth.deadline,
-        )
-      : undefined;
+    const body = treeRoute
+      ? treeBody
+      : route.body
+        ? await boundedJson(
+            request,
+            "bodyBytes" in route ? route.bodyBytes : wireLimits.jsonBytes,
+            auth.deadline,
+          )
+        : undefined;
     if (route.body) validate(route.body, body);
     const input = {
       operationId: route.operationId,

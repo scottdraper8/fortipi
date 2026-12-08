@@ -7,7 +7,7 @@ import { harness } from "../agent/harness.ts";
 test("all generated routes reach a real authenticated owner boundary", async () => {
   const h = await harness();
   try {
-    assert.equal(routeCatalog.length, 74, "Approved public operation allocation");
+    assert.equal(routeCatalog.length, 79, "Approved public operation allocation");
     for (const route of routeCatalog) {
       const pathname = route.path.replace(/\{([^}]+)\}/g, (_match, name: string) =>
         name === "name" ? "common.schema.json" : name === "chunkIndex" ? "0" : "resource",

@@ -1,4 +1,5 @@
 import { check, permits, scope, unwrap } from "../api/common.js";
+import { treePurposeFor } from "../api/tree-actions.js";
 import type { ControlPlaneRpc } from "../boundary/control-plane.js";
 import type * as D from "../boundary/dto.js";
 import { PhysicalStorage } from "./physical-storage.js";
@@ -18,6 +19,9 @@ export type ControlPort = Pick<
   | "cancelExecution"
   | "deliverExecutorFrame"
   | "requestLocalWorkspace"
+  | "bindTreeNode"
+  | "deriveTreeAuthority"
+  | "bindTreeOperation"
   | "resolveExecutorGeneration"
 >;
 
@@ -71,10 +75,70 @@ export class Authority {
       actions: [action],
       ...extra,
     });
-    await this.current(ctx, resources);
-    const decision = unwrap(await this.control.authorize({ principal: ctx, resources, action }));
+    const effective = conversationId ? await this.forTree(ctx, conversationId, resources) : ctx;
+    await this.current(effective, resources);
+    const decision = unwrap(
+      await this.control.authorize({ principal: effective, resources, action }),
+    );
     check(decision.allowed, "unauthorized", "Current resource authority required");
-    await this.current(ctx, resources);
+    await this.current(effective, resources);
+  }
+  async forTree(
+    ctx: D.AuthContext,
+    conversationId: string,
+    resources: D.ResourceScope,
+    ceiling?: D.ResourceScope,
+    purpose?: D.TreePurpose,
+  ): Promise<D.AuthContext> {
+    if (
+      !ctx.treeProofId &&
+      !resources.actions.some((a) => a.startsWith("trees.")) &&
+      !(await this.store.get("tree-node", conversationId))
+    )
+      return ctx;
+    return unwrap(
+      await this.control.deriveTreeAuthority(ctx, {
+        agentId: this.agentId,
+        nodeId: conversationId,
+        resources,
+        ...(purpose
+          ? { purpose }
+          : resources.actions.some((a) => a.startsWith("trees."))
+            ? { purpose: treePurposeFor(resources.actions[0]!) }
+            : {}),
+        ...(ceiling ? { ceiling } : {}),
+      }),
+    );
+  }
+  async operation(
+    ctx: D.AuthContext,
+    nodeId: string,
+    operationId: string,
+    ownerId: string,
+    action: string,
+    origin: D.AuthContext,
+  ): Promise<void> {
+    if (!ctx.treeProofId) return;
+    const sameOrigin =
+      ctx.credentialId === origin.credentialId &&
+      ctx.generation === origin.generation &&
+      ctx.grantVersion === origin.grantVersion &&
+      ctx.principalId === origin.principalId;
+    unwrap(
+      await this.control.bindTreeOperation(ctx, {
+        nodeId,
+        operationId,
+        ownerId,
+        action,
+        origin: {
+          credentialId: origin.credentialId,
+          generation: origin.generation,
+          grantVersion: origin.grantVersion,
+          principalId: origin.principalId,
+        },
+        recovery: !sameOrigin,
+      }),
+    );
   }
   async invalidate(ctx: D.RecoveryContext, input: D.Invalidation): Promise<D.InvalidationAck> {
     check(

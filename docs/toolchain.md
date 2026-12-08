@@ -1,6 +1,6 @@
 # Toolchain and dependency policy
 
-Use Node **26.13.1**, pnpm **12.23.0**, TypeScript **7.0.2** and Biome **2.6.8**. CI uses exact versions and SHA-pinned setup Actions. Retain older binaries for historical source reproduction; use the reviewed versions for current work. Python **3.15.2**, pre-commit **4.7.0** and Go **1.27.4** support the required third-party hooks/native build; maintained implementation is TypeScript. Node's native stripping does not typecheck: `tsconfig.tools.json` checks automation, generators and Node/browser/PTY tests; the Worker project checks its own context and private fixtures. Public contract/browser projects have no ambient Node types.
+Use Node **26.13.1**, pnpm **12.25.1**, TypeScript **7.0.2** and Biome **2.6.8**. CI uses exact versions and SHA-pinned setup Actions. Retain older binaries for historical source reproduction; use the reviewed versions for current work. Python **3.15.2**, pre-commit **4.7.0** and Go **1.27.4** support the required third-party hooks/native build; maintained implementation is TypeScript. Node's native stripping does not typecheck: `tsconfig.tools.json` checks automation, generators and Node/browser/PTY tests; the Worker project checks its own context and private fixtures. Public contract/browser projects have no ambient Node types.
 
 Node [26.13.1](https://nodejs.org/en/blog/release/v26.13.1) is the [2026-11-11 security release](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases) fixing HTTP/2, TLS/HTTPS and other runtime vulnerabilities. The official Darwin arm64 archive and signed SHA-256 list were verified using the active Node release key; bundled npm remains **11.20.0**, without a separate npm installation. Product minimum engines and exact build/asset/consumer guards require the patched host runtime. Historical image source-kit metadata and embedded image Node have separate recorded identities and security qualification.
 
@@ -8,6 +8,26 @@ The management CLI advertises exactly Node **26.13.1**, matching its pinned
 Wrangler runtime guard. Other public packages retain their existing minimum
 engine policies; build, maintainer and installed-consumer checks remain exact.
 The CLI does not claim support for another Node release without qualification.
+
+pnpm **12.25.1** incorporates the 12.24/12.25 tar/PAX interpretation, approval,
+package identity, URL collision and Unix store-lock security fixes. Its exact
+wrapper and native archives need their own signature, source/provenance,
+license/component and executable-mode review; the retained 12.23 records do not
+authenticate the new bytes. Keep prior tool prefixes and active jobs unchanged.
+The two lock documents must preserve the application graph while updating the
+manager graph, and new installed-byte evidence precedes project tools. Native
+Linux/macOS/Windows and installed-consumer acceptance remain mandatory. Strict
+trust, release age, build denials and empty skill directories remain; neither
+an empty advisory response nor ignored scripts proves every fix inapplicable.
+
+The application lock separately resolves `cross-spawn` **7.1.2** through the
+existing MCP client **2.4.0** range. This is the narrow GHSA-ghv9-86vm-4v8m
+security correction, not an automatic consequence of the manager update.
+Version 7.1.2 also fixes the PATH-resolved batch `%~dp0` regression from 7.1.0;
+Windows batch arguments still require their documented quoting conventions.
+Registry signature/license review and a fresh whole-lock advisory check cover
+the new exact archive; actual Windows PATH/argument/no-injection checks remain
+independent from macOS source and native-manager identity evidence.
 
 The Worker uses `skipLibCheck: true`, matching [Cloudflare Agents' configuration](https://github.com/cloudflare/agents/blob/main/docs/agents/configuration.md#typescript-configuration). The pinned Pi/Computer declaration graph brings Node globals into Workers types and otherwise produces duplicate-library diagnostics. The tools project also uses this setting because the pinned schema generator's parser declarations conflict internally with `exactOptionalPropertyTypes`. This skips declaration-file internals, including any future local `.d.ts`, while TypeScript still checks maintained `.ts` implementation, generated contract source and boundary fixtures against the real imported types. Root and public package projects retain declaration checks. Keep actual runtime/bundle validation and negative consumer fixtures; this setting cannot establish that Node APIs work in Workers or validate dependency declaration internals.
 

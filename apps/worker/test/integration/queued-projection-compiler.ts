@@ -15,6 +15,9 @@ export const queuedProjectionFixedRegistrySha256 =
 // Published Pi 1.6 hook helper, with the same reviewed projection phase.
 export const queuedProjectionPi16RegistrySha256 =
   "5a83ec572f07b1abbd1b166e08a58b7377004b290db18f8ee14ab00805848104";
+// Reviewed durable-subagent core 97285a9; the actual projection phase stays AST-scoped.
+export const queuedProjectionSubagentRegistrySha256 =
+  "3a9bd89b175ceca35291257199e4a5d99e8fd61e28d63df024bb02ec98dea68f";
 export const queuedProjectionGateCall =
   "await (conversations.host as unknown as { holdQueuedProjection(piId: number, caller: number): Promise<void> }).holdQueuedProjection(task.input.conversationId, runtime.taskId);\n";
 type Node = { type: string; start: number; end: number; [key: string]: unknown };
@@ -89,6 +92,7 @@ export function instrumentQueuedProjectionRegistry(source: string) {
       queuedProjectionRegistrySha256,
       queuedProjectionFixedRegistrySha256,
       queuedProjectionPi16RegistrySha256,
+      queuedProjectionSubagentRegistrySha256,
     ].includes(createHash("sha256").update(source).digest("hex")),
     "Only a frozen original, per-entry or reviewed Pi 1.6 registry may receive the test gate",
   );

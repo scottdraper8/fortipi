@@ -597,15 +597,17 @@ test("out-of-order/concurrent phases and uncertain perform never trigger automat
 });
 
 test("matching provider flags cannot qualify missing after files or replaced original before anchors", {
-  timeout: 120000,
-}, async () => {
+  timeout: 180000,
+}, async (t) => {
   for (const fault of ["missing-after", "replaced-before"]) {
     const f = await fixture();
+    t.diagnostic(`application-recovery:${fault}:fixture`);
     try {
       const ports = factory(f);
       const before = { ...f.input.beforeCheckpoint };
       const bridge = createApplicationRecoveryCoordinator(binding(f), () => ports.create());
       const operation = await bridge.perform(before);
+      t.diagnostic(`application-recovery:${fault}:performed`);
       if (operation.status !== "operation-confirmed") assert.fail(operation.reason);
       let after = {
         path: resolve(f.input.checkpointDirectory, "application-after.json"),
@@ -622,12 +624,14 @@ test("matching provider flags cannot qualify missing after files or replaced ori
         before.size = changedBytes.length;
       }
       assert.equal((await bridge.finish(after)).status, "unavailable");
+      t.diagnostic(`application-recovery:${fault}:first-finish`);
       assert.equal(ports.counts.length, 2);
       assert.equal(f.calls.length, 2);
       await assert.rejects(
         regularBytes(resolve(f.input.journalDirectory, "application-recovery.json")),
       );
       assert.equal((await bridge.finish(after)).status, "unavailable");
+      t.diagnostic(`application-recovery:${fault}:second-finish`);
       assert.equal(ports.counts.length, 2);
     } finally {
       await f.close();

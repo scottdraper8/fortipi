@@ -2,7 +2,7 @@
 
 import argparse
 import base64
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import hashlib
 import http.client
@@ -313,7 +313,7 @@ class Client:
         self.protocol = protocol
         documents = {}
         references = protocol.get("schemas", [])
-        require(isinstance(references, list) and 0 < len(references) <= 15)
+        require(isinstance(references, list) and 0 < len(references) <= 16)
         for reference in references:
             path = reference.get("url", "")
             require(re.fullmatch(r"/v1/schemas/[a-z-]+\.schema\.json", path),
@@ -759,6 +759,288 @@ class Subscription:
         raise WireError("completion_event_limit")
 
 
+TREE_ACTIONS = frozenset(("events.read", "conversations.read", "trees.read",
+                          "trees.launch", "conversations.create", "trees.input",
+                          "messages.submit", "conversations.steer", "trees.control",
+                          "tasks.cancel", "trees.reply", "tasks.resume",
+                          "approvals.decide", "jobs.reconcile"))
+
+
+class TreeDenied(WireError):
+    """A validated correlated refusal, distinct from transport uncertainty."""
+
+
+class _TreeChannel(Subscription):
+    """Reuse the existing applied-event/replay boundary, without another socket."""
+    def __init__(self, session, root_id, checkpoint):
+        self.client, self.agent_id = session.client, session.agent_id
+        self.conversation_id, self.replayed, self.wire = root_id, 0, None
+        self.on_event = lambda event: session._apply(root_id, event)
+        scope = {"origin": self.client.origin, "agentId": self.agent_id,
+                 "conversationId": root_id,
+                 "identity": {**session.identity, "credentialExpiresAt": None},
+                 "requestedResources": session.resources}
+        if checkpoint is not None:
+            require(isinstance(checkpoint, Checkpoint) and checkpoint.scope == scope,
+                    "scope_changed")
+            require(type(checkpoint.cursor) is int and 0 <= checkpoint.cursor <= MAX_SAFE)
+            self.checkpoint = checkpoint
+        else:
+            snapshot = self.client.snapshot(root_id)
+            require(snapshot["conversation"]["agentId"] == self.agent_id and
+                    snapshot["conversation"]["conversationId"] == root_id and
+                    snapshot["retainedFloor"] <= snapshot["lastEventSeq"], "scope_changed")
+            session.on_snapshot(root_id, snapshot)
+            self.checkpoint = Checkpoint(scope, snapshot["lastEventSeq"])
+
+
+class TreeSession:
+    """One native socket, correlated replies, and ordered per-root application.
+
+    Callbacks are synchronous and may issue/await a command on this same session.
+    Its ACK pump remains independent of a root's current application callback.
+    There is no background reconnect, mutation replay, or durable projection DB.
+    """
+    def __init__(self, client, agent_id, roots, actions, *, on_snapshot,
+                 on_event, on_request=None, checkpoints=None):
+        self.client, self.agent_id = client, agent_id
+        self.on_snapshot, self.on_event, self.on_request = on_snapshot, on_event, on_request
+        self.wire = None
+        self.channels, self.pending, self.nodes, self.requests = {}, {}, {}, {}
+        self.intents, self.resolved = {}, OrderedDict()
+        self.buffer, self.buffer_bytes, self.applying, self.subscribing = deque(), 0, set(), set()
+        require(isinstance(roots, list) and 0 < len(roots) <= 100 and
+                all(isinstance(root, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", root) for root in roots) and
+                len(set(roots)) == len(roots), "invalid_tree_roots")
+        require(isinstance(agent_id,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",agent_id), "invalid_tree_roots")
+        require(isinstance(actions, list) and all(isinstance(a,str) for a in actions) and len(set(actions)) == len(actions) and
+                set(actions) <= TREE_ACTIONS and
+                {"events.read", "conversations.read", "trees.read"} <= set(actions),
+                "invalid_tree_actions")
+        if client.schemas is None:
+            client.discover()
+        client.schemas.check("Id", agent_id)
+        for root in roots:
+            client.schemas.check("Id", root)
+        self.resources = {key: [] for key in ("agentIds", "conversationIds", "workspaceIds",
+                                              "actions", "tools", "executorIds", "backendIds")}
+        self.resources.update(agentIds=[agent_id], conversationIds=sorted(roots), actions=sorted(actions))
+        ticket = client.request("mintConnectionTicket", body={
+            "requestId": secrets.token_hex(16), "audience": "client-stream",
+            "resources": self.resources, "originMode": {"kind": "native"}})
+        self.identity = ticket["identity"]
+        require(ticket["audience"] == "client-stream" and ticket["expiresAt"] > time.time()*1000,
+                "invalid_ticket")
+        require(self.identity["role"] == "client", "client_role_required")
+        require(self.identity["deploymentId"] == client.protocol["deploymentId"], "scope_changed")
+        require(self.identity["credentialExpiresAt"] is None or
+                self.identity["credentialExpiresAt"] > time.time()*1000, "credential_expired")
+        try:
+            for root in roots:
+                self.channels[root] = _TreeChannel(self, root, (checkpoints or {}).get(root))
+                # Establish node scope before applying any concurrent tree events.
+                token, root_requests = None, []
+                for _ in range(10):
+                    page = client.request("snapshotSubagents", path={"id": root},
+                        query={"limit": 100, **({"pageToken": token} if token else {})})
+                    self._snapshot_page(root, page)
+                    root_requests.extend(page["pending"])
+                    if not page["hasMore"]:
+                        break
+                    require(page["nextAfter"] and page["nextAfter"] != token, "invalid_pagination")
+                    token = page["nextAfter"]
+                else:
+                    raise WireError("tree_page_limit")
+                self._pending_scope(root, root_requests)
+            require(ticket["expiresAt"] > time.time()*1000, "ticket_expired")
+            self.wire = WebSocket(client, ticket["ticket"])
+            for root, channel in self.channels.items():
+                self.subscribing.add(root)
+                after = channel.cursor
+                page = self._request(root, {"type": "conversation.subscribe",
+                    "requestId": secrets.token_hex(16), "input": {"operationId": "replayEvents",
+                    "path": {"id": root}, "query": {"after": after,
+                    "limit": client.protocol["limits"]["replayPage"]}}})
+                through = channel.apply_page(page, after)
+                if page["hasMore"]:
+                    require(channel.cursor > after, "invalid_replay")
+                    channel.catch_up(max_pages=63, through=through)
+                self.subscribing.remove(root)
+                self._drain()
+            for root in roots:
+                self.snapshot(root)
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def checkpoints(self):
+        return {root: channel.checkpoint for root, channel in self.channels.items()}
+
+    def close(self):
+        if self.wire:
+            self.wire.close()
+
+    def _apply(self, root, event):
+        payload, kind = event["payload"], event["type"]
+        if kind == "tree.node.changed":
+            self._node(root, payload)
+        elif kind in ("tree.request", "tree.request.resolved", "tree.feedback"):
+            require(payload["nodeId"] in self.nodes and
+                    self.nodes[payload["nodeId"]]["rootId"] == root, "scope_changed")
+            if kind == "tree.request":
+                self.requests[payload["requestId"]] = payload
+                require(len(self.requests) <= 1000, "tree_state_limit")
+            elif kind == "tree.request.resolved":
+                self.requests.pop(payload["requestId"], None)
+                self.resolved[payload["requestId"]] = True
+                if len(self.resolved) > 1000:
+                    self.resolved.popitem(last=False)
+        self.on_event(root, event)
+        if kind == "tree.request" and self.on_request:
+            self.on_request(root, payload)
+
+    def _node(self, root, node):
+        require(node["rootId"] == root and node["agentId"] == self.agent_id, "scope_changed")
+        old = self.nodes.get(node["nodeId"])
+        if old is None or node["version"] >= old["version"]:
+            self.nodes[node["nodeId"]] = node
+        require(len(self.nodes) <= 1000, "tree_state_limit")
+
+    def _event(self, event):
+        root = event["conversationId"]
+        require(root in self.channels, "scope_changed")
+        self.applying.add(root)
+        try:
+            self.channels[root].apply(event)
+        finally:
+            self.applying.remove(root)
+
+    def _drain(self):
+        # A callback may pump command ACKs reentrantly; its own root stays ordered.
+        count = len(self.buffer)
+        for _ in range(count):
+            if not self.buffer:
+                break
+            event, size = self.buffer.popleft()
+            if event["conversationId"] in self.applying | self.subscribing:
+                self.buffer.append((event, size))
+            else:
+                self.buffer_bytes -= size
+                self._event(event)
+
+    def pump(self, *, deadline=None):
+        received = self.wire.receive(deadline=deadline)
+        require(received is not None, "tree_transport_closed_or_uncertain")
+        frame, size = received
+        if "durability" in frame:
+            root = frame["conversationId"]
+            require(root in self.channels, "scope_changed")
+            self.channels[root].validate_frame(frame, size)
+            if root in self.applying | self.subscribing:
+                self.buffer.append((frame, size)); self.buffer_bytes += size
+                require(len(self.buffer) <= self.client.protocol["limits"]["socketBufferFrames"] and
+                        self.buffer_bytes <= self.client.protocol["limits"]["socketBufferBytes"],
+                        "stream_overflow")
+            else:
+                self._event(frame)
+        else:
+            name = {"ack": "ClientAck", "error": "ClientError",
+                    "resync_required": "ResyncRequired"}.get(frame.get("type"))
+            require(name, "unknown_server_frame")
+            self.client.schemas.check(name, frame)
+            require(frame["type"] != "resync_required", "resync_required")
+            pending = self.pending.get(frame.get("requestId"))
+            require(pending is not None and pending["response"] is None, "unexpected_ack")
+            if frame["type"] == "ack":
+                require(frame["operationId"] == pending["operation"], "unexpected_ack")
+            pending["response"] = frame
+        self._drain()
+
+    def _request(self, root, command):
+        self.client.schemas.check("ClientCommand", command)
+        require(root in self.channels and command["requestId"] not in self.pending and
+                len(self.pending) < 32, "invalid_tree_command")
+        item = {"operation": command["input"]["operationId"], "response": None}
+        self.pending[command["requestId"]] = item
+        try:
+            self.wire.send(command)
+            deadline = time.monotonic() + self.client.timeout
+            for _ in range(4096):
+                if item["response"] is not None:
+                    response = item["response"]
+                    if response["type"] == "error":
+                        raise TreeDenied(response["error"]["code"])
+                    return response["receipt"]
+                self.pump(deadline=deadline)
+            raise WireError("tree_event_limit")
+        finally:
+            self.pending.pop(command["requestId"], None)
+
+    def snapshot(self, root):
+        require(root in self.channels, "scope_changed")
+        token, seen = None, set()
+        pages = []
+        for _ in range(10):
+            query = {"limit": 100, **({"pageToken": token} if token else {})}
+            page = self._request(root, {"type": "tree.snapshot", "requestId": secrets.token_hex(16),
+                "input": {"operationId": "snapshotSubagents", "path": {"id": root}, "query": query}})
+            self._snapshot_page(root, page)
+            pages.append(page)
+            if not page["hasMore"]:
+                self._pending_scope(root, [q for p in pages for q in p["pending"]])
+                return pages
+            token = page["nextAfter"]
+            require(token and token not in seen, "invalid_pagination")
+            seen.add(token)
+        raise WireError("tree_page_limit")
+
+    def _snapshot_page(self, root, page):
+        require(page["root"]["nodeId"] == root, "scope_changed")
+        for node in page["nodes"]:
+            self._node(root, node)
+        for request in page["pending"]:
+            # A pending page can reference a node on a different node page.
+            if request["requestId"] not in self.resolved:
+                self.requests[request["requestId"]] = request
+        require(len(self.requests) <= 1000, "tree_state_limit")
+
+    def _pending_scope(self, root, requests):
+        # Validate only requests supplied for this root, after all node pages.
+        for request in requests:
+            require(request["nodeId"] in self.nodes and
+                    self.nodes[request["nodeId"]]["rootId"] == root, "scope_changed")
+
+    def command(self, node, kind, body, request_id):
+        self.client.schemas.check("TreeNode", node)
+        node, body = dict(node), dict(body)
+        require(node["rootId"] in self.channels and node["agentId"] == self.agent_id,
+                "scope_changed")
+        operation = {"launch": "launchSubagent", "input": "inputSubagent",
+                     "control": "controlSubagent", "reply": "replySubagent"}.get(kind)
+        require(operation, "invalid_tree_command")
+        command = {"type": "tree." + kind, "requestId": request_id,
+                   "input": {"operationId": operation, "path": {"id": node["nodeId"]},
+                             "query": {}, "body": {**body, "requestId": request_id,
+                             "expectedGeneration": node["generation"],
+                             **({"expectedActiveGeneration": node["activeGeneration"]}
+                                if kind != "launch" else {})}}}
+        self.client.schemas.check("ClientCommand", command)
+        digest = hashlib.sha256(json.dumps(command, sort_keys=True).encode()).digest()
+        require(request_id not in self.intents or self.intents[request_id] == digest,
+                "tree_intent_changed")
+        require(request_id in self.intents or len(self.intents) < 32, "tree_intent_limit")
+        self.intents[request_id] = digest
+        receipt = self._request(node["rootId"], command)
+        require(receipt["requestId"] == request_id, "unexpected_ack")
+        if kind == "launch":
+            require(receipt["node"]["parentId"] == node["nodeId"], "scope_changed")
+        else:
+            require(receipt["node"]["nodeId"] == node["nodeId"], "scope_changed")
+        self._node(node["rootId"], receipt["node"])
+        return receipt
+
+
 def main():
     class Parser(argparse.ArgumentParser):
         def error(self, _message):
@@ -770,7 +1052,23 @@ def main():
     args = parser.parse_args()
     client = Client(args.endpoint, os.environ.get("FORTIPI_CLIENT_TOKEN", ""),
                     allow_loopback_http=args.allow_loopback_http, timeout=args.timeout)
-    subscription, checkpoint = None, None
+    subscription, checkpoint, tree, tree_checkpoints = None, None, None, None
+    tree_observations = deque(maxlen=256)
+    def tree_event(root, event):
+        payload = event["payload"]
+        tree_observations.append({"rootId": root, "eventType": event["type"],
+            "durability": event["durability"],
+            **({"eventSeq": event["eventSeq"]} if event["durability"] == "durable" else {}),
+            **({"nodeId": payload["nodeId"]} if event["type"] in
+               ("tree.node.changed", "tree.feedback", "tree.request", "tree.request.resolved") else {}),
+            **({"sourceSeq": payload["sourceSeq"]} if event["type"] == "tree.feedback" else {})})
+    def tree_state():
+        return {"nodes": sorted(tree.nodes.values(), key=lambda n: n["nodeId"]),
+                "pending": sorted(tree.requests.values(), key=lambda q: q["requestId"]),
+                "cursors": {root: channel.cursor for root, channel in tree.channels.items()},
+                "principalId": tree.identity["principalId"],
+                "deploymentId": tree.identity["deploymentId"],
+                "events": list(tree_observations)[-8:]}
     try:
         for _ in range(1000):
             line = sys.stdin.buffer.readline(MAX_JSON + 1)
@@ -832,6 +1130,46 @@ def main():
                 subscription.close()
                 subscription = None
                 result = {"cursor": checkpoint.cursor}
+            elif operation == "tree-connect":
+                require(tree is None, "tree_disconnect_first")
+                tree = TreeSession(client, command["agentId"], command["roots"], command["actions"],
+                    on_snapshot=lambda _root, _snapshot: None, on_event=tree_event,
+                    checkpoints=tree_checkpoints if command.get("resume") else None)
+                result = tree_state()
+            elif operation == "tree-state":
+                require(tree is not None, "tree_connect_first")
+                if command.get("refresh"):
+                    for root in tree.channels:
+                        tree.snapshot(root)
+                result = tree_state()
+            elif operation == "tree-command":
+                require(tree is not None, "tree_connect_first")
+                try:
+                    result = {"receipt": tree.command(command["node"], command["kind"],
+                              command["body"], command["requestId"])}
+                except TreeDenied as error:
+                    result = {"denied": str(error), "requestId": command["requestId"]}
+            elif operation == "tree-next":
+                require(tree is not None, "tree_connect_first")
+                deadline = time.monotonic() + client.timeout
+                for _ in range(4096):
+                    match = next((event for event in tree_observations
+                        if all(event.get(key) == command[key] for key in
+                               ("rootId", "nodeId", "eventType") if key in command) and
+                        event.get("eventSeq", 0) > command.get("after", 0) and
+                        ("sourceAfter" not in command or event.get("sourceSeq", 0) > command["sourceAfter"])), None)
+                    if match:
+                        result = {"event": match, **tree_state()}
+                        break
+                    tree.pump(deadline=deadline)
+                else:
+                    raise WireError("tree_event_limit")
+            elif operation == "tree-disconnect":
+                require(tree is not None, "tree_connect_first")
+                result = tree_state()
+                tree_checkpoints = tree.checkpoints
+                tree.close()
+                tree = None
             elif operation == "close":
                 return
             else:
@@ -842,6 +1180,8 @@ def main():
     finally:
         if subscription:
             subscription.close()
+        if tree:
+            tree.close()
         client.cancel()
 
 

@@ -21,6 +21,10 @@ test("local evidence observations retain only closed phases and bounded facts", 
     elapsedMs: 152815,
     outcome: "fail",
   });
+  assert.equal(
+    JSON.parse(localEvidenceLine("public-subagents", "enter", 0, null)).stage,
+    "public-subagents",
+  );
   for (const value of [canary, {}, null, NaN, Infinity]) {
     const line = localEvidenceLine(value, value, value, value);
     assert.equal(line.includes(canary), false);

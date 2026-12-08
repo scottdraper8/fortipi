@@ -4,6 +4,18 @@ export interface ControlPlaneRpc extends InfrastructureReservations {
   readonly contractVersion: "1.0";
   authenticate(input: D.CredentialProof): Promise<D.Outcome<D.AuthContext>>;
   authorize(input: D.AuthorizationRequest): Promise<D.Outcome<D.GrantDecision>>;
+  bindTreeNode(
+    ctx: D.AuthContext,
+    input: D.TreeBindingInput,
+  ): Promise<D.Outcome<D.TreeAuthorityBinding>>;
+  deriveTreeAuthority(
+    ctx: D.AuthContext,
+    input: D.TreeAuthorityInput,
+  ): Promise<D.Outcome<D.AuthContext>>;
+  bindTreeOperation(
+    ctx: D.AuthContext,
+    input: D.TreeOperationInput,
+  ): Promise<D.Outcome<D.CapacityReservation | null>>;
   toolTopology(
     ctx: D.AuthContext,
     input: D.ToolContextRequest,

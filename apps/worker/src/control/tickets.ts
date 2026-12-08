@@ -4,6 +4,7 @@ import { contains, emptyScope, requireGrant } from "./authorization.js";
 import { valid } from "./directory.js";
 import type { Identities } from "./identity.js";
 import { check, hash, id, json, next, ref, type Store, same } from "./store.js";
+import { bindTreeProofRegistration, deriveTreeAuthority } from "./tree-authority.js";
 
 interface Ticket {
   identity: D.SocketIdentity;
@@ -66,6 +67,12 @@ export class Tickets {
     return agentId;
   }
   register(ctx: D.AuthContext, input: D.AuthorityRecipientRequest): D.AuthorityRegistration {
+    check(
+      input.treeProofId === undefined || input.treeProofId === ctx.treeProofId,
+      "unauthorized",
+      "Registration tree proof changed",
+    );
+    if (ctx.treeProofId) input = { ...input, treeProofId: ctx.treeProofId };
     return this.store.tx(() => {
       this.identities.current(ctx);
       check(same(ref(ctx), input.credential), "unauthorized", "Authority credential mismatch");
@@ -126,6 +133,7 @@ export class Tickets {
   async mint(ctx: D.AuthContext, input: D.TicketInput, origin?: string): Promise<D.TicketReceipt> {
     this.identities.current(ctx);
     requireGrant(ctx, "tickets.mint");
+    if (input.audience === "client-stream") ctx = this.treeContext(ctx, input.resources);
     check(
       ctx.grants.some(
         (g) =>
@@ -265,7 +273,7 @@ export class Tickets {
         t.identity.credentialId,
       );
       check(c, "unauthenticated", "Invalid credential");
-      const ctx: D.AuthContext = {
+      let ctx: D.AuthContext = {
         credentialId: t.identity.credentialId,
         generation: t.identity.generation,
         grantVersion: t.identity.grantVersion,
@@ -283,6 +291,7 @@ export class Tickets {
       if (input.audience === "client-stream") {
         check(ctx.role !== "executor", "unauthorized", "Executor cannot acquire client stream");
         const agentId = this.clientAgent(t.identity.resources);
+        ctx = this.treeContext(ctx, t.identity.resources);
         check(
           destination === undefined || (destination.kind === "agent" && destination.id === agentId),
           "unauthorized",
@@ -321,5 +330,29 @@ export class Tickets {
     const e = this.store.get<ExecutorState>("executor", executorId);
     check(e, "not_found", "Executor not registered");
     return next(e.epoch);
+  }
+  private treeContext(ctx: D.AuthContext, resources: D.ResourceScope): D.AuthContext {
+    if (resources.agentIds.length !== 1 || resources.conversationIds.length !== 1) return ctx;
+    const agentId = resources.agentIds[0]!,
+      nodeId = resources.conversationIds[0]!;
+    const actions = resources.actions;
+    const purpose: D.TreePurpose = actions.every((a) =>
+      /^(events\.|trees\.read|conversations\.read|tasks\.read|jobs\.read|approvals\.read)/.test(a),
+    )
+      ? "read"
+      : "input";
+    const derived = deriveTreeAuthority(this.store, this.identities.current(ctx, true), ctx, {
+      agentId,
+      nodeId,
+      resources,
+      purpose,
+    });
+    if (!derived.treeProofId) return derived;
+    const registration = this.register(derived, {
+      credential: ref(ctx),
+      recipient: { kind: "agent", id: agentId },
+      resources,
+    });
+    return bindTreeProofRegistration(this.store, derived, registration.registrationId);
   }
 }

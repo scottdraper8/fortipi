@@ -2049,6 +2049,17 @@
         }
       ]
     },
+    "tar@8.1.0": {
+      "source": "https://github.com/isaacs/node-tar/tree/d91968321ecaed7a2d014465a919a16898beb627",
+      "evidence": "Official pacote and Sigstore verify npm publish/SLSA, trusted roots, Fulcio/SCT and Merkle inclusion/signed checkpoint. Exact compressed subject, certificate/source commit and original legal texts reviewed for the fixed cutoff; no reproducible-build or native-image claim.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md",
+          "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004",
+          "url": "https://raw.githubusercontent.com/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md"
+        }
+      ]
+    },
     "undici@8.13.1": {
       "source": "https://github.com/nodejs/undici/tree/2d30c323d2fd0906e2339beac8a8e7c360eb6445",
       "evidence": "Official pacote and Sigstore verify npm publish/SLSA, trusted roots, Fulcio/SCT and Merkle inclusion/signed checkpoint. Exact compressed subject, certificate/source commit and original legal texts reviewed for the fixed cutoff; no reproducible-build or native-image claim.",
@@ -2971,6 +2982,208 @@
           "path": "tools/unstale/licenses/biomejs/biome/cfef4254da12420b9c832ad4ba45e2f75f0f3f34/packages/@biomejs/biome/ROME-LICENSE-MIT",
           "sha256": "dd3cd750e06451ce467ac3dbc1b437f4474e81fdde45153c95ab6ea1cffc6747",
           "url": "https://raw.githubusercontent.com/biomejs/biome/cfef4254da12420b9c832ad4ba45e2f75f0f3f34/packages/@biomejs/biome/ROME-LICENSE-MIT"
+        }
+      ]
+    },
+    "@pnpm/exe.android-arm64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.android-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.darwin-arm64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.darwin-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.freebsd-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-arm64-musl@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-arm64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-loong64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-ppc64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-riscv64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-s390x@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-x64-musl@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.linux-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.netbsd-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.win32-arm64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "@pnpm/exe.win32-x64@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        }
+      ]
+    },
+    "pnpm@12.25.1": {
+      "source": "https://github.com/pnpm/pnpm/tree/96c737a3585c16cd8e83218c919a51b6cdcfb8b8",
+      "evidence": "Supplemental original terms for exact12.25.1 archives, not invented archive members: wrapper MIT equals pinned upstream/native LICENSE; Yarn notice matches all17 published archives. Three bundled BlueOak components and actual member differences are bound in COMPONENTS.json; no old six-component inventory assumed. Registry SRI/signatures and native modes are authenticated separately; published provenance availability is not Sigstore/source-workflow/transparency or runtime clearance. Tool binaries remain excluded from owned product output.",
+      "files": [
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/LICENSE",
+          "sha256": "4b8e2a57502758b2d034ece9cabf19dd098c5609003ed8dbdafd085274f25bd9",
+          "url": "https://raw.githubusercontent.com/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/LICENSE"
+        },
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/THIRD-PARTY-NOTICES.md",
+          "sha256": "d98f5b1d06d05c4615764b08af38152e126b339440bfb84f77c9894955afbf2e",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1#package/THIRD-PARTY-NOTICES.md"
+        },
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/bundled/BlueOak-1.0.0-8a1af140fdfb.LICENSE.md",
+          "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004",
+          "url": "https://registry.npmjs.org/tar/8.0.2#package/LICENSE.md"
+        },
+        {
+          "path": "tools/unstale/licenses/pnpm/pnpm/96c737a3585c16cd8e83218c919a51b6cdcfb8b8/bundled/COMPONENTS.json",
+          "sha256": "f2b805ae6f0f3500bed2a24a9c27b17b5c7907f39817abb2f6abb2152ba85565",
+          "url": "https://registry.npmjs.org/pnpm/12.25.1"
         }
       ]
     }

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
-import { Parser } from "tar";
+import { entries } from "tar";
 import { archive } from "../../../tools/unstale/review-supply-chain.ts";
 import { repository } from "../../build-workspaces.ts";
 import {
@@ -20,7 +20,7 @@ import {
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-test("real frozen archives/patches and supported deploy preserve all owners and six separate version addresses", {
+test("real frozen archives/patches and supported deploy preserve all owners and five separate version addresses", {
   timeout: 180_000,
 }, async () => {
   const closure = await collectRuntimeClosure(repository);
@@ -116,8 +116,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
       ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
       ["https-proxy-agent", ["7.0.6", "9.1.0"]],
       ["agent-base", ["7.1.4", "9.0.0"]],
-      ["ws", ["8.21.0", "8.22.2"]],
-      ["undici", ["7.30.2", "8.13.1"]],
+      ["undici", ["7.30.2", "8.14.1"]],
     ] as const) {
       const instances: ((typeof actualCli.instances)[number] | undefined)[] = versions.map(
         (version) =>
@@ -132,6 +131,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
         `Conflated actual addresses: ${name}`,
       );
     }
+    assert.ok(actualCli.instances.some((instance) => instance.context.startsWith("ws@8.23.1")));
     const patched = closure.archives.find((value) => value.name === "@earendil-works/pi-ai");
     assert.ok(patched);
     assert.equal(patched.id, "@earendil-works/pi-ai@1.6.0");
@@ -144,24 +144,9 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
     const raw = await archive(patched.name, patched.version, patched.integrity, repository);
     assert.equal(hash(raw), patched.archiveSha256);
     let originalPatchInput: Buffer | undefined;
-    await new Promise<void>((accept, reject) => {
-      const parser = new Parser({
-        onReadEntry(entry) {
-          const chunks: Buffer[] = [];
-          if (entry.path.split("/").slice(1).join("/") !== patchedPath) {
-            entry.resume();
-            return;
-          }
-          entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-          entry.on("end", () => {
-            originalPatchInput = Buffer.concat(chunks);
-          });
-        },
-      });
-      parser.on("error", reject);
-      parser.on("end", accept);
-      parser.end(raw);
-    });
+    for await (const entry of entries(raw))
+      if (entry.path.split("/").slice(1).join("/") === patchedPath)
+        originalPatchInput = Buffer.from(await entry.bytes());
     assert.ok(originalPatchInput);
     assert.equal(
       hash(originalPatchInput),
@@ -199,7 +184,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
   }
 });
 
-test("supported ordinary packs authenticate final dependency paths and preserve six duplicate-version groups", {
+test("supported ordinary packs authenticate final dependency paths and preserve five duplicate-version groups", {
   timeout: 240_000,
 }, async (t) => {
   const closure = await collectRuntimeClosure(repository);
@@ -287,8 +272,7 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
           ["https-proxy-agent", ["7.0.6", "9.1.0"]],
           ["agent-base", ["7.1.4", "9.0.0"]],
-          ["ws", ["8.21.0", "8.22.2"]],
-          ["undici", ["7.30.2", "8.13.1"]],
+          ["undici", ["7.30.2", "8.14.1"]],
         ] as const) {
           const paths = versions.map(
             (version) =>
@@ -298,6 +282,10 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           assert.ok(paths.every(Boolean), `Missing published exact-version address: ${name}`);
           assert.notEqual(paths[0], paths[1]);
         }
+        assert.ok(
+          plan.addresses.some((address) => address.context.startsWith("ws@8.23.1")),
+          "The ordinary CLI plan must retain the reviewed ws resolution",
+        );
         assert.ok(
           plan.blockedConveyancePaths.some((path) =>
             path.includes("/@anthropic-ai/sdk/lib/credentials/"),

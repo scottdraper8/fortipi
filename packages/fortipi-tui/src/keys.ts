@@ -1,4 +1,26 @@
 import { matchesKey } from "@earendil-works/pi-tui";
+import type { TreeStreamAction } from "fortipi-client/node";
+export const treePermissions = [
+  "events.read",
+  "conversations.read",
+  "trees.read",
+  "trees.launch",
+  "conversations.create",
+  "trees.input",
+  "messages.submit",
+  "conversations.steer",
+  "trees.control",
+  "tasks.cancel",
+  "trees.reply",
+  "tasks.resume",
+  "approvals.decide",
+  "jobs.reconcile",
+] as const satisfies readonly TreeStreamAction[];
+export const treeReadPermissions: readonly TreeStreamAction[] = [
+  "events.read",
+  "conversations.read",
+  "trees.read",
+];
 export type Navigation =
   | "next"
   | "previous"

@@ -1,17 +1,21 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { check, resourceId, ServiceError, scope, unwrap } from "../api/common.js";
 import type * as D from "../boundary/dto.js";
 import { isTerminal, type Jobs } from "../execution/jobs.js";
 import type { Admission, Conversations } from "./conversations.js";
 import type { ConversationRow } from "./store.js";
+import type { TreeRecord } from "./tree-state.js";
 
 type Input = D.OperationRequest<"cancelTask" | "resumeTask">;
 interface ControlIntent {
   auth: D.AuthContext;
+  originAuth?: D.AuthContext;
   input: Input;
   admission: string;
   standaloneJobId?: string;
+  nativeTaskId?: number;
+  skipNative?: true;
   receipt: D.ControlReceipt;
   after: string;
   capacity?: D.CapacityReservation;
@@ -25,7 +29,14 @@ export class Controls {
     this.conversations = conversations;
     this.jobs = jobs;
   }
-  async request(auth: D.AuthContext, input: Input): Promise<D.ControlReceipt> {
+  async request(
+    auth: D.AuthContext,
+    input: Input,
+    nativeTaskId?: number,
+    joinedTreeClose = false,
+    provenance?: D.AuthContext,
+    deferDelivery = false,
+  ): Promise<D.ControlReceipt> {
     const { store, agentId } = this.conversations.host;
     const mapped = await store.get<{ key: string }>("task-admission", input.path.id);
     if (!mapped) {
@@ -33,7 +44,59 @@ export class Controls {
       if (standalone) return this.#standaloneRequest(auth, input, standalone.jobId);
     }
     check(mapped, "not_found", "Task admission unavailable");
-    const key = `${auth.principalId}:${input.path.id}:${input.body.requestId}`;
+    const key = `${provenance?.principalId ?? auth.principalId}:${input.path.id}:${input.body.requestId}`;
+    const known = await store.get("task-control", key);
+    const targetTask = await store.get<D.Task>("task", input.path.id);
+    const tree = targetTask
+      ? await store.get<TreeRecord>("tree-node", targetTask.conversationId)
+      : undefined;
+    check(!provenance || tree, "unauthorized", "Owned control provenance requires its tree node");
+    if (known && provenance && targetTask)
+      await this.recoverOwned(
+        auth,
+        targetTask.conversationId,
+        input.path.id,
+        input.body.requestId,
+        provenance,
+      );
+    let skipNative = joinedTreeClose;
+    if (
+      tree &&
+      !known &&
+      !joinedTreeClose &&
+      nativeTaskId === undefined &&
+      !(
+        targetTask &&
+        ["completed", "failed", "interrupted", "cancelled"].includes(targetTask.status.state) &&
+        input.operationId === "cancelTask"
+      )
+    )
+      check(
+        input.body.expectedActiveGeneration === tree.node.activeGeneration,
+        "conflict",
+        "Tree control generation required",
+      );
+    if (
+      tree &&
+      !known &&
+      input.operationId === "cancelTask" &&
+      nativeTaskId === undefined &&
+      !joinedTreeClose
+    ) {
+      if (
+        targetTask &&
+        ["completed", "failed", "interrupted", "cancelled"].includes(targetTask.status.state)
+      )
+        skipNative = true;
+      else {
+        check(
+          tree.node.taskId === input.path.id && tree.nativeRun !== null,
+          "conflict",
+          "Task is not the captured active tree generation",
+        );
+        nativeTaskId = tree.nativeRun;
+      }
+    }
     // Known receipts precede maintenance. Sampling must stay outside the shared
     // SQL transaction; only acknowledged prior work is eligible for retirement.
     if (input.operationId === "resumeTask" && !(await store.get("task-control", key))) {
@@ -128,8 +191,11 @@ export class Controls {
         receipt.operationId,
         {
           auth,
+          ...(provenance ? { originAuth: provenance } : {}),
           input,
           admission: mapped.key,
+          ...(nativeTaskId === undefined ? {} : { nativeTaskId }),
+          ...(skipNative ? { skipNative: true as const } : {}),
           receipt,
           after: "",
           ...(growthBytes === undefined ? {} : { growthBytes }),
@@ -141,8 +207,71 @@ export class Controls {
     });
     await this.conversations.host.arm();
     // A failed/delayed delivery does not revoke the acknowledged durable intent.
-    await this.apply(receipt.operationId).catch(() => {});
+    if (!deferDelivery) await this.apply(receipt.operationId).catch(() => {});
     return receipt;
+  }
+  /** Explicit rooted retry refreshes refs; the once key, receipt and native ID stay original. */
+  async recoverOwned(
+    auth: D.AuthContext,
+    cid: string,
+    taskId: string,
+    requestId: string,
+    provenance: D.AuthContext,
+  ): Promise<void> {
+    const { store, authority } = this.conversations.host;
+    check(await store.get("tree-node", cid), "unauthorized", "Managed control required");
+    const receipt = await store.get<{ value: D.ControlReceipt }>(
+      "task-control",
+      `${provenance.principalId}:${taskId}:${requestId}`,
+    );
+    if (!receipt) return;
+    const mapping = await store.get<{ key: string }>("task-admission", taskId);
+    const admission = mapping ? await store.get<Admission>("admission", mapping.key) : undefined;
+    check(admission?.conversationId === cid, "conflict", "Control provenance changed");
+    const work = await store.get<ControlIntent>("control", receipt.value.operationId);
+    const continuation =
+      admission.continuation?.operationId === receipt.value.operationId
+        ? admission.continuation
+        : undefined;
+    // A delivered control retains its once receipt; no pending authority needs refresh.
+    if (!work && !continuation) return;
+    const action = work?.input.operationId === "cancelTask" ? "tasks.cancel" : "tasks.resume";
+    auth = await authority.forTree(
+      auth,
+      cid,
+      scope({ agentIds: [authority.agentId], conversationIds: [cid], actions: [action] }),
+    );
+    await authority.authorize(auth, action, cid);
+    const origin = work?.originAuth ?? work?.auth ?? continuation?.originAuth ?? continuation?.auth;
+    if (!origin) return;
+    if (work?.capacity || continuation)
+      await authority.operation(auth, cid, receipt.value.operationId, cid, action, origin);
+    await store.transaction(async (tx) => {
+      await authority.current(
+        auth,
+        scope({ agentIds: [authority.agentId], conversationIds: [cid], actions: [action] }),
+        tx,
+      );
+      const current = await store.get<ControlIntent>("control", receipt.value.operationId, tx);
+      if (current) {
+        current.originAuth ??= current.auth;
+        current.auth = auth;
+        await store.put("control", receipt.value.operationId, current, tx, Date.now());
+      }
+      const parent = (await store.get<Admission>("admission", admission.key, tx))!;
+      if (parent.continuation?.operationId === receipt.value.operationId) {
+        parent.continuation.originAuth ??= parent.continuation.auth;
+        parent.continuation.auth = auth;
+        await store.put(
+          "admission",
+          parent.key,
+          parent,
+          tx,
+          parent.state === "settled" ? undefined : Date.now(),
+        );
+      }
+    });
+    await this.conversations.host.arm();
   }
   async apply(id: string): Promise<void> {
     const { store, authority, pi } = this.conversations.host;
@@ -194,9 +323,21 @@ export class Controls {
           await store.put("control", id, intent, tx, Date.now());
         });
         if (batch.length === 16) return;
-        await pi
-          .session(row.piId)
-          .abort(admission.continuation?.operationId ?? admission.operationId);
+        const managed = await store.get<TreeRecord>("tree-node", admission.conversationId);
+        if (managed && intent.nativeTaskId === undefined && !intent.skipNative) {
+          if (managed.node.taskId === admission.taskId && managed.nativeRun !== null)
+            intent.nativeTaskId = managed.nativeRun;
+          else intent.skipNative = true;
+        }
+        if (intent.skipNative) {
+          // The owning close operation already joined this exact conversation.
+        } else if (intent.nativeTaskId !== undefined) {
+          // Bind to the captured native generation: never abort a later conversation turn.
+          await (await pi.pi()).abortTask(intent.nativeTaskId as TaskId, BACKGROUND_CONTEXT);
+        } else
+          await pi
+            .session(row.piId)
+            .abort(admission.continuation?.operationId ?? admission.operationId);
       } else {
         check(
           admission.state === "settled" || admission.continuation?.operationId === id,
@@ -208,6 +349,14 @@ export class Controls {
             ? admission.model
             : await this.conversations.host.selectModel(auth, action, admission.conversationId);
         if (!intent.capacity) {
+          await authority.operation(
+            auth,
+            admission.conversationId,
+            id,
+            admission.conversationId,
+            action,
+            intent.originAuth ?? intent.auth,
+          );
           await authority.physical.beforeGrowth(
             auth,
             scope({
@@ -266,6 +415,7 @@ export class Controls {
             current.continuation = {
               operationId: id,
               auth: intent.auth,
+              originAuth: intent.originAuth ?? intent.auth,
               capacity: intent.capacity!,
             };
             current.state = "accepted";

@@ -316,6 +316,14 @@ export class FreshJobs {
           ...resources,
           actions: ["jobs.dispatch"],
         });
+        await authority.operation(
+          jobAuth,
+          old.job.conversationId,
+          record.operation.operationId,
+          old.job.conversationId,
+          "jobs.dispatch",
+          auth,
+        );
         const capacity = unwrap(
           await authority.control.reserveCapacity(jobAuth, {
             operationId: record.operation.operationId,

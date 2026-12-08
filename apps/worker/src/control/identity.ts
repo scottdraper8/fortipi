@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type * as D from "../boundary/dto.js";
 import { delegation, emptyScope, requireGrant } from "./authorization.js";
 import { check, hash, id, json, next, ref, type Store } from "./store.js";
+import { treeProofGrants } from "./tree-authority.js";
 
 export interface CredentialRecord {
   credentialId: string;
@@ -47,8 +48,10 @@ export class Identities {
       } satisfies CredentialRecord);
     });
   }
-  current(ctx: D.AuthContext): CredentialRecord {
+  current(ctx: D.AuthContext, allowExpiredTreeProof = false): CredentialRecord {
     const c = this.store.get<CredentialRecord>("credential", ctx.credentialId);
+    const expected =
+      c && ctx.treeProofId ? treeProofGrants(this.store, c, ctx, allowExpiredTreeProof) : c?.grants;
     check(
       c &&
         ctx.deploymentId === this.deploymentId &&
@@ -58,7 +61,7 @@ export class Identities {
         c.principalId === ctx.principalId &&
         c.role === ctx.role &&
         c.expiresAt === ctx.credentialExpiresAt &&
-        json(c.grants) === json(ctx.grants),
+        json(expected) === json(ctx.grants),
       "unauthenticated",
       "Credential is no longer current",
     );

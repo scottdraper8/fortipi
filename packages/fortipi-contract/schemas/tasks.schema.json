@@ -92,6 +92,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1024
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": ["requestId"],
@@ -106,6 +111,11 @@
         },
         "continuation": {
           "enum": ["next-submit", "retry-approved", "resume"]
+        },
+        "expectedActiveGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": ["requestId", "continuation"],

@@ -132,3 +132,63 @@ clipboard timeout checks run on real local files/processes. Windows ACL behavior
 installed packs, genuine Worker recovery, browser Origin enforcement and deployed/
 PTY acceptance require the respective real environments. A fixture pass never
 substitutes for those release gates.
+
+`/tree ROOT [ROOT ...]` attaches the public duplex tree session. The tree shows
+parent/child nesting, lifetime and active-turn generations, unread feedback and
+pending typed requests. `/focus NODE` changes the conversation in the composer
+without detaching the other roots. Snapshots follow bounded pages; a partial tree
+is explicitly labelled and can be refreshed with `/tree-refresh ROOT`.
+
+Tree sessions start with read permissions. `/tree-actions ACTION,ACTION,...`
+requests an exact action ceiling, subject to the application's existing grants;
+it does not grant permissions. Mutations require both their tree permission and
+ordinary action (for example `trees.launch,conversations.create`). Include
+`events.read,conversations.read,trees.read` for the live view. The help screen
+lists the finite permissions and commands.
+
+- `/launch TITLE` creates a child of the captured focused node.
+- `/queue TEXT` queues input; `/steer TEXT` targets the captured current turn.
+- `/interrupt` interrupts that turn while preserving descendants.
+- `/close-tree` previews the named focused subtree and sends no close. Use the
+  displayed `/close-tree confirm NODE REQUEST` to confirm that exact preview,
+  or `/close-tree cancel`. Changing focus cannot retarget the confirmation;
+  changed authority or node generations require a new preview. Once confirmed,
+  it remains **closing** until the server settles it. Sibling trees stay attached.
+- `/detach`, disconnect and terminal exit end only the local attachment.
+- `/tree-prompts` displays correlated requests; choose a request to review it,
+  then `/tree-reply REQUEST CHOICE [TEXT]` uses one of its advertised choices.
+  Approval replies show and refetch the complete approval context.
+
+The protected file beside the selected profiles file, named
+`<profiles-file>.tree-state.sqlite`, shares recovery metadata between processes.
+Its separate `.identity.json` marker prevents a missing initialized database from
+silently becoming empty state. SQLite owns its rollback journal. Runtime TUI
+processes update intent rows and per-profile selections rather than replacing the
+startup profile JSON; configuration edits still use `saveProfiles` explicitly.
+Legacy JSON `treeState` is imported once per configuration binding, so an old
+snapshot cannot resurrect forgotten rows. Mutable selections do not change that
+binding; origin/profile configuration and exact requested ceilings remain isolated.
+
+Recovery contains only scoped public IDs, generations, digests, receipt summaries
+and cursor observations. It never stores message/title text or credential
+contents. Before a command is sent, its exact immutable intent must be committed.
+An accepted server receipt stays accepted if a later metadata write fails; the
+TUI reports that storage needs reconciliation instead of replaying the operation.
+The existing eight-context, 32-tracked-intent and 100-root limits remain. Explicit
+forget creates a permanent hidden record (at most 1024 per profile); limits fail
+closed rather than dropping records, stealing stale locks or reclaiming by age.
+A new process takes fresh
+snapshots and does not replay mutations. `/tree-intents` lists tracked actions;
+`/tree-retry REQUEST [ORIGINAL TEXT]` explicitly retries the original identity
+after verifying its scope and text digest. `/tree-forget REQUEST` removes local
+tracking only, without cancelling server work. Changed authority or a stale
+generation is shown as a refusal rather than a request with a new identity.
+
+The controller and keyboard tree cases use the actual public SDK and native local
+HTTP/WebSocket transport. Their service models receipts and public events, but
+omits backend authorization, Pi execution and backend durability. Controller
+recreation exercises local metadata recovery; real process crash, independent
+public clients and installed terminal behavior remain integration requirements.
+The protected-file case also exercises two actual Node processes, SQLite commit/
+rollback, writer death and stale-writer/forget races using synthetic metadata.
+It establishes local storage mechanics, not backend or provider durability.

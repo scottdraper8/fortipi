@@ -19,7 +19,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
-import { t as listTar } from "tar";
+import { entries as tarEntries } from "tar";
 import { parse as parseYaml } from "yaml";
 import type { DeviceEvidenceData } from "../tests/clients/device-observer.ts";
 import { observeNativeEvidenceFailure } from "../tests/clients/native-evidence-observation.ts";
@@ -364,114 +364,81 @@ export async function archiveInventory(
   const seen = new Set<string>();
   let manifest: Record<string, unknown> | undefined;
   let total = 0;
-  let failure: unknown;
   let headers = 0;
-  const parser = listTar({
-    strict: true,
-    maxMetaEntrySize: 1024 * 1024,
-    maxDecompressionRatio: 1000,
-    onReadEntry(entry) {
-      try {
-        assert.ok(++headers < 30000, "Archive header bound");
-        assert.ok(
-          entry.path.startsWith("package/") && !entry.linkpath,
-          "Archive prefix/link rejected",
-        );
-        if (entry.path === "package/" && entry.type === "Directory") {
-          entry.resume();
-          return;
-        }
-        const raw = entry.path.slice(8).replace(/\/$/, "");
-        const local =
-          plan && entry.type === "Directory" ? raw : (plan ? packageEntryPath : safePath)(raw);
-        assert.ok(!seen.has(local.toLowerCase()), "Duplicate normalized archive path");
-        seen.add(local.toLowerCase());
-        assert.ok(seen.size < 30000, "Archive record bound");
-        assert.ok(
-          entry.type === "File" || entry.type === "Directory",
-          "Special archive entry rejected",
-        );
-        if (entry.type === "Directory") {
-          if (plan) assert.ok(plan.directories.has(local), "Unknown authorized archive directory");
-          entry.resume();
-          return;
-        }
-        total += entry.size;
-        const authorized = plan?.files.get(local);
-        if (plan) {
-          assert.ok(authorized, "Unknown authorized archive member");
-          assert.equal(entry.size, authorized.size, "Authorized archive size differs");
-          assert.equal(
-            (entry.mode ?? 0) & 0o777,
-            authorized.mode,
-            "Authorized archive mode differs",
-          );
-        }
-        const reviewedSea = sea && local === seaPath;
-        assert.ok(
-          (entry.size <= 32_000_000 || (reviewedSea && entry.size === sea.size)) &&
-            total <= byteLimit,
-          "Archive byte bound",
-        );
-        const hash = createHash("sha256");
-        let size = 0;
-        const chunks: Buffer[] | undefined = local === "package.json" ? [] : undefined;
-        entry.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          hash.update(chunk);
-          chunks?.push(chunk);
-        });
-        entry.on("end", () => {
-          try {
-            assert.equal(size, entry.size);
-            const sha256 = hash.digest("hex");
-            if (authorized)
-              assert.equal(sha256, authorized.sha256, "Authorized archive hash differs");
-            if (reviewedSea) {
-              assert.equal(size, sea.size, "Archive SEA size differs");
-              assert.equal(sha256, sea.sha256, "Archive SEA hash differs");
-            }
-            const mode = (entry.mode ?? 0) & 0o777;
-            assert.ok((mode & 0o022) === 0, "Writable archive mode");
-            entries.push({ path: local, size, mode, sha256 });
-            if (chunks) manifest = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-          } catch (error) {
-            failure = error;
-            parser.abort(error instanceof Error ? error : new Error("Archive rejected"));
-          }
-        });
-      } catch (error) {
-        failure = error;
-        parser.abort(error instanceof Error ? error : new Error("Archive rejected"));
-      }
-    },
-  });
-  const finished = once(parser, "end");
-  const timer = setTimeout(() => parser.abort(new Error("Archive verification timeout")), 120000);
-  timer.unref();
   const input = createReadStream(path, { highWaterMark: 64 * 1024 });
   let compressed = 0;
-  if (plan)
-    input.on("data", (chunk: Buffer) => {
+  const boundedInput = async function* () {
+    for await (const chunk of input) {
       compressed += chunk.length;
-      if (compressed > plan.compressedLimit)
-        parser.abort(new Error("Archive compressed input bound"));
-    });
-  input.on("error", (error) => {
-    failure = error;
-    parser.abort(error);
-  });
-  parser.once("error", () => input.destroy());
+      if (plan) assert.ok(compressed <= plan.compressedLimit, "Archive compressed input bound");
+      yield chunk;
+    }
+  };
+  const timer = setTimeout(() => input.destroy(new Error("Archive verification timeout")), 120000);
+  timer.unref();
   try {
-    input.pipe(parser);
-    await finished;
-  } catch (error) {
-    throw failure ?? error;
+    for await (const entry of tarEntries(boundedInput(), {
+      strict: true,
+      maxMetaEntrySize: 1024 * 1024,
+      maxDecompressionRatio: 1000,
+    })) {
+      assert.ok(++headers < 30000, "Archive header bound");
+      assert.ok(
+        entry.path.startsWith("package/") && !entry.linkpath,
+        "Archive prefix/link rejected",
+      );
+      if (entry.path === "package/" && entry.type === "Directory") continue;
+      const raw = entry.path.slice(8).replace(/\/$/, "");
+      const local =
+        plan && entry.type === "Directory" ? raw : (plan ? packageEntryPath : safePath)(raw);
+      assert.ok(!seen.has(local.toLowerCase()), "Duplicate normalized archive path");
+      seen.add(local.toLowerCase());
+      assert.ok(seen.size < 30000, "Archive record bound");
+      assert.ok(
+        entry.type === "File" || entry.type === "Directory",
+        "Special archive entry rejected",
+      );
+      if (entry.type === "Directory") {
+        if (plan) assert.ok(plan.directories.has(local), "Unknown authorized archive directory");
+        continue;
+      }
+      total += entry.size;
+      const authorized = plan?.files.get(local);
+      if (plan) {
+        assert.ok(authorized, "Unknown authorized archive member");
+        assert.equal(entry.size, authorized.size, "Authorized archive size differs");
+        assert.equal((entry.mode ?? 0) & 0o777, authorized.mode, "Authorized archive mode differs");
+      }
+      const reviewedSea = sea && local === seaPath;
+      assert.ok(
+        (entry.size <= 32_000_000 || (reviewedSea && entry.size === sea.size)) &&
+          total <= byteLimit,
+        "Archive byte bound",
+      );
+      const hash = createHash("sha256");
+      let size = 0;
+      const chunks: Buffer[] | undefined = local === "package.json" ? [] : undefined;
+      for await (const chunk of entry.body) {
+        size += chunk.length;
+        hash.update(chunk);
+        chunks?.push(Buffer.from(chunk));
+      }
+      assert.equal(size, entry.size);
+      const sha256 = hash.digest("hex");
+      if (authorized) assert.equal(sha256, authorized.sha256, "Authorized archive hash differs");
+      if (reviewedSea) {
+        assert.equal(size, sea.size, "Archive SEA size differs");
+        assert.equal(sha256, sea.sha256, "Archive SEA hash differs");
+      }
+      const mode = (entry.mode ?? 0) & 0o777;
+      assert.ok((mode & 0o022) === 0, "Writable archive mode");
+      entries.push({ path: local, size, mode, sha256 });
+      if (chunks) manifest = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    }
   } finally {
     clearTimeout(timer);
     input.destroy();
   }
-  if (failure) throw failure;
   if (plan) {
     assert.equal(total, plan.total, "Authorized archive total differs");
     assert.equal(entries.length, plan.files.size, "Incomplete authorized archive");

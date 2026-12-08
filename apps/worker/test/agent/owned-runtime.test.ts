@@ -3,11 +3,27 @@ import { resolve } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { spawnOwnedRuntime } from "../owned-runtime.ts";
+import { joinOwnedProcessGroup } from "./owned-process-group.ts";
 
 test("owned supervisor retains its live capability after inner exit, joins drained pipes, and preserves SIGKILL", {
   skip: process.platform === "win32",
   timeout: 20000,
-}, async () => {
+}, async (t) => {
+  let observations = 0;
+  const probe = t.mock.method(process, "kill", (pid: number, signal?: number | NodeJS.Signals) => {
+    assert.equal(pid, -process.pid);
+    assert.equal(signal, 0);
+    observations++;
+    throw Object.assign(new Error("Synthetic process-group observation"), {
+      code: observations === 1 ? "EPERM" : "ESRCH",
+    });
+  });
+  try {
+    await joinOwnedProcessGroup(process.pid);
+    assert.equal(observations, 2, "Permission uncertainty must wait for confirmed group absence");
+  } finally {
+    probe.mock.restore();
+  }
   const fixture = resolve(import.meta.dirname, "owned-runtime.fixture.ts");
   for (const mode of ["early-exit", "held-command", "slow-drain"] as const) {
     const runtime = spawnOwnedRuntime([fixture, mode], {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { resourceId } from "../../src/api/common.ts";
 import type * as D from "../../src/boundary/dto.js";
 import { config, harness, request, uuid, value } from "./harness.ts";
 
@@ -100,6 +101,345 @@ const reservationInput = (ownerId: string, admissionSlots = 0) => ({
   policyVersion: 1,
   bytes: 4096,
   admissionSlots,
+});
+
+test("explicit current tree recovery preserves one capacity identity across new principals and a delayed valid original", async () => {
+  const h = await harness();
+  try {
+    await naturalWindow();
+    const admin = await h.auth(),
+      agentId = await agent(h, admin);
+    const rootId = resourceId("c", agentId),
+      nodeId = resourceId("c", agentId);
+    const manager = await registered(h, admin, resources(agentId, "conversations.read", rootId));
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId: rootId,
+        parentId: null,
+        bindingVersion: 1,
+      }),
+    );
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId,
+        parentId: rootId,
+        bindingVersion: 1,
+      }),
+    );
+    const launchCredential = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "launch-only",
+          version: 1,
+          resources: {
+            ...resources(agentId, "conversations.create", rootId),
+            actions: ["trees.read", "conversations.read", "trees.launch", "conversations.create"],
+          },
+        },
+      ],
+    });
+    const launchContext = value(
+      await h.cp.deriveTreeAuthority(await h.auth(launchCredential.token), {
+        agentId,
+        nodeId: rootId,
+        purpose: "launch",
+        resources: {
+          ...resources(agentId, "conversations.create", rootId),
+          actions: ["trees.launch", "conversations.create"],
+        },
+      }),
+    );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: launchContext,
+          action: "conversations.create",
+          resources: resources(agentId, "conversations.create", rootId),
+        }),
+      ).allowed,
+      true,
+      "Paired create+launch needs no input grant",
+    );
+    assert.equal(
+      (
+        await h.cp.deriveTreeAuthority(launchContext, {
+          agentId,
+          nodeId: rootId,
+          purpose: "input",
+          resources: resources(agentId, "messages.submit", rootId),
+        })
+      ).ok,
+      false,
+      "Launch-only authority cannot become input authority",
+    );
+    const issued = await Promise.all(
+      [0, 1, 2].map(() =>
+        h.mint({
+          requestId: uuid(),
+          role: "client",
+          grants: [
+            {
+              grantId: "root-input",
+              version: 1,
+              resources: {
+                ...resources(agentId, "messages.submit", rootId),
+                actions: [
+                  "messages.submit",
+                  "conversations.steer",
+                  "trees.input",
+                  "trees.read",
+                  "conversations.read",
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const actors = await Promise.all(
+      issued.map(async (c) => {
+        const auth = await h.auth(c.token);
+        return value(
+          await h.cp.deriveTreeAuthority(auth, {
+            agentId,
+            nodeId,
+            purpose: "input",
+            resources: resources(agentId, "messages.submit", nodeId),
+          }),
+        );
+      }),
+    );
+    const original = actors[0]!,
+      adopted = actors[1]!,
+      unrelated = actors[2]!;
+    const otherOperation = value(
+      await h.cp.deriveTreeAuthority(original, {
+        agentId,
+        nodeId,
+        purpose: "input",
+        resources: resources(agentId, "conversations.steer", nodeId),
+      }),
+    );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: original,
+          action: "messages.submit",
+          resources: resources(agentId, "messages.submit", nodeId),
+        }),
+      ).allowed,
+      true,
+      "Another same-node registration does not invalidate the admitted input",
+    );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: otherOperation,
+          action: "conversations.steer",
+          resources: resources(agentId, "conversations.steer", nodeId),
+        }),
+      ).allowed,
+      true,
+    );
+    assert.notEqual(original.principalId, adopted.principalId);
+    const input = reservationInput(nodeId, 1);
+    const origin = {
+      credentialId: original.credentialId,
+      generation: original.generation,
+      grantVersion: original.grantVersion,
+      principalId: original.principalId,
+    };
+    const claim = {
+      nodeId,
+      operationId: input.operationId,
+      ownerId: nodeId,
+      action: "messages.submit",
+      origin,
+      recovery: false,
+    };
+    value(await h.cp.bindTreeOperation(original, claim));
+    const gate = Promise.withResolvers<void>();
+    const delayedOriginal = (async () => {
+      await gate.promise;
+      return h.cp.reserveCapacity(original, input);
+    })();
+    const before = JSON.parse(await h.cp.capacityUsage()) as { reserved: number; slots: number };
+    assert.equal(
+      (await h.cp.reserveCapacity(unrelated, input)).ok,
+      false,
+      "Reconnect/current scope alone does not adopt an old operation",
+    );
+    value(await h.cp.bindTreeOperation(adopted, { ...claim, recovery: true }));
+    const first = value(await h.cp.reserveCapacity(adopted, input));
+    gate.resolve();
+    assert.deepEqual(
+      value(await delayedOriginal),
+      first,
+      "The still-valid delayed original cannot create a second principal-key reservation",
+    );
+    assert.deepEqual(value(await h.cp.reserveCapacity(adopted, input)), first);
+    assert.equal(await h.cp.rowCount("capacity_reservation"), 1);
+    const after = JSON.parse(await h.cp.capacityUsage()) as { reserved: number; slots: number };
+    assert.equal(after.reserved - before.reserved, input.bytes);
+    assert.equal(after.slots - before.slots, 1);
+    assert.equal(
+      (await h.cp.reserveCapacity(adopted, { ...input, bytes: input.bytes + 1 })).ok,
+      false,
+    );
+    value(
+      await h.cp.settleCapacity(adopted, {
+        reservationId: first.reservationId,
+        disposition: "unused",
+        observedBytes: 0,
+      }),
+    );
+
+    // A committed CP reservation whose application reply was lost is found by
+    // immutable origin/op/owner before any allocation under the fresh actor.
+    const lostInput = reservationInput(nodeId, 1);
+    const lostClaim = { ...claim, operationId: lostInput.operationId };
+    value(await h.cp.bindTreeOperation(original, lostClaim));
+    const lost = value(await h.cp.reserveCapacity(original, lostInput));
+    value(await h.cp.bindTreeOperation(adopted, { ...lostClaim, recovery: true }));
+    assert.deepEqual(value(await h.cp.reserveCapacity(adopted, lostInput)), lost);
+    assert.equal(await h.cp.rowCount("capacity_reservation"), 2);
+    const retained = JSON.parse((await h.cp.capacityProvenance(lost.reservationId))!) as {
+      principal: string;
+      reservation: D.CapacityReservation;
+    };
+    assert.equal(retained.principal, original.principalId);
+    assert.deepEqual(retained.reservation, lost);
+    value(
+      await h.cp.settleCapacity(adopted, {
+        reservationId: lost.reservationId,
+        disposition: "consumed",
+        observedBytes: 1024,
+      }),
+    );
+    assert.equal(
+      (
+        await h.cp.settleCapacity(unrelated, {
+          reservationId: lost.reservationId,
+          disposition: "consumed",
+          observedBytes: 1024,
+        })
+      ).ok,
+      false,
+    );
+    assert.equal(
+      (
+        await h.cp.bindTreeOperation(adopted, {
+          ...lostClaim,
+          recovery: true,
+          origin: { ...origin, principalId: "forged" },
+        })
+      ).ok,
+      false,
+    );
+    const controlCredential = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "close-only",
+          version: 1,
+          resources: {
+            ...resources(agentId, "tasks.cancel", rootId),
+            actions: ["tasks.cancel", "trees.control"],
+          },
+        },
+      ],
+    });
+    const control = value(
+      await h.cp.deriveTreeAuthority(await h.auth(controlCredential.token), {
+        agentId,
+        nodeId,
+        purpose: "control",
+        resources: resources(agentId, "tasks.cancel", nodeId),
+      }),
+    );
+    const closingInput = reservationInput(nodeId, 1),
+      closingClaim = { ...claim, operationId: closingInput.operationId };
+    value(await h.cp.bindTreeOperation(original, closingClaim));
+    const closeGate = Promise.withResolvers<void>();
+    const delayedBeforeClose = (async () => {
+      await closeGate.promise;
+      return h.cp.reserveCapacity(original, closingInput);
+    })();
+    assert.equal(
+      value(
+        await h.cp.bindTreeOperation(control, { ...closingClaim, recovery: true, closeOnly: true }),
+      ),
+      null,
+      "The exact fenced operation had no reservation; this allocates none",
+    );
+    closeGate.resolve();
+    assert.equal(
+      (await delayedBeforeClose).ok,
+      false,
+      "Closed canonical claim fences the delayed valid original before legacy-key allocation",
+    );
+    assert.equal(
+      (await h.cp.reserveCapacity(control, closingInput)).ok,
+      false,
+      "Cleanup authority cannot become launch/input capacity authority",
+    );
+    assert.equal(await h.cp.rowCount("capacity_reservation"), 2);
+    value(
+      await h.cp.bindTreeOperation(control, { ...lostClaim, recovery: true, settlementOnly: true }),
+    );
+    assert.equal(
+      value(
+        await h.cp.settleCapacity(control, {
+          reservationId: lost.reservationId,
+          disposition: "consumed",
+          observedBytes: 1024,
+        }),
+      ).reservationId,
+      lost.reservationId,
+      "Close-only authority can finish the same measured original settlement",
+    );
+    value(
+      await h.cp.revokeCredential(
+        admin,
+        request(
+          "revokeCredential",
+          { requestId: uuid(), expectedGeneration: original.generation },
+          { id: original.credentialId },
+        ),
+      ),
+    );
+    for (const context of [original, otherOperation])
+      assert.equal(
+        (
+          await h.cp.authorize({
+            principal: context,
+            action: "messages.submit",
+            resources: resources(agentId, "messages.submit", nodeId),
+          })
+        ).ok,
+        false,
+        "Independent registrations retain credential revocation checks",
+      );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: adopted,
+          action: "messages.submit",
+          resources: resources(agentId, "messages.submit", nodeId),
+        }),
+      ).allowed,
+      true,
+    );
+  } finally {
+    await h.close();
+  }
 });
 
 test("ordinary registered Agent operations reserve and complete only their retained owner and one current logical grant", async () => {
@@ -421,6 +761,157 @@ test("retained Agent capacity rejects expired logical grants, credential floors 
       await h.cp.rowCount("capacity_reservation"),
       2,
       "denied completion must preserve outstanding evidence",
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("an events.read child command inside an events.read ceiling succeeds only when the current root grant covers trees.read", async () => {
+  const h = await harness();
+  try {
+    await naturalWindow();
+    const admin = await h.auth(),
+      agentId = await agent(h, admin);
+    const rootId = resourceId("c", agentId),
+      nodeId = resourceId("c", agentId);
+    const manager = await registered(h, admin, resources(agentId, "conversations.read", rootId));
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId: rootId,
+        parentId: null,
+        bindingVersion: 1,
+      }),
+    );
+    value(
+      await h.cp.bindTreeNode(manager, {
+        agentId,
+        rootId,
+        nodeId,
+        parentId: rootId,
+        bindingVersion: 1,
+      }),
+    );
+    const issued = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "events-and-trees",
+          version: 1,
+          resources: {
+            ...resources(agentId, "events.read", rootId),
+            actions: ["events.read", "trees.read"],
+          },
+        },
+      ],
+    });
+    const auth = await h.auth(issued.token);
+    const ceiling = resources(agentId, "events.read", nodeId);
+    const derived = value(
+      await h.cp.deriveTreeAuthority(auth, {
+        agentId,
+        nodeId,
+        resources: resources(agentId, "events.read", nodeId),
+        ceiling,
+      }),
+    );
+    assert.equal(
+      value(
+        await h.cp.authorize({
+          principal: derived,
+          action: "events.read",
+          resources: resources(agentId, "events.read", nodeId),
+        }),
+      ).allowed,
+      true,
+      "events.read child command inside an events.read ceiling succeeds",
+    );
+    const proofs = await h.cp.rowCount("tree-proof");
+    const proofKeys = await h.cp.rowCount("tree-proof-key");
+    const recipients = await h.cp.rowCount("recipient");
+    const outside = await h.cp.deriveTreeAuthority(auth, {
+      agentId,
+      nodeId,
+      resources: resources(agentId, "trees.read", nodeId),
+      ceiling,
+    });
+    assert.equal(outside.ok, false, "a command action outside the ticket ceiling is refused");
+    if (!outside.ok) assert.equal(outside.code, "unauthorized");
+    assert.equal(await h.cp.rowCount("tree-proof"), proofs);
+    assert.equal(await h.cp.rowCount("tree-proof-key"), proofKeys);
+    assert.equal(await h.cp.rowCount("recipient"), recipients);
+    const narrow = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "events-only",
+          version: 1,
+          resources: resources(agentId, "events.read", rootId),
+        },
+      ],
+    });
+    const missing = await h.cp.deriveTreeAuthority(await h.auth(narrow.token), {
+      agentId,
+      nodeId,
+      resources: resources(agentId, "events.read", nodeId),
+      ceiling,
+    });
+    assert.equal(missing.ok, false, "a root grant that lacks trees.read is still refused");
+    if (!missing.ok) assert.equal(missing.code, "unauthorized");
+    const split = await h.mint({
+      requestId: uuid(),
+      role: "client",
+      grants: [
+        {
+          grantId: "split-events",
+          version: 1,
+          resources: resources(agentId, "events.read", rootId),
+        },
+        {
+          grantId: "split-trees",
+          version: 1,
+          resources: resources(agentId, "trees.read", rootId),
+        },
+      ],
+    });
+    assert.equal(
+      (
+        await h.cp.deriveTreeAuthority(await h.auth(split.token), {
+          agentId,
+          nodeId,
+          resources: resources(agentId, "events.read", nodeId),
+          ceiling,
+        })
+      ).ok,
+      false,
+      "separate grants cannot be unioned for command and tree-purpose authority",
+    );
+    assert.equal(
+      (
+        await h.cp.deriveTreeAuthority(auth, {
+          agentId,
+          nodeId,
+          resources: resources(agentId, "events.read", nodeId),
+          ceiling: resources(agentId, "events.read", resourceId("c", agentId)),
+        })
+      ).ok,
+      false,
+      "a sibling ceiling cannot authorize the requested child",
+    );
+    assert.equal(await h.cp.rowCount("tree-proof"), proofs, "refused derivation writes no proof");
+    assert.equal(
+      await h.cp.rowCount("tree-proof-key"),
+      proofKeys,
+      "refused derivation writes no proof key",
+    );
+    assert.equal(
+      await h.cp.rowCount("recipient"),
+      recipients,
+      "refused derivation writes no recipient",
     );
   } finally {
     await h.close();

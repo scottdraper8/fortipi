@@ -24,4 +24,6 @@ void test("actual browser package exports bundle without Node modules; importing
   const native = await import("fortipi-client/node");
   assert.equal(typeof main.FortiPiClient, "function");
   assert.equal(typeof native.FortiPiClient, "function");
+  assert.equal(typeof main.TreeCommandError, "function");
+  assert.equal(typeof native.TreeCommandError, "function");
 });

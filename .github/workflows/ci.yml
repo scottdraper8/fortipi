@@ -88,7 +88,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: "12.23.0"
+          version: "12.25.1"
           run_install: false
           cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -107,6 +107,10 @@ jobs:
       - run: node scripts/verify-foundation.ts --egress
       - run: node tools/unstale/review-supply-chain.ts --locks --check
         if: github.event_name != 'workflow_dispatch'
+      - run: node scripts/check-security-overrides.ts --check --live --stale
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: pnpm run check:pins
         if: github.event_name != 'workflow_dispatch'
       - run: node --test tools/unstale/foundation.test.ts
@@ -300,7 +304,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: "12.23.0"
+          version: "12.25.1"
           run_install: false
           cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -360,6 +364,13 @@ jobs:
         run: |
           node scripts/build-workspaces.ts build:evidence
           node --require ./scripts/source-test-processes.ts --test --test-reporter=tap --test-timeout=900000 --test-name-pattern='^native artifact index is atomic and immutable; a different reader streams real retained bytes and bounded ranges after job authority expires$' apps/worker/test/control/native-artifacts.test.ts
+      - name: Verify protected TUI recovery and package-manager safety on the native filesystem
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          node scripts/build-workspaces.ts build:evidence
+          node --test --test-reporter=tap --test-timeout=180000 packages/fortipi-tui/test/profiles.test.ts
+          node --test --test-reporter=tap --test-timeout=120000 --test-name-pattern='^package-manager verification rejects a real executable with the wrong version$' tools/unstale/foundation.test.ts
       - run: pnpm run test:executor
       - name: Require runner hardener health
         if: always()

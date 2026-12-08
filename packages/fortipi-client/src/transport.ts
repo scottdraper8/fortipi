@@ -6,6 +6,7 @@ import type { ServerFrame } from "./validation.js";
 
 export interface StreamConnection {
   close(): void;
+  fail(error: FortiPiError): void;
   done: Promise<void>;
   send(command: ClientCommand): void;
 }
@@ -15,7 +16,7 @@ export function openStream(
   ticket: string,
   signal: AbortSignal,
   onFrame: (frame: ServerFrame) => Promise<void>,
-  onOpen: () => ClientCommand,
+  onOpen: () => ClientCommand | readonly ClientCommand[],
 ): StreamConnection {
   checkAbort(signal);
   const url = new URL("/v1/stream", http.origin);
@@ -34,7 +35,7 @@ export function openStream(
     bytes = 0,
     settled = false;
   let chain = Promise.resolve();
-  let subscribeRequestId = "";
+  const subscribeRequestIds = new Set<string>();
   let complete: () => void = () => {};
   let reject: (error: unknown) => void = () => {};
   const done = new Promise<void>((resolve, fail) => {
@@ -56,9 +57,14 @@ export function openStream(
     open: () => {
       clearTimeout(handshake);
       try {
-        const command = onOpen();
-        subscribeRequestId = command.requestId;
-        send(command);
+        const opened = onOpen();
+        const commands: readonly ClientCommand[] = Array.isArray(opened)
+          ? opened
+          : [opened as ClientCommand];
+        for (const command of commands) {
+          subscribeRequestIds.add(command.requestId);
+          send(command);
+        }
         handshake = setTimeout(
           () => finish(new FortiPiError("subscribe_timeout", { retryable: true })),
           http.options.timeoutMs ?? 30000,
@@ -116,7 +122,8 @@ export function openStream(
             !("durability" in frame) &&
             ((frame.type === "ack" &&
               frame.operationId === "replayEvents" &&
-              frame.requestId === subscribeRequestId) ||
+              subscribeRequestIds.delete(frame.requestId) &&
+              subscribeRequestIds.size === 0) ||
               frame.type === "error" ||
               frame.type === "resync_required")
           )
@@ -186,7 +193,7 @@ export function openStream(
   for (const [type, listener] of Object.entries(listeners)) socket.addEventListener(type, listener);
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) finish();
-  return { close: () => finish(), done, send };
+  return { close: () => finish(), fail: finish, done, send };
 }
 
 /** Low-level generated upgrade operations. The caller owns frame decoding and the returned socket. */

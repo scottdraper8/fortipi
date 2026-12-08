@@ -913,7 +913,7 @@ export function verifySourceKitToolchain(
   assert.equal(manifest.engines?.pnpm, pnpm, "Archived pnpm engine differs");
   assert.deepEqual(
     [revision.node, revision.pnpm, revision.tar],
-    ["26.13.1", pnpm, "7.5.23"],
+    ["26.13.1", pnpm, "8.1.0"],
     "Source kit toolchain differs from authenticated source",
   );
 }
@@ -932,7 +932,7 @@ export async function verifySourceKit(
     "Extraction directory must be a real directory",
   );
   assert.deepEqual(await readdir(directory), [], "Kit extraction requires an empty directory");
-  await extractTar({ cwd: directory, file: options.kit, strict: true, noChmod: true });
+  await extractTar({ cwd: directory, file: options.kit, strict: true, chmod: false });
   const revision = await load<{
     sourceCommit: string;
     sourceArchiveSha256: string;

@@ -39,6 +39,7 @@ export interface OperationMap {
           | "executor-messages.schema.json"
           | "infrastructure.schema.json"
           | "jobs.schema.json"
+          | "subagents.schema.json"
           | "tasks.schema.json"
           | "transfers.schema.json"
           | "workspaces.schema.json";
@@ -1539,6 +1540,113 @@ export interface OperationMap {
       | { status: 409; body: OperationError<"conflict"> }
       | { status: 413; body: OperationError<"payload_too_large"> }
       | { status: 501; body: OperationError<"unsupported"> };
+  };
+  launchSubagent: {
+    request: {
+      operationId: "launchSubagent";
+      path: { id: string };
+      query: T.Empty;
+      body: T.TreeLaunch;
+    };
+    response:
+      | { status: 202; body: T.TreeReceipt }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> }
+      | { status: 409; body: OperationError<"conflict"> }
+      | { status: 413; body: OperationError<"payload_too_large"> }
+      | { status: 501; body: OperationError<"unsupported"> };
+  };
+  inputSubagent: {
+    request: {
+      operationId: "inputSubagent";
+      path: { id: string };
+      query: T.Empty;
+      body: T.TreeInput;
+    };
+    response:
+      | { status: 202; body: T.TreeReceipt }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> }
+      | { status: 409; body: OperationError<"conflict"> }
+      | { status: 413; body: OperationError<"payload_too_large"> }
+      | { status: 501; body: OperationError<"unsupported"> };
+  };
+  controlSubagent: {
+    request: {
+      operationId: "controlSubagent";
+      path: { id: string };
+      query: T.Empty;
+      body: T.TreeControl;
+    };
+    response:
+      | { status: 202; body: T.TreeReceipt }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> }
+      | { status: 409; body: OperationError<"conflict"> }
+      | { status: 413; body: OperationError<"payload_too_large"> }
+      | { status: 501; body: OperationError<"unsupported"> };
+  };
+  replySubagent: {
+    request: {
+      operationId: "replySubagent";
+      path: { id: string };
+      query: T.Empty;
+      body: T.TreeReply;
+    };
+    response:
+      | { status: 202; body: T.TreeReceipt }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> }
+      | { status: 409; body: OperationError<"conflict"> }
+      | { status: 413; body: OperationError<"payload_too_large"> }
+      | { status: 501; body: OperationError<"unsupported"> };
+  };
+  snapshotSubagents: {
+    request: {
+      operationId: "snapshotSubagents";
+      path: { id: string };
+      query: T.PageQuery;
+      body: undefined;
+    };
+    response:
+      | { status: 200; body: T.TreeSnapshot }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> };
   };
 }
 export type OperationId = keyof OperationMap;

@@ -23,6 +23,7 @@ import { readStorageSample } from "./storage-budget.js";
 import { ControlError, check, fail, id, json, outcome, Store, same } from "./store.js";
 import { type ExecutorState, Tickets } from "./tickets.js";
 import { currentToolContext } from "./tool-context.js";
+import { bindTreeNode, bindTreeProofRegistration, deriveTreeAuthority } from "./tree-authority.js";
 import { WorkspaceLeases } from "./workspace-leases.js";
 
 export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc {
@@ -187,6 +188,56 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
     return this.#call(ctx, () =>
       currentToolContext(this.directory, this.executors, this.tickets, this.env, ctx, input),
     );
+  }
+  async bindTreeNode(
+    ctx: D.AuthContext,
+    input: D.TreeBindingInput,
+  ): Promise<D.Outcome<D.TreeAuthorityBinding>> {
+    return this.#call(ctx, () =>
+      this.store.tx(() => bindTreeNode(this.store, this.identities.current(ctx), ctx, input)),
+    );
+  }
+  async bindTreeOperation(
+    ctx: D.AuthContext,
+    input: D.TreeOperationInput,
+  ): Promise<D.Outcome<D.CapacityReservation | null>> {
+    return this.#call(ctx, () => this.capacity.bindTreeOperation(ctx, input));
+  }
+  async deriveTreeAuthority(
+    ctx: D.AuthContext,
+    input: D.TreeAuthorityInput,
+  ): Promise<D.Outcome<D.AuthContext>> {
+    return outcome(ctx.requestId, async () => {
+      await this.initialized;
+      // Only this proof refresh path accepts an expired proof; current
+      // credential/grant versions, expiry and exact recomputation still apply.
+      const credential = this.identities.current(ctx, true);
+      const derived = deriveTreeAuthority(this.store, credential, ctx, input);
+      if (!derived.treeProofId) return derived;
+      this.capacity.admitRequest(ctx.principalId);
+      // A purpose-only refresh must not infer an ordinary effect from absent body data.
+      // Effectful callers already supply their paired ordinary action explicitly.
+      const action =
+        input.resources.actions.find((a) => !a.startsWith("trees.")) ?? input.resources.actions[0];
+      check(action, "invalid_request", "Tree authority requires a requested action");
+      const resources = {
+        ...input.resources,
+        agentIds: [input.agentId],
+        conversationIds: action === "conversations.create" ? [] : [input.nodeId],
+        actions: [action],
+      };
+      const registration = this.tickets.register(derived, {
+        credential: {
+          credentialId: derived.credentialId,
+          generation: derived.generation,
+          grantVersion: derived.grantVersion,
+        },
+        recipient: { kind: "agent", id: input.agentId },
+        resources,
+        treeProofId: derived.treeProofId,
+      });
+      return bindTreeProofRegistration(this.store, derived, registration.registrationId);
+    });
   }
   async registerAuthorityRecipient(
     ctx: D.AuthContext,

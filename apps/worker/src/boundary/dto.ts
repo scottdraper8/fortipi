@@ -30,6 +30,41 @@ export interface AuthContext extends T.CredentialRef {
   deadline: number;
   /** Required on resource calls; CP registration must precede first authority use. */
   registrationId?: string;
+  /** Server-only registered derivation, never a bearer or public client field. */
+  treeProofId?: string;
+}
+export type TreePurpose = "read" | "launch" | "input" | "control" | "reply";
+export interface TreeBindingInput {
+  agentId: string;
+  rootId: string;
+  parentId: string | null;
+  nodeId: string;
+  bindingVersion: 1;
+  cleanupOnly?: true;
+}
+export interface TreeAuthorityBinding extends TreeBindingInput {
+  policy: T.ResourceScope;
+  controlPolicy: T.ResourceScope;
+  depth: number;
+}
+export interface TreeAuthorityInput {
+  agentId: string;
+  nodeId: string;
+  resources: T.ResourceScope;
+  purpose?: TreePurpose;
+  /** The original ticket ceiling, supplied by the trusted stream owner. */
+  ceiling?: T.ResourceScope;
+}
+export interface TreeOperationInput {
+  nodeId: string;
+  operationId: string;
+  ownerId: string;
+  action: string;
+  origin: T.CredentialRef & { principalId: string };
+  recovery: boolean;
+  /** May complete an existing reservation after a joined subtree close; never reserve. */
+  settlementOnly?: true;
+  closeOnly?: true;
 }
 export type ResourceAuthContext = AuthContext & { registrationId: string };
 /** CP persists the pending request/registration first; authority checks CAS, digest and floors before acknowledging. */
@@ -89,6 +124,7 @@ export interface AuthorityRecipientRequest {
   recipient: T.Recipient;
   resources: T.ResourceScope;
   executor?: { executorId: string; generation: number };
+  treeProofId?: string;
 }
 export interface AuthorityRegistration extends AuthorityRecipientRequest {
   registrationId: string;

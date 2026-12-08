@@ -21,6 +21,15 @@ export class TestControlPlane extends ControlPlane {
     );
     return row?.settlement ? JSON.stringify(row.settlement) : undefined;
   }
+  async capacityProvenance(reservationId: string): Promise<string | undefined> {
+    const row = this.store.get<{ principal: string; reservation: D.CapacityReservation }>(
+      "capacity_reservation",
+      reservationId,
+    );
+    return row
+      ? JSON.stringify({ principal: row.principal, reservation: row.reservation })
+      : undefined;
+  }
   async streamRegistration(envelope: string): Promise<string> {
     const identity: unknown = JSON.parse(envelope);
     check(
@@ -486,6 +495,7 @@ export type FixtureControl = DurableObject<Env> &
     TestControlPlane,
     | "capacityUsage"
     | "capacitySettlement"
+    | "capacityProvenance"
     | "deployment"
     | "streamRegistration"
     | "replaceTicketAgents"
