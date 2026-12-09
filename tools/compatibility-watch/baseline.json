@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "47bca3d7832386010c73952d5904da6e71d2e1b4",
+        "commit": "10724db88fff5a336949d1d6619005a3b5bf7f0f",
         "version": "1.8.0",
         "paths": {
           "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
-          "packages/ai": "15e9e8f50302822b607654793a3d5b2a0c380403599996319b27f3e4f7854720",
-          "packages/chord": "c3e5da06771c62bb192d7b174e737d0eff6cc9be5180408af1638d8fa1fb1e2b",
+          "packages/ai": "b9311106027913b4d17da8ab81e7ad4c7b31ab9a8e7e8d2a9847b29b86f9694a",
+          "packages/chord": "327ec6530eabdf077171b4a3201e20c09e6470b1e59523bd6c92389e33b3eb1b",
           "packages/codemode": "e2d9988bd48e520acf70d88a7cc0faf1f5d5e6813c9bfb38056cbb6799131026",
           "packages/durable": "1be09a46c7e8da6a3aae13a021def9df0440a3ab85110d082c74b50741b0df5f",
           "packages/env": "05f7116bc46297f645396a329545674f584c8a26b048402017de17c022381805",
@@ -135,7 +135,7 @@
           "packages/tui": "e1253192bb818523df36c19a2d121cf579e353769f88e374a47c7f3bcfe8811e",
           "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
         },
-        "sha256": "46fefe0a219509343f9c6b8ecffd146e26a2728243e0dd4c85cd003bec5ad7e4"
+        "sha256": "63d45bd0f3c9a1ce15f63c91e79b7af2433310fa61a03cb62c932719ed32394e"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-08T23:29:25.964Z",
-      "reviewNote": "Reviewed 8b70ad1e..47bca3d7 across all seven commits and every watched Pi tree. Only Durable changes: prompt/tool deltas now use one minimal pi.system entry, preserve existing section/tool positions until the next full baseline, and use pi-ai getToolStateChanges; compaction accounting and tests follow that representation. Other watched packages are byte-identical. FortiPi retains exact Pi/Chord 1.6.0, so no prompt-cache, tool-order, compaction, runtime, provider, storage or replay behavior is adopted."
+      "reviewedAt": "2026-12-09T02:18:52.541Z",
+      "reviewNote": "Reviewed 47bca3d7..4b30efec across all six commits and every watched Pi tree. AI changes only an upstream model name in a provider test. Chord replaces recursive sameJson descent after 256 levels with a pending-pair worklist, preventing stack overflow for deeply nested JSON; p4 macOS packaging changes are outside watched runtime trees. FortiPi retains exact Pi/Chord 1.6.0, so no equality, storage, context, runtime, provider or replay behavior is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "cc229b0ee4c8291249d47fd111cef2e455b6a136",
+        "commit": "14ca563559fa62880d484b8d3af8602241940e1e",
         "version": "4.172.1",
         "paths": {
-          "packages/wrangler": "d04ff0f3598ecdb7e09f9904e590e6742df6b5e54b8d1a0f4a631e5833521ba3",
-          "packages/wrangler/package.json": "dd159bada716051e215e69585aad1864bf3e09d002e6f729b648c73d0e99d4cd"
+          "packages/wrangler": "b018cdbae30a3b166e07bd77f195ce5daa97d9c522f434da485e2f4493ea5d31",
+          "packages/wrangler/package.json": "0d0b4b631ea4f625f6f1b8df984d159359accb33c16d4f349985925ce9a74490"
         },
-        "sha256": "fa452014386308f2b111bfed1cc17e3b16b6b787ee722d116d1b8772897b4ccc"
+        "sha256": "9b0ef5cb83dcafe8f55f6d33c79e8800800eeed9514b4320507aae68c55277a5"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
       },
-      "reviewedAt": "2026-12-08T23:29:25.964Z",
-      "reviewNote": "Reviewed 76cde566..cc229b0e and Wrangler 4.172.1. Remote preview now authenticates in-process fetches and rejects browser-origin, rebound-host and nonlocal requests before attaching developer preview credentials; tests cover the validation. FortiPi retains exact Wrangler 4.168.0 and uses local test/deployment paths under its own origin, credential and network controls, so no remote-preview, request-validation, proxy, deployment or dependency behavior is adopted."
+      "reviewedAt": "2026-12-09T02:18:52.541Z",
+      "reviewNote": "Reviewed cc229b0e..14ca5635. The only watched change is packages/wrangler/package.json development metadata for tsrs type checking; Wrangler runtime and release version remain 4.172.1 with no implementation change. FortiPi retains exact Wrangler 4.168.0 and its locked graph, so no typecheck, config, preview, deployment or dependency behavior is adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T23:29:25.964Z",
+        "basisReviewedAt": "2026-12-09T02:18:52.541Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 8b70ad1e..47bca3d7: Durable changes prompt/tool deltas to one minimal pi.system entry, preserving positions until a full baseline and updating compaction accounting. FortiPi adopts none of those prompt-cache, tool-order or compaction changes. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 47bca3d7..4b30efec: Chord makes sameJson stack-safe after 256 nested levels while AI changes only a provider test model name; p4 packaging is outside the runtime cohort. FortiPi adopts no equality, context or storage change. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T23:29:25.964Z",
+        "basisReviewedAt": "2026-12-09T02:18:52.541Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -388,7 +388,7 @@
             "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.168.0, Miniflare, workerd, workers-types and patch/source facts remain unchanged. Reviewed 76cde566..cc229b0e and 4.172.1: remote preview authenticates in-process fetches and rejects browser-origin, rebound-host and nonlocal requests before attaching preview credentials. FortiPi adopts none of those preview/proxy changes and retains its explicit compatibility date and governed Miniflare ws override. Actual deployment, image and public-runtime behavior remain separately verified release gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.168.0, Miniflare, workerd, workers-types and patch/source facts remain unchanged. Reviewed cc229b0e..14ca5635: only Wrangler package development metadata changes for tsrs type checking; runtime implementation and release version remain unchanged. FortiPi adopts no typecheck, config, preview, deployment or dependency change and retains its explicit compatibility date and governed Miniflare ws override. Actual deployment, image and public-runtime behavior remain separately verified release gates."
       }
     }
   }
