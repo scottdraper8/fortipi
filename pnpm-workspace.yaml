@@ -6,7 +6,6 @@ minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
 minimumReleaseAgeExclude:
   - "node-gyp@13.2.0"
-  - "@cloudflare/workers-utils@0.63.0"
   - "miniflare@5.20261207.1"
   - "wrangler@4.172.1"
 trustPolicy: no-downgrade
