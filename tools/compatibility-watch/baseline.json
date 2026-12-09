@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "e7816df81f35ecefc56ff9fed9acfccab2475860",
-        "version": "1.8.0",
+        "commit": "85ee63c864afecd47ca8c9c1068ec4964efbda45",
+        "version": "1.9.0",
         "paths": {
-          "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
-          "packages/ai": "2247a64302c34b3d260a0c4722104ca52f2a3a10c4deb866d8027235b3c5fed2",
-          "packages/chord": "6da05428922e701da4ba6f65490e69700dd82437974681ee835af7c582dcc890",
-          "packages/codemode": "e2d9988bd48e520acf70d88a7cc0faf1f5d5e6813c9bfb38056cbb6799131026",
-          "packages/durable": "1be09a46c7e8da6a3aae13a021def9df0440a3ab85110d082c74b50741b0df5f",
-          "packages/env": "9f7b00d6e11c385d957cdb24d43f6356eaa09fd2c0645488e2ed18f1adb779ec",
-          "packages/mcp": "4eb9aba59ffa84fc2312b4d0d96787ecce23cfbc3d156df292368a41d2a8810f",
-          "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
-          "packages/telemetry": "c6ac98b0c33b1baf3c8f91c8216001ad018f402d58db8a18334d1b01681d2019",
-          "packages/tui": "e1253192bb818523df36c19a2d121cf579e353769f88e374a47c7f3bcfe8811e",
-          "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
+          "packages/agent": "298086b755529578a0b08126294cd5cfd9f9bb55cc8acac42ac442e67b7b7d9f",
+          "packages/ai": "400644c27cfcee118e39bedf3d89a06ac657467bd533661505889e028b924921",
+          "packages/chord": "d123a81b88227bfb8b775f246b6ddd76939005adec1097368fcddbb07bfec722",
+          "packages/codemode": "d441b4c852c3942372e880024ac2f1d69c22087a1194bbca48d51e21df098a7a",
+          "packages/durable": "ec9dd03cf27a3dabce4011e4f9cdff09efe786ee4984d253caff268dd138bb7b",
+          "packages/env": "f55911c43199f089f431898e5bf98319ac331774ededd1b0e4748e6cfa121fd7",
+          "packages/mcp": "ccc196ea1de68d30f6cf3a31eb8f1218d673bcc25e5564ad06c2f4f3974a2a7c",
+          "packages/schema": "5edd174dcb3903fb337b825140f4f2eebd4c00aa3af11aba3c2dc457c029ee2d",
+          "packages/telemetry": "5aa84b84b8723c61623a0924386a4695d50ecc7ecbb16116af4bb682f46a6252",
+          "packages/tui": "98a9bb5e624c65c054635c62346b530ca2e6eee335c072c801a40b29f0bccdec",
+          "packages/durable/package.json": "2e2fb21504aa335267cc9aa4f63058bc26e56d76a9cf30435f0a582d003018a5"
         },
-        "sha256": "b499cb1a1d6cd44b220f00d054dc05f185525a44bd0c0385bb3ae9fed351380d"
+        "sha256": "4f4964669b955acf61ebdcc5f83f8c4e85120f455371b151454f718c5a4cbb73"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-09T17:32:26.000Z",
-      "reviewNote": "Reviewed 10724db8..e7816df8 across all 431 commits and the complete watched Pi trees. Changes are limited to packages/ai, packages/chord and packages/env; agent, codemode, durable, mcp, schema, telemetry and tui are unchanged. Chord corrects Node plugin path containment for names beginning with '..' while retaining path-escape and symlink refusal. AI reverts unreleased cross-API supportsTemperature enforcement, which may expose future upgrades to models that reject temperature. Env makes Connection.close asynchronous and aborts or awaits in-flight resources, but FortiPi does not import pi-env. FortiPi retains exact Pi/Chord 1.6.0 and the real PiHarness durable loop; no provider, plugin-loader, lifecycle, storage, replay or harness change is adopted. No current path-traversal or durability regression was found; hold all pins."
+      "reviewedAt": "2026-12-09T21:30:42.000Z",
+      "reviewNote": "Reviewed e7816df8..85ee63c across 36 commits, including Pi 1.9.0 and a later coding-agent documentation commit. Pi AI adds the opt-in Google AI Ultra interactions/OAuth provider and retry/error rules; pi-mcp fixes orphaned stdio process groups and malformed OAuth callback targets; pi-tui accelerates framed and standalone Unicode width calculation. Agent, Chord, Codemode, Durable, Env, Schema and Telemetry movement is release metadata, dependency alignment or tests; Durable has no source-runtime change, and 85ee63c changes only the coding-agent changelog. FortiPi retains exact Pi/Chord 1.6.0 and its real PiHarness durable loop, so no provider, MCP, TUI, storage, replay, cancellation or recovery change is adopted. The MCP cleanup and callback hardening are outside the installed cohort and do not establish an urgent FortiPi vulnerability; hold all pins pending a separately qualified upgrade."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "52e265e587d1b7685d9b92e850caa5a1b869a880",
+        "commit": "224c67ba0878b2208585ed590757426872aca3b3",
         "version": "4.172.1",
         "paths": {
-          "packages/wrangler": "2e36ec7204cccb38cc96f94249ac009810fc9cdcf2bf5c447d8ca143b9a016b2",
-          "packages/wrangler/package.json": "07521453e64148d01e86efe4bca898b6c8d006eeae8913ec2f78e61e5cf32a7c"
+          "packages/wrangler": "31d3f8d1c3fb52c6ed13295cc6cdc601e9793876d4440b129590e556f5d77fe1",
+          "packages/wrangler/package.json": "7be7f045678e80ce6644fc247d3c1456b56635f2ee2024b2a506769bb1c28d19"
         },
-        "sha256": "1d6b6bfe08fa57ff6d26ccba4466e82e8e44957ce5f521b64d67e54f56ccf34f"
+        "sha256": "fddb016b5c631a9552ee8f760a2cead9bedd0f9afa1fa8529393e4b680a078af"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-09T17:32:26.000Z",
-      "reviewNote": "Reviewed 14ca5635..52e265e5 across all 14 commits/143 files. The tip is unreleased and still reports Wrangler 4.172.1 and Miniflare/workerd 20261207.1. Material movement upgrades Undici 7.30.2 to 8.13.1, raises the Node floor to 22.19.0 and defaults SDK-owned requests to HTTP/1.1 while preserving proxy and explicit dispatcher behavior. It also fixes Miniflare cc/bcc-only email parity, static-assets preview JSON, AI Search pagination and cf Durable Object guidance. Undici's public 7.30.4 and 8.14.1 security releases each fix thirteen vulnerabilities in their respective lines. FortiPi does not adopt the tip: the exact Wrangler/Miniflare/workers-utils cohort is retained with governed, expiring parent overrides from vulnerable Undici 7.30.2 to reviewed 7.30.5. Compatibility date 2026-11-10 and direct workers-types 20261124.2 remain unchanged; retire the override only through a released qualified cohort."
+      "reviewedAt": "2026-12-09T21:30:42.000Z",
+      "reviewNote": "Reviewed the prior 14ca5635..52e265e5 movement and the new 52e265e5..224c67ba range of four unreleased commits. The new same-version Wrangler 4.172.1 main changes build scripts to native Node type stripping, adds a session-scoped recommendation to use Cloudflare's cf CLI, and tests local Artifacts Git events supplied by Miniflare; it does not change FortiPi's deployment/configuration/image paths, compatibility date, published archive or reviewed patch. The Miniflare event work affects local Artifacts development only. No new Undici dependency movement appears in this range; FortiPi continues to hold the unreleased Undici 8 movement and retains the exact Wrangler/Miniflare/workers-utils cohort with governed, expiring parent overrides from vulnerable Undici 7.30.2 to reviewed 7.30.5. No release, runtime or patch adoption is warranted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-09T17:32:26.000Z",
+        "basisReviewedAt": "2026-12-09T21:30:42.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 10724db8..e7816df8: Chord tightens plugin path containment, AI reverts unreleased cross-API temperature enforcement, and pi-env changes cleanup semantics outside FortiPi imports; durable, agent, schema, telemetry and TUI remain unchanged. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed e7816df8..85ee63c: Pi 1.9.0 adds an opt-in Google AI Ultra provider, MCP process/OAuth hardening and a TUI width-performance fix, while Durable runtime source is unchanged; the later commit is coding-agent documentation only. None is adopted. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-09T17:32:26.000Z",
+        "basisReviewedAt": "2026-12-09T21:30:42.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -392,7 +392,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-types, workers-utils 0.63.0, governed Undici 7.30.5 parent overrides and the reviewed patch are source-bound. The cohort resolves ws only to 8.23.1 without an override. Reviewed 14ca5635..52e265e5 and held the unreleased Undici 8 movement; the explicit compatibility date remains unchanged. Override retirement, deployment, image and public-runtime behavior remain separate exact-candidate gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-types, workers-utils 0.63.0, governed Undici 7.30.5 parent overrides and the reviewed patch are source-bound. The cohort resolves ws only to 8.23.1 without an override. Reviewed 14ca5635..224c67ba: held the unreleased Undici 8 movement; later same-version main changes build tooling, a cf CLI notice and local Artifacts Git events without changing FortiPi deployment/image paths. Override retirement, deployment, image and public-runtime behavior remain separate exact-candidate gates."
       }
     }
   }
