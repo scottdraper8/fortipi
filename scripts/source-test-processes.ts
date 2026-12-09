@@ -461,6 +461,9 @@ export function sourceTestDiagnostic(line: string): boolean {
       !line.includes("../")) ||
     failureDiagnostic(line) ||
     failureCallerDiagnostic(line) ||
+    /^\{"diagnostic":"renderer-state-deadline","stage":"(?:agents-list|conversations-list|conversation-online|task-completed|disconnected|reconnected|tree-online|tree-actions|focus-parent|launch-command|launched-child-projection|child-unread|focus-child|close-preview|close-cancelled|close-confirmation-required|focus-root|child-closing|tree-detached|ids-view)"\}$/.test(
+      line,
+    ) ||
     allocationFailureDiagnostic(line) ||
     allocationPhaseDiagnostic(line) ||
     /^# \{"diagnostic":"approval-phase","phase":"(?:fixture|original-approval-wait|original-approval-snapshot|original-approval-read|original-reject|original-cancel-wait|acknowledge-rejection|fresh-authority|fresh-request|fresh-approval-wait|fresh-identity|fresh-reject|fresh-cancel-wait|narrow-authority|identity-conflicts|standalone-new-job|standalone-job-read|standalone-cancel|standalone-cancel-retry|standalone-cancel-wait|final-job-read|close)","event":(?:"aborted","elapsedMs":(?:0|[1-9]\d{0,3}|[1-5]\d{4}|60000)(?:,"phaseElapsedMs":(?:0|[1-9]\d{0,3}|[1-5]\d{4}|60000))?|"transition","elapsedMs":(?:0|[1-9]\d{0,3}|[1-5]\d{4}|60000),"phaseElapsedMs":(?:0|[1-9]\d{0,3}|[1-5]\d{4}|60000))\}$/.test(

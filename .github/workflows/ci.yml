@@ -65,9 +65,6 @@ jobs:
             cdn.playwright.dev:443
             playwright.download.prss.microsoft.com:443
             archive.ubuntu.com:80
-            security.ubuntu.com:80
-            azure.archive.ubuntu.com:80
-            *.ec2.archive.ubuntu.com:80
             packages.microsoft.com:443
             api.unstale.sh:443
             unstale.sh:443
@@ -209,7 +206,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/prepare-release.ts retained-evidence --candidate "$RUNNER_TEMP/candidate/candidate.json" --reference "$RUNNER_TEMP/candidate-reference.json"
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: printf '%s\n' 'http://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null && timeout --signal=TERM --kill-after=30s 10m pnpm exec playwright install --with-deps chromium
       - name: Verify complete local acceptance (installed clients and infrastructure)
         run: pnpm run test:browser
         if: github.event_name != 'workflow_dispatch'

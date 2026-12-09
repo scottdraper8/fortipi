@@ -47,6 +47,44 @@ function runtimeCallFrame(lines: string[], call: "await poll(" | "await launch()
   return `apps/worker/test/integration/runtime.ts:${match.index + 1}:${match.line.indexOf(call) + 1}`;
 }
 
+test("renderer deadline observation accepts only reviewed stages", () => {
+  const stages = [
+    "agents-list",
+    "conversations-list",
+    "conversation-online",
+    "task-completed",
+    "disconnected",
+    "reconnected",
+    "tree-online",
+    "tree-actions",
+    "focus-parent",
+    "launch-command",
+    "launched-child-projection",
+    "child-unread",
+    "focus-child",
+    "close-preview",
+    "close-cancelled",
+    "close-confirmation-required",
+    "focus-root",
+    "child-closing",
+    "tree-detached",
+    "ids-view",
+  ];
+  for (const stage of stages) {
+    assert.equal(
+      sourceTestDiagnostic(JSON.stringify({ diagnostic: "renderer-state-deadline", stage })),
+      true,
+    );
+  }
+  for (const changed of [
+    { diagnostic: "renderer-state-deadline", stage: canary },
+    { diagnostic: "renderer-state-deadline", stage: "agents-list", detail: canary },
+    { diagnostic: "renderer-state-deadline", stage: 1 },
+  ]) {
+    assert.equal(sourceTestDiagnostic(JSON.stringify(changed)), false);
+  }
+});
+
 test("reentry failure observation forwards bounded phases without error payloads", async () => {
   for (const phase of [
     "listen",

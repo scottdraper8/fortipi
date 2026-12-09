@@ -48,41 +48,52 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
       noAnimation: true,
     });
     terminal.key("/agents\r");
-    await wait(() => controller.choices.length === 1);
+    await wait("agents-list", () => controller.choices.length === 1);
     terminal.key("\u001b[Z");
     terminal.key("\t");
     terminal.key("\r");
-    await wait(() => controller.view === "conversations" && controller.choices[0]?.id === "conv_1");
+    await wait(
+      "conversations-list",
+      () => controller.view === "conversations" && controller.choices[0]?.id === "conv_1",
+    );
     terminal.key("\r");
-    await wait(() => controller.connection === "online");
+    await wait("conversation-online", () => controller.connection === "online");
     terminal.key("\u001b");
     terminal.key("typed from keyboard\r");
     await wait(
+      "task-completed",
       () =>
         service.admissions.size === 1 &&
         controller.projection.tasks.get("task_1")?.status.state === "completed",
     );
     terminal.key("/disconnect\r");
-    await wait(() => controller.connection === "offline");
+    await wait("disconnected", () => controller.connection === "offline");
     terminal.key("/reconnect\r");
-    await wait(() => controller.connection === "online");
+    await wait("reconnected", () => controller.connection === "online");
     terminal.key("/tree conv_1 conv_B\r");
-    await wait(() => controller.treeConnection === "online" && controller.tree.nodes.size === 2);
+    await wait(
+      "tree-online",
+      () => controller.treeConnection === "online" && controller.tree.nodes.size === 2,
+    );
     terminal.key("\u001b[Z");
     terminal.key(
       "/tree-actions events.read,conversations.read,trees.read,trees.launch,conversations.create,trees.input,messages.submit,conversations.steer,trees.control,tasks.cancel,trees.reply,tasks.resume,approvals.decide\r",
     );
     await wait(
+      "tree-actions",
       () =>
         controller.treeConnection === "online" && controller.treeActions.includes("trees.launch"),
     );
     terminal.key("/focus conv_B\r");
-    await wait(() => controller.tree.focused === "conv_B" && controller.view === "tree");
+    await wait(
+      "focus-parent",
+      () => controller.tree.focused === "conv_B" && controller.view === "tree",
+    );
     terminal.key("/launch keyboard child\r");
-    await wait(() => service.treeCommands.some((c) => c.type === "tree.launch"));
+    await wait("launch-command", () => service.treeCommands.some((c) => c.type === "tree.launch"));
     const child = [...service.treeNodes.values()].find((n) => n.parentId === "conv_B")!;
     try {
-      await wait(() => controller.tree.nodes.has(child.nodeId));
+      await wait("launched-child-projection", () => controller.tree.nodes.has(child.nodeId));
     } catch (error) {
       t.diagnostic(
         JSON.stringify({
@@ -106,16 +117,19 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
       sourceSeq: 1,
       content: "safe\u001b]52;c;hidden\u0007 feedback",
     });
-    await wait(() => controller.tree.unread.get(child.nodeId) === 1);
+    await wait("child-unread", () => controller.tree.unread.get(child.nodeId) === 1);
     terminal.key(`/focus ${child.nodeId}\r`);
-    await wait(() => controller.tree.focused === child.nodeId && controller.view === "tree");
+    await wait(
+      "focus-child",
+      () => controller.tree.focused === child.nodeId && controller.view === "tree",
+    );
     assert(content(controller).includes("safe feedback"));
     assert(!content(controller).includes("hidden"));
     const beforeClose = service.treeCommands.filter(
       (c) => c.type === "tree.control" && c.input.body.action === "close",
     ).length;
     terminal.key("/close-tree\r");
-    await wait(() => controller.detail.includes(`Close subtree ${child.nodeId}`));
+    await wait("close-preview", () => controller.detail.includes(`Close subtree ${child.nodeId}`));
     assert(content(controller).includes(`Close subtree ${child.nodeId}`));
     assert.equal(
       service.treeCommands.filter(
@@ -124,24 +138,29 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
       beforeClose,
     );
     terminal.key("/close-tree cancel\r");
-    await wait(() => controller.notice.includes("preview cancelled"));
+    await wait("close-cancelled", () => controller.notice.includes("preview cancelled"));
     terminal.key("/close-tree\r");
-    await wait(() => controller.notice.includes("explicit named confirmation required"));
+    await wait("close-confirmation-required", () =>
+      controller.notice.includes("explicit named confirmation required"),
+    );
     const confirm = controller.detail
       .split("\n")
       .find((line) => line.startsWith("/close-tree confirm "))!;
     assert(confirm.includes(child.nodeId));
     terminal.key("/focus conv_1\r");
-    await wait(() => controller.tree.focused === "conv_1" && controller.view === "tree");
+    await wait(
+      "focus-root",
+      () => controller.tree.focused === "conv_1" && controller.view === "tree",
+    );
     terminal.key(`${confirm}\r`);
-    await wait(() => controller.tree.nodes.get(child.nodeId)?.state === "closing");
+    await wait("child-closing", () => controller.tree.nodes.get(child.nodeId)?.state === "closing");
     assert(content(controller).includes("closing"));
     assert.equal(service.treeNodes.get("conv_1")!.state, "open");
     const closeCount = service.treeCommands.filter(
       (c) => c.type === "tree.control" && c.input.body.action === "close",
     ).length;
     terminal.key("/detach\r");
-    await wait(() => controller.treeConnection === "offline");
+    await wait("tree-detached", () => controller.treeConnection === "offline");
     assert.equal(
       service.treeCommands.filter(
         (c) => c.type === "tree.control" && c.input.body.action === "close",
@@ -172,7 +191,7 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
     assert.equal(controller.detail, "");
     assert.equal(artifactSignal?.aborted, true);
     terminal.key("/ids\r");
-    await wait(() => controller.view === "ids");
+    await wait("ids-view", () => controller.view === "ids");
     assert(terminal.output.includes("FortiPi"));
     assert(terminal.output.includes("fixture"));
     terminal.key("\u0003");
@@ -184,10 +203,13 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
     await service.close();
   }
 });
-async function wait(predicate: () => boolean): Promise<void> {
+async function wait(stage: string, predicate: () => boolean): Promise<void> {
   const end = Date.now() + 5000;
   while (!predicate()) {
-    if (Date.now() > end) throw new Error("component state deadline");
+    if (Date.now() > end) {
+      process.stderr.write(`${JSON.stringify({ diagnostic: "renderer-state-deadline", stage })}\n`);
+      throw new Error("component state deadline");
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }

@@ -346,14 +346,12 @@ test("fresh deployment operate provisions pinned Chromium before credentials wit
   const release = object(
     parse(await readFile(resolve(repository, ".github/workflows/release.yml"), "utf8")),
   );
-  const command = "pnpm exec playwright install --with-deps chromium";
+  const command =
+    "printf '%s\\n' 'http://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null && timeout --signal=TERM --kill-after=30s 10m pnpm exec playwright install --with-deps chromium";
   const requiredEndpoints = [
     "cdn.playwright.dev:443",
     "playwright.download.prss.microsoft.com:443",
     "archive.ubuntu.com:80",
-    "security.ubuntu.com:80",
-    "azure.archive.ubuntu.com:80",
-    "*.ec2.archive.ubuntu.com:80",
     "packages.microsoft.com:443",
   ];
   const assertEndpoints = (workflow: Record<string, unknown>, jobName: string) => {
