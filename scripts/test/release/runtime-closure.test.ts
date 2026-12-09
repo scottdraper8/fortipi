@@ -116,7 +116,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
       ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
       ["https-proxy-agent", ["7.0.6", "9.1.0"]],
       ["agent-base", ["7.1.4", "9.0.0"]],
-      ["undici", ["7.30.2", "8.14.1"]],
+      ["undici", ["7.30.5", "8.14.1"]],
     ] as const) {
       const instances: ((typeof actualCli.instances)[number] | undefined)[] = versions.map(
         (version) =>
@@ -270,7 +270,7 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
           ["https-proxy-agent", ["7.0.6", "9.1.0"]],
           ["agent-base", ["7.1.4", "9.0.0"]],
-          ["undici", ["7.30.2", "8.14.1"]],
+          ["undici", ["7.30.5", "8.14.1"]],
         ] as const) {
           const paths = versions.map(
             (version) =>

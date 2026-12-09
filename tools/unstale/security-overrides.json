@@ -1,6 +1,97 @@
 {
   "format": 1,
-  "overrides": [],
+  "overrides": [
+    {
+      "selector": "@cloudflare/workers-utils@0.63.0>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
+      "advisories": [
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
+      ],
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Workers Utils pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    },
+    {
+      "selector": "miniflare@5.20261207.1>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
+      "advisories": [
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
+      ],
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Miniflare pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    },
+    {
+      "selector": "wrangler@4.172.1>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
+      "advisories": [
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
+      ],
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Wrangler pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    }
+  ],
   "exceptions": [],
   "resolutions": [
     {

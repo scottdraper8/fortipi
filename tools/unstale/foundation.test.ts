@@ -15,6 +15,7 @@ import { checkLicenses } from "../../scripts/check-licenses.ts";
 import type { Manifest, SupplyChain } from "../../scripts/check-pins.ts";
 import { checkPins, json, manifestPaths, yaml } from "../../scripts/check-pins.ts";
 import {
+  advisoryRangeAllows,
   checkGovernedFindings,
   checkSecurityLock,
   githubRequestHeaders,
@@ -621,6 +622,9 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
     "user-agent": "fortipi-security-policy",
     authorization: "Bearer synthetic-token",
   });
+  assert.equal(advisoryRangeAllows("7.30.2", ">= 7.0.0, < 7.30.4"), true);
+  assert.equal(advisoryRangeAllows("7.30.5", ">= 7.0.0, < 7.30.4"), false);
+  assert.throws(() => advisoryRangeAllows("7.30.2", "workspace:*"), /Unsupported advisory/);
 });
 
 test("release-age stale probe distinguishes required and unnecessary exemptions", async () => {
@@ -974,7 +978,7 @@ test("unstale summaries require exact checked governed finding evidence", async 
     },
     verification: ["node scripts/check-security-overrides.ts --check"],
   });
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-03T12:00:00Z"));
+  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
   const exception = policy.exceptions[0];
   assert.ok(exception);
   const evidence = Object.fromEntries(

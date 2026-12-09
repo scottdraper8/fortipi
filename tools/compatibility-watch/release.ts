@@ -31,7 +31,7 @@ const packages: Record<InstalledReference, string[]> = {
     "wrangler@4.172.1",
     "miniflare@5.20261207.1",
     "@cloudflare/workers-utils@0.63.0",
-    "undici@7.30.2",
+    "undici@7.30.5",
     "workerd@1.20261207.1",
     "@cloudflare/workers-types@5.20261124.2",
     "@cloudflare/workers-types@5.20261207.1",

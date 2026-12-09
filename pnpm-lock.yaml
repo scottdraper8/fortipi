@@ -181,6 +181,11 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+overrides:
+  '@cloudflare/workers-utils@0.63.0>undici': 7.30.5
+  miniflare@5.20261207.1>undici: 7.30.5
+  wrangler@4.172.1>undici: 7.30.5
+
 patchedDependencies:
   wrangler@4.172.1: 075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4
 
@@ -2196,8 +2201,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@7.30.2:
-    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
   undici@8.14.1:
@@ -2726,7 +2731,7 @@ snapshots:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
-      undici: 7.30.2
+      undici: 7.30.5
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -3743,7 +3748,7 @@ snapshots:
       '@cspotcode/source-map-support': 0.8.1
       '@types/ws': 8.5.10
       sharp: 0.35.5(@types/node@26.6.7)
-      undici: 7.30.2
+      undici: 7.30.5
       workerd: 1.20261207.1
       ws: 8.23.1
       youch: 4.1.0-beta.10
@@ -3976,7 +3981,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@7.30.2: {}
+  undici@7.30.5: {}
 
   undici@8.14.1: {}
 
@@ -4032,7 +4037,7 @@ snapshots:
       esbuild: 0.28.2
       miniflare: 5.20261207.1(@types/node@26.6.7)
       path-to-regexp: 6.3.0
-      undici: 7.30.2
+      undici: 7.30.5
       unenv: 2.0.0-rc.24
       workerd: 1.20261207.1
     optionalDependencies:
