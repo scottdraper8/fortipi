@@ -2,76 +2,97 @@
   "format": 1,
   "overrides": [
     {
-      "selector": "miniflare@5.20261123.1-beta>ws",
-      "target": "8.23.1",
-      "affectedIdentities": ["ws@8.21.0"],
-      "advisories": ["GHSA-37g9-w4hg-h9qr"],
-      "reason": "Miniflare fixes ws at an affected release; the exact parent selector moves only that edge to the reviewed fixed release.",
-      "upstreamTracking": [
-        "https://github.com/cloudflare/workers-sdk/issues/17340",
-        "https://github.com/cloudflare/workers-sdk/pull/17346"
-      ],
-      "localTracking": "https://github.com/scottdraper8/fortipi/issues/38",
-      "created": "2026-12-03",
-      "expires": "2027-03-03",
-      "verification": [
-        "node scripts/check-security-overrides.ts --check",
-        "node scripts/check-security-overrides.ts --check --live --stale",
-        "node tools/unstale/review-supply-chain.ts --locks --check"
-      ]
-    }
-  ],
-  "exceptions": [
-    {
-      "identity": "tar@7.5.23",
-      "allowedEdges": ["node-gyp@13.1.0>tar@7.5.23"],
+      "selector": "@cloudflare/workers-utils@0.63.0>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
       "advisories": [
-        "GHSA-25mm-r35j-6hgm",
-        "GHSA-343g-5v7x-x325",
-        "GHSA-3wwj-8j6r-q339",
-        "GHSA-4pf9-5fpx-xmr6",
-        "GHSA-5qxq-cgm8-6j7r",
-        "GHSA-6wwr-g865-f46r",
-        "GHSA-72fp-85cc-g945",
-        "GHSA-7c32-79xj-j3jp",
-        "GHSA-9239-v992-p74f",
-        "GHSA-98v3-7xjr-fg83",
-        "GHSA-9hmx-4f52-v64x",
-        "GHSA-ffhw-4r4q-5cwv",
-        "GHSA-gvrf-jx37-rjv5",
-        "GHSA-hqgx-p3r3-2cfg",
-        "GHSA-jmj2-9c5q-vw73",
-        "GHSA-mhqm-9wj8-w7r4",
-        "GHSA-mpg7-vg3p-wc3m",
-        "GHSA-p96f-8xj2-g85p",
-        "GHSA-ph3c-p786-j4rp",
-        "GHSA-qv2w-fc3h-pm27",
-        "GHSA-rgjp-p5j7-w36x",
-        "GHSA-wpwg-r92p-fjjh",
-        "GHSA-xm6h-2993-3ch9"
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
       ],
-      "reason": "node-gyp 13.1.0 retains tar 7 while upstream completes and releases its tar 8 migration; FortiPi limits this edge to repository-controlled native builds with pinned local headers and never invokes node-gyp on untrusted archives at runtime.",
-      "upstreamTracking": [
-        "https://github.com/nodejs/node-gyp/issues/3395",
-        "https://github.com/nodejs/node-gyp/pull/3396"
-      ],
-      "localTracking": "https://github.com/scottdraper8/fortipi/issues/37",
-      "created": "2026-12-03",
-      "expires": "2027-01-31",
-      "replacement": {
-        "package": "node-gyp",
-        "current": "13.1.0",
-        "dependency": "tar",
-        "safeVersion": "8.1.0"
-      },
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Workers Utils pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
       "verification": [
-        "node scripts/check-security-overrides.ts --check",
         "node scripts/check-security-overrides.ts --check --live --stale",
-        "node scripts/run-unstale.ts",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    },
+    {
+      "selector": "miniflare@5.20261207.1>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
+      "advisories": [
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
+      ],
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Miniflare pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    },
+    {
+      "selector": "wrangler@4.172.1>undici",
+      "target": "7.30.5",
+      "affectedIdentities": ["undici@7.30.2"],
+      "advisories": [
+        "GHSA-5p8q-mfqp-v63m",
+        "GHSA-8gc2-q8ww-ghwg",
+        "GHSA-fgj4-8x8v-fqhm",
+        "GHSA-g489-q6j6-rh55",
+        "GHSA-gc94-vjfp-fm7x",
+        "GHSA-h5rf-4xrf-76mc",
+        "GHSA-hx5c-5pjj-2548",
+        "GHSA-mf4q-95qj-5v8f",
+        "GHSA-pj2v-wx4q-45vc",
+        "GHSA-qfv9-2fjm-5p4m",
+        "GHSA-qpmw-hmf2-3j36",
+        "GHSA-v75p-g438-v7rr",
+        "GHSA-w33r-f3gw-3gch"
+      ],
+      "advisoryRepository": "nodejs/undici",
+      "reason": "Wrangler pins vulnerable Undici 7.30.2 exactly; use the reviewed security-fixed 7.30.5 archive until its parent release moves.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17250"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/42",
+      "created": "2026-12-09",
+      "expires": "2027-03-09",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
         "node tools/unstale/review-supply-chain.ts --locks --check"
       ]
     }
   ],
+  "exceptions": [],
   "resolutions": [
     {
       "identity": "tar@8.1.0",
@@ -82,7 +103,7 @@
       "parents": [
         "@earendil-works/chord@1.6.0",
         "@google/genai@2.32.0",
-        "miniflare@5.20261123.1-beta",
+        "miniflare@5.20261207.1",
         "openai@7.59.0"
       ]
     }

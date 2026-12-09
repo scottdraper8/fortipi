@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -16,12 +15,14 @@ const workspacePath = "pnpm-workspace.yaml";
 const supplyChainPath = "tools/unstale/supply-chain.json";
 const identityPattern = /^(?:@[^/@]+\/)?[^/@]+@[^@/]+$/;
 const advisoryPattern = /^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/;
+const advisoryResponseCache = new Map<string, Promise<Record<string, unknown>>>();
 
 interface ReviewedOverride {
   selector: string;
   target: string;
   affectedIdentities: string[];
   advisories: string[];
+  advisoryRepository: string;
   reason: string;
   upstreamTracking: string[];
   localTracking: string;
@@ -74,6 +75,11 @@ interface CheckOptions {
 interface SecurityCheck {
   policy: SecurityPolicy;
   findings: Record<string, string[]>;
+}
+interface CommandFailure extends Error {
+  code?: string | number;
+  stdout?: string;
+  stderr?: string;
 }
 
 function object(value: unknown, label: string): Record<string, unknown> {
@@ -159,6 +165,29 @@ function rangeAllows(version: string, range: string): boolean {
     if (base[1] > 0) return current[0] === 0 && current[1] === base[1];
     return current[0] === 0 && current[1] === 0 && current[2] === base[2];
   });
+}
+export function advisoryRangeAllows(version: string, range: string): boolean {
+  return range.split("||").some((alternative) =>
+    alternative.split(",").every((condition) => {
+      const match = /^(<=|>=|<|>)?\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(condition.trim());
+      assert.ok(match, `Unsupported advisory dependency range: ${range}`);
+      const boundary = match[2];
+      assert.ok(boundary);
+      const comparison = compareVersions(version, boundary);
+      switch (match[1]) {
+        case "<":
+          return comparison < 0;
+        case "<=":
+          return comparison <= 0;
+        case ">":
+          return comparison > 0;
+        case ">=":
+          return comparison >= 0;
+        default:
+          return comparison === 0;
+      }
+    }),
+  );
 }
 function exactSet(actual: string[], expected: string[], label: string): void {
   assert.deepEqual(sorted(actual), sorted(expected), label);
@@ -250,6 +279,7 @@ export function parseSecurityPolicy(raw: unknown, now = new Date()): SecurityPol
         "target",
         "affectedIdentities",
         "advisories",
+        "advisoryRepository",
         "reason",
         "upstreamTracking",
         "localTracking",
@@ -279,10 +309,16 @@ export function parseSecurityPolicy(raw: unknown, now = new Date()): SecurityPol
       affectedIdentities.every((identity) => identityName(identity) === child),
       `override ${index} affected identities do not match the selector`,
     );
+    assert.ok(
+      typeof value.advisoryRepository === "string" &&
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value.advisoryRepository),
+      `override ${index}.advisoryRepository is invalid`,
+    );
     return {
       selector: value.selector,
       target: value.target,
       affectedIdentities,
+      advisoryRepository: value.advisoryRepository,
       ...commonReview(value, `override ${index}`, now),
     };
   });
@@ -608,16 +644,112 @@ export function githubRequestHeaders(token = process.env.GITHUB_TOKEN): Record<s
     ...(token ? { authorization: `Bearer ${token}` } : {}),
   };
 }
+async function advisoryResponse(
+  url: string,
+  advisoryId: string,
+  fetchImpl: typeof fetch,
+): Promise<Record<string, unknown>> {
+  let pending = advisoryResponseCache.get(url);
+  if (!pending) {
+    pending = (async () => {
+      const response = await fetchImpl(url, {
+        headers: githubRequestHeaders(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok && response.status === 403 && fetchImpl === fetch) {
+        const endpoint = url.replace("https://api.github.com/", "");
+        const authenticated = await run("gh", ["api", endpoint], {
+          encoding: "utf8",
+          timeout: 30_000,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        return object(
+          JSON.parse(authenticated.stdout) as unknown,
+          `advisory response ${advisoryId}`,
+        );
+      }
+      assert.ok(response.ok, `Advisory source unavailable: ${url} (HTTP ${response.status})`);
+      return object(await response.json(), `advisory response ${advisoryId}`);
+    })();
+    advisoryResponseCache.set(url, pending);
+  }
+  return pending;
+}
+async function verifyOverrideAdvisories(
+  override: ReviewedOverride,
+  identity: string,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  const name = identityName(identity);
+  const version = identityVersion(identity);
+  versionParts(override.target);
+  for (const advisoryId of override.advisories) {
+    const url = `https://api.github.com/repos/${override.advisoryRepository}/security-advisories/${advisoryId}`;
+    const advisory = await advisoryResponse(url, advisoryId, fetchImpl);
+    assert.equal(advisory.ghsa_id, advisoryId, `Advisory identity changed: ${advisoryId}`);
+    assert.ok(advisory.published_at, `Advisory is not published: ${advisoryId}`);
+    assert.ok(!advisory.withdrawn_at, `Advisory was withdrawn: ${advisoryId}`);
+    assert.ok(Array.isArray(advisory.vulnerabilities), `Advisory schema changed: ${advisoryId}`);
+    const ranges = advisory.vulnerabilities
+      .map((item, index) => object(item, `advisory ${advisoryId} vulnerability ${index}`))
+      .filter((item) => {
+        const pkg = object(item.package, `advisory ${advisoryId} package`);
+        return pkg.ecosystem === "npm" && pkg.name === name;
+      })
+      .map((item) => {
+        assert.ok(
+          typeof item.vulnerable_version_range === "string",
+          `Advisory range missing: ${advisoryId}`,
+        );
+        return item.vulnerable_version_range;
+      });
+    assert.ok(ranges.length > 0, `Advisory package changed: ${advisoryId}`);
+    assert.ok(
+      ranges.some((range) => advisoryRangeAllows(version, range)),
+      `Advisory no longer affects ${identity}: ${advisoryId}`,
+    );
+    assert.ok(
+      ranges.every((range) => !advisoryRangeAllows(override.target, range)),
+      `Override target remains vulnerable: ${override.selector} (${advisoryId})`,
+    );
+  }
+}
+async function verifyOverrideFindingSet(
+  override: ReviewedOverride,
+  identity: string,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  const live = (await osvFindings([identity], fetchImpl))[identity] ?? [];
+  const unexpected = live.filter((advisoryId) => !override.advisories.includes(advisoryId));
+  assert.deepEqual(unexpected, [], `Override source finding set changed: ${identity}`);
+  await verifyOverrideAdvisories(override, identity, fetchImpl);
+}
 async function checkTracking(policy: SecurityPolicy, fetchImpl: typeof fetch): Promise<void> {
   const records = [...policy.overrides, ...policy.exceptions];
   for (const record of records) {
     for (const url of [...record.upstreamTracking, record.localTracking]) {
-      const response = await fetchImpl(githubApi(url), {
+      const endpoint = githubApi(url);
+      const response = await fetchImpl(endpoint, {
         headers: githubRequestHeaders(),
         signal: AbortSignal.timeout(30_000),
       });
-      assert.ok(response.ok, `Tracking URL unavailable: ${url} (HTTP ${response.status})`);
-      const issue = object(await response.json(), `tracking response ${url}`);
+      let raw: unknown;
+      if (!response.ok && response.status === 403 && fetchImpl === fetch) {
+        const authenticated = await run(
+          "gh",
+          ["api", endpoint.replace("https://api.github.com/", "")],
+          {
+            encoding: "utf8",
+            timeout: 30_000,
+            maxBuffer: 2 * 1024 * 1024,
+          },
+        );
+        raw = JSON.parse(authenticated.stdout) as unknown;
+      } else {
+        assert.ok(response.ok, `Tracking URL unavailable: ${url} (HTTP ${response.status})`);
+        raw = await response.json();
+      }
+      const issue = object(raw, `tracking response ${url}`);
       assert.ok(
         issue.state === "open" || issue.state === "closed",
         `Tracking response changed: ${url}`,
@@ -669,15 +801,13 @@ async function checkLive(
     Object.entries(current).filter(([, advisoryIds]) => advisoryIds.length),
   );
   checkGovernedFindings(policy, governed);
-  const overrideIdentities = new Map<string, string[]>();
   for (const override of policy.overrides) {
     for (const identity of override.affectedIdentities)
-      overrideIdentities.set(identity, override.advisories);
-    overrideIdentities.set(`${override.selector.split(">")[1]}@${override.target}`, []);
+      await verifyOverrideFindingSet(override, identity, fetchImpl);
+    const target = `${override.selector.split(">")[1]}@${override.target}`;
+    const targetFindings = (await osvFindings([target], fetchImpl))[target] ?? [];
+    exactSet(targetFindings, [], `Live finding set changed: ${target}`);
   }
-  const actual = await osvFindings([...overrideIdentities.keys()], fetchImpl);
-  for (const [identity, reviewed] of overrideIdentities)
-    exactSet(actual[identity] ?? [], reviewed, `Live finding set changed: ${identity}`);
   await checkTracking(policy, fetchImpl);
   await checkReplacements(policy, fetchImpl);
   return governed;
@@ -707,6 +837,24 @@ function withoutOverride(text: string, selector: string): string {
   workspace.overrides = overrides;
   return stringify(workspace, { lineWidth: 100 });
 }
+function releaseAgeExclusions(text: string): string[] {
+  const workspace = object(parseAllDocuments(text)[0]?.toJSON(), "pnpm workspace");
+  const values = workspace.minimumReleaseAgeExclude;
+  assert.ok(Array.isArray(values), "minimumReleaseAgeExclude must be an array");
+  return values.map((value, index) => exactIdentity(value, `minimumReleaseAgeExclude[${index}]`));
+}
+function withoutReleaseAgeExemption(text: string, identity: string): string {
+  const workspace = object(parseAllDocuments(text)[0]?.toJSON(), "pnpm workspace");
+  const exclusions = releaseAgeExclusions(text);
+  assert.ok(exclusions.includes(identity), `Missing release-age exemption: ${identity}`);
+  workspace.minimumReleaseAgeExclude = exclusions.filter((value) => value !== identity);
+  return stringify(workspace, { lineWidth: 100 });
+}
+async function probeDirectory(root: string, prefix: string): Promise<string> {
+  const parent = resolve(root, "dist/security-probes");
+  await mkdir(parent, { recursive: true });
+  return mkdtemp(resolve(parent, prefix));
+}
 function staleOverrideResolution(
   policy: SecurityPolicy,
   selector: string,
@@ -733,7 +881,7 @@ export async function probeStaleOverride(
   const override = policy.overrides.find((item) => item.selector === selector);
   assert.ok(override, `Unknown override selector: ${selector}`);
   await verifyPnpmExecutable(executable, process.env, argumentPrefix);
-  const directory = await mkdtemp(resolve(tmpdir(), "fortipi-override-stale-"));
+  const directory = await probeDirectory(root, "override-");
   try {
     await copyStaleFixture(root, directory);
     const workspace = resolve(directory, workspacePath);
@@ -749,10 +897,57 @@ export async function probeStaleOverride(
       selector,
       await readFile(resolve(directory, applicationLock), "utf8"),
     );
-    const live = await osvFindings([identity], fetchImpl);
-    const advisoryIds = live[identity] ?? [];
-    if (!advisoryIds.length) assert.fail(`Security override is stale: ${selector}`);
-    exactSet(advisoryIds, override.advisories, `Override source finding set changed: ${identity}`);
+    if (!override.affectedIdentities.includes(identity))
+      assert.fail(`Security override is stale: ${selector}`);
+    await verifyOverrideFindingSet(override, identity, fetchImpl);
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+}
+export function requiredReleaseAgeFailure(output: string, identity: string): boolean {
+  exactIdentity(identity, "release-age exemption");
+  const lines = output.split(/\r?\n/);
+  if (!lines.some((line) => line.trim() === "Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION"))
+    return false;
+  const immature = new Set<string>();
+  for (const line of lines) {
+    const match =
+      /^\s+(\S+@\S+) was published at \S+, within the minimumReleaseAge cutoff \(\S+\)$/.exec(line);
+    if (match?.[1]) immature.add(exactIdentity(match[1], "pnpm immature package"));
+  }
+  return immature.size === 1 && immature.has(identity);
+}
+export async function probeStaleReleaseAgeExemption(
+  root: string,
+  identity: string,
+  executable: string,
+  argumentPrefix: string[] = [],
+): Promise<void> {
+  exactIdentity(identity, "release-age exemption");
+  await verifyPnpmExecutable(executable, process.env, argumentPrefix);
+  const directory = await probeDirectory(root, "release-age-");
+  try {
+    await copyStaleFixture(root, directory);
+    const workspace = resolve(directory, workspacePath);
+    await writeFile(
+      workspace,
+      withoutReleaseAgeExemption(await readFile(workspace, "utf8"), identity),
+    );
+    await rm(resolve(directory, applicationLock), { force: true });
+    try {
+      await run(executable, [...argumentPrefix, "install", "--lockfile-only", "--ignore-scripts"], {
+        cwd: directory,
+        env: { ...process.env, CI: "true", COREPACK_ENABLE_PROJECT_SPEC: "0" },
+        timeout: 180_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (error) {
+      const failure = error as CommandFailure;
+      const output = `${failure.stdout ?? ""}\n${failure.stderr ?? ""}\n${failure.message}`;
+      if (requiredReleaseAgeFailure(output, identity)) return;
+      throw error;
+    }
+    assert.fail(`Release-age exemption is stale: ${identity}`);
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
@@ -768,6 +963,7 @@ async function checkStale(
     workspacePath,
     applicationLock,
     policyPath,
+    supplyChainPath,
     "tools/unstale/pnpm-lock.yaml",
   ];
   const before = Object.fromEntries(
@@ -776,6 +972,9 @@ async function checkStale(
   try {
     for (const override of policy.overrides)
       await probeStaleOverride(root, policy, override.selector, fetchImpl, executable);
+    const workspace = await readFile(resolve(root, workspacePath), "utf8");
+    for (const identity of releaseAgeExclusions(workspace))
+      await probeStaleReleaseAgeExemption(root, identity, executable);
   } finally {
     for (const [path, hash] of Object.entries(before))
       assert.equal(await hashFile(resolve(root, path)), hash, `Stale probe changed ${path}`);

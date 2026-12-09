@@ -159,6 +159,12 @@ export function assertRuntimeWasmMember(
       component: "component-miniflare-20261123.1.json",
       componentSha256: "2898df4a31677aac71743ca1619354f95feba9aa05cf31d951b198f268cda1a1",
     },
+    "miniflare@5.20261207.1": {
+      archive: "3479e7d6b9cd67f95151ac374d1063194568df34f658f952e70f9b99be7e84ad",
+      source: "cc229b0ee4c8291249d47fd111cef2e455b6a136",
+      component: "component-miniflare-20261207.1.json",
+      componentSha256: "a9566b0344c1b8137ea410a352e755186f039f69ea6dd444035f566fc6da7a66",
+    },
   };
   const recipe = recipes[archiveId];
   assert.ok(recipe, "Unreviewed Markdown dependency archive");
@@ -497,13 +503,13 @@ export async function checkLicenses(root = repository, foundation = false): Prom
   const lock = await yaml<Lock>(root, "pnpm-lock.yaml");
   assert.equal(policy.format, 1);
   assert.deepEqual(policy.externalToolChain, [
-    "wrangler@4.168.0",
-    "miniflare@5.20261123.1-beta",
+    "wrangler@4.172.1",
+    "miniflare@5.20261207.1",
     "sharp@0.35.5",
   ]);
   for (const [from, name, version] of [
-    ["wrangler@4.168.0", "miniflare", "5.20261123.1-beta"],
-    ["miniflare@5.20261123.1-beta", "sharp", "0.35.5"],
+    ["wrangler@4.172.1", "miniflare", "5.20261207.1"],
+    ["miniflare@5.20261207.1", "sharp", "0.35.5"],
   ]) {
     assert.ok(from && name && version);
     const nodes = Object.entries(lock.snapshots ?? {}).filter(([id]) => id.split("(")[0] === from);
@@ -596,7 +602,7 @@ export async function checkLicenses(root = repository, foundation = false): Prom
       }
     if (
       externalNative.has(id) ||
-      ["wrangler@4.168.0", "miniflare@5.20261123.1-beta", "sharp@0.35.5"].includes(id)
+      ["wrangler@4.172.1", "miniflare@5.20261207.1", "sharp@0.35.5"].includes(id)
     ) {
       for (const [path, bytes] of entries)
         if (

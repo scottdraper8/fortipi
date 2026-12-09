@@ -39,10 +39,10 @@ export async function nativeChecks(): Promise<void> {
   const workerRequire = createRequire(resolve(repository, "apps/worker/package.json"));
   const wranglerRequire = createRequire(workerRequire.resolve("wrangler"));
   const workerd = wranglerRequire("workerd") as { default: string; version: string };
-  assert.equal(workerd.version, "1.20261123.1");
+  assert.equal(workerd.version, "1.20261207.1");
   const binary = workerd.default;
   const workerVersion = await exec(binary, ["--version"], { timeout: 30_000 });
-  assert.match(workerVersion.stdout, /2026-11-23/);
+  assert.match(workerVersion.stdout, /2026-12-07/);
   console.log("Native probe: esbuild transform");
   const esbuild = await import("esbuild");
   assert.equal(esbuild.version, "0.28.2");
@@ -54,7 +54,7 @@ export async function nativeChecks(): Promise<void> {
     cwd: repository,
     timeout: 30_000,
   });
-  assert.equal(gyp.stdout.trim(), "v13.1.0");
+  assert.equal(gyp.stdout.trim(), "v13.2.0");
   console.log("Native probe: PTY input/output and rendered cells");
   const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
   let disposePty = () => {};

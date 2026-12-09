@@ -2362,6 +2362,25 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-darwin-64@1.20261123.1; Sigstore transparency verification required at release"
     },
+    "@cloudflare/workerd-darwin-64@1.20261207.1": {
+      "name": "@cloudflare/workerd-darwin-64",
+      "version": "1.20261207.1",
+      "integrity": "sha512-qu50Q/S1Mu0cNsMIyTWNkivDJGw/qtKDwAxAAFqtpDJg8Lkr89Ju+jTHA6t00h3YurWGlddAImvXZ0ULUWPCig==",
+      "published": "2026-12-07T22:13:44.234Z",
+      "reviewedAt": "2026-12-09T16:25:43.900Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "f5ce3266c428b1af0f2f6ecef73d65ad307f985855896aae20c1d1fae09528a3",
+      "manifestSha256": "7b53d68fe53ed89a68cbb044a299beba5a7af2dd6bf047100a0bf735ec25ffd2",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-darwin-64@1.20261207.1; Sigstore transparency verification required at release"
+    },
     "@cloudflare/workerd-darwin-arm64@1.20261110.1": {
       "name": "@cloudflare/workerd-darwin-arm64",
       "version": "1.20261110.1",
@@ -2437,6 +2456,25 @@
       "licenses": {},
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-darwin-arm64@1.20261123.1; Sigstore transparency verification required at release"
+    },
+    "@cloudflare/workerd-darwin-arm64@1.20261207.1": {
+      "name": "@cloudflare/workerd-darwin-arm64",
+      "version": "1.20261207.1",
+      "integrity": "sha512-cq+QaA2PwSBqY9EKo64Bol0L7pph5+qZb1vA4i/piMjRHZ02ZoQ0Xyg/Ta4cLvUkuuYeRHzrTfMiYIWgjU14RQ==",
+      "published": "2026-12-07T22:13:36.552Z",
+      "reviewedAt": "2026-12-09T16:25:43.615Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "5fc7c89d275f6a82f48511e82b32af8db2005a2a2633d19a3711d4b4b4c8fadf",
+      "manifestSha256": "3a25dcb6f7fa076d8542965f248f12f3f7bb43dd0baaa8260bacc62221e0ffaf",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-darwin-arm64@1.20261207.1; Sigstore transparency verification required at release"
     },
     "@cloudflare/workerd-linux-64@1.20261110.1": {
       "name": "@cloudflare/workerd-linux-64",
@@ -2514,6 +2552,25 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-linux-64@1.20261123.1; Sigstore transparency verification required at release"
     },
+    "@cloudflare/workerd-linux-64@1.20261207.1": {
+      "name": "@cloudflare/workerd-linux-64",
+      "version": "1.20261207.1",
+      "integrity": "sha512-Qd+FSYICDSqzPAQZ0MZFD1zlItH9WFq8fA37sHAQeeqqk/wHF+1FFNHHpYooS7bep8UkYcRCWedI7Yv18ghXtQ==",
+      "published": "2026-12-07T22:18:46.613Z",
+      "reviewedAt": "2026-12-09T16:25:44.210Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "f8757b44df8774328af48781fa5a3e151ba3ccb29182ec0cc9a463ee6a185ede",
+      "manifestSha256": "ec68bacde75d77cf595747746081108b6536bb65c520a38f7b16856291116a44",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-linux-64@1.20261207.1; Sigstore transparency verification required at release"
+    },
     "@cloudflare/workerd-linux-arm64@1.20261110.1": {
       "name": "@cloudflare/workerd-linux-arm64",
       "version": "1.20261110.1",
@@ -2590,6 +2647,25 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-linux-arm64@1.20261123.1; Sigstore transparency verification required at release"
     },
+    "@cloudflare/workerd-linux-arm64@1.20261207.1": {
+      "name": "@cloudflare/workerd-linux-arm64",
+      "version": "1.20261207.1",
+      "integrity": "sha512-Eu69QZ6Ul9Y2dLcNssadWDyQsQfYjmlRFD2FAIzaozyF6xGJJK2sRAWW9xUStnfRn48YswK04G5heCx3a4BKCA==",
+      "published": "2026-12-07T22:17:45.801Z",
+      "reviewedAt": "2026-12-09T16:25:44.515Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "a9493082cb23213c18937fa43d68737b9b53e48b191ba6e4a00b0d0364be2858",
+      "manifestSha256": "3183bc87dfa9ed2e6dbb529e2eb374f8b7843c85959671a136bd173f35873a68",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-linux-arm64@1.20261207.1; Sigstore transparency verification required at release"
+    },
     "@cloudflare/workerd-windows-64@1.20261110.1": {
       "name": "@cloudflare/workerd-windows-64",
       "version": "1.20261110.1",
@@ -2665,6 +2741,25 @@
       "licenses": {},
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-windows-64@1.20261123.1; Sigstore transparency verification required at release"
+    },
+    "@cloudflare/workerd-windows-64@1.20261207.1": {
+      "name": "@cloudflare/workerd-windows-64",
+      "version": "1.20261207.1",
+      "integrity": "sha512-0YR5+B8FxK+f6sM9XqSHB0mlS+51pCVfWnnX+wOk2rElwDjU/NbrMX6ftuRsBErup/nFnpQpqhgxGSR7o76oIA==",
+      "published": "2026-12-07T22:13:00.206Z",
+      "reviewedAt": "2026-12-09T16:25:44.792Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "ba1d0b978e1ecf3b33c1ffa87bf747c77b78a175f7d95731dc0a0c63f1c2111b",
+      "manifestSha256": "63ab71b7985d6782f1e1aefcdc736632910e22ce324da89865abcacd09eb1c76",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkerd-windows-64@1.20261207.1; Sigstore transparency verification required at release"
     },
     "@cloudflare/workers-types@5.20261110.1": {
       "name": "@cloudflare/workers-types",
@@ -2785,6 +2880,23 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkers-types@5.20261124.2; Sigstore transparency verification required at release"
     },
+    "@cloudflare/workers-types@5.20261207.1": {
+      "name": "@cloudflare/workers-types",
+      "version": "5.20261207.1",
+      "integrity": "sha512-VTDKl/dJDuNCBNEu95D1CPEV+y69Ak3lFw2xdgVyv29zHjGPYJrPbVN0fKqtPx6rUUjOhWVcOOZhN9ieixLq3Q==",
+      "published": "2026-12-07T22:18:16.348Z",
+      "reviewedAt": "2026-12-09T16:25:44.561Z",
+      "license": "MIT OR Apache-2.0",
+      "archiveSha256": "3478bd136369c10573e7798e708c91b773c2a058cdeb71a7ad239c57b654e937",
+      "manifestSha256": "8e67b64ca20b3d1416c4fb57d9744a718cf2b7ea08f9390f48f16b6a97d2ea5a",
+      "engines": {},
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkers-types@5.20261207.1; Sigstore transparency verification required at release"
+    },
     "@cloudflare/workers-utils@0.56.0": {
       "name": "@cloudflare/workers-utils",
       "version": "0.56.0",
@@ -2822,6 +2934,25 @@
       "licenses": {},
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkers-utils@0.57.0; Sigstore transparency verification required at release"
+    },
+    "@cloudflare/workers-utils@0.63.0": {
+      "name": "@cloudflare/workers-utils",
+      "version": "0.63.0",
+      "integrity": "sha512-sPT0MuY5H/8Vl+YUbmxYml3MYD2aIDTe5joN9koXbyiB/CQ956JtSgEPwbE8yTkci9DWBv3uB5CDPopNLZIQsw==",
+      "published": "2026-12-08T18:10:25.874Z",
+      "reviewedAt": "2026-12-09T16:25:44.544Z",
+      "license": "MIT OR Apache-2.0",
+      "archiveSha256": "06858eb365279c96fd368de4f9fe9e161d7ed61e9c34641efa74c6783889306d",
+      "manifestSha256": "cd27861655d9701daef3203b4b751118b29b5e575da02ef0b914c252c5a9e6d3",
+      "engines": {},
+      "peers": {
+        "vitest": "^4.1.0 || ^5.0.0"
+      },
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/@cloudflare%2fworkers-utils@0.63.0; Sigstore transparency verification required at release"
     },
     "@cspotcode/source-map-support@0.8.1": {
       "name": "@cspotcode/source-map-support",
@@ -7025,6 +7156,25 @@
       "signature": "verified SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
       "provenance": "not published"
     },
+    "@types/ws@8.5.10": {
+      "name": "@types/ws",
+      "version": "8.5.10",
+      "integrity": "sha512-vmQSUcfalpIq0R9q7uTo2lXs6eGIpt9wtnLdMv9LVpIjCA/+ufZRozlVoVelIYixx1ugCBKDhn89vnsEGOCx9A==",
+      "published": "2023-11-21T01:23:59.251Z",
+      "reviewedAt": "2026-12-09T16:25:44.813Z",
+      "license": "MIT",
+      "archiveSha256": "0444855d4735b353cb1fcf0fd1cd43675b24cf678aff4165f561611e684f2fe7",
+      "manifestSha256": "64d307792f31c1285d162a6f9de04a69fcd65f053a4939d2d988b049ead9bcff",
+      "engines": {},
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "ws/LICENSE": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+      },
+      "signature": "verified SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "provenance": "not published"
+    },
     "@types/yargs-parser@21.0.3": {
       "name": "@types/yargs-parser",
       "version": "21.0.3",
@@ -10287,6 +10437,27 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/miniflare@5.20261123.1-beta; Sigstore transparency verification required at release"
     },
+    "miniflare@5.20261207.1": {
+      "name": "miniflare",
+      "version": "5.20261207.1",
+      "integrity": "sha512-GnsYrwst8LwY15YjhY5T0+v/cZeLeSwXqlzqjbjluFjhIhuSFnFggaTEb5xBUX5Oa5zd2GZORSOiro114WRXkA==",
+      "published": "2026-12-08T23:29:35.598Z",
+      "reviewedAt": "2026-12-09T16:25:45.667Z",
+      "license": "MIT",
+      "archiveSha256": "3479e7d6b9cd67f95151ac374d1063194568df34f658f952e70f9b99be7e84ad",
+      "manifestSha256": "a980b13034592488f87ad9e9949dfb4d52cffae3d8be77537cf63e00c477e64c",
+      "engines": {
+        "node": ">=22.12.0"
+      },
+      "peers": {
+        "kerberos": "^2.0.0"
+      },
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/miniflare@5.20261207.1; Sigstore transparency verification required at release"
+    },
     "minimist@1.2.8": {
       "name": "minimist",
       "version": "1.2.8",
@@ -10498,6 +10669,33 @@
       },
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/node-gyp@13.1.0; Sigstore transparency verification required at release"
+    },
+    "node-gyp@13.2.0": {
+      "name": "node-gyp",
+      "version": "13.2.0",
+      "integrity": "sha512-hRNGzgl+ikdZourc5ci/X+xs4bsIi3XspJtdTTpUDWO4k9S5vJAFh/QH6PffFt229Gyl+YlO+U5pGK4ujkY/GA==",
+      "published": "2026-12-09T06:56:18.131Z",
+      "reviewedAt": "2026-12-09T16:05:20.126Z",
+      "license": "MIT",
+      "archiveSha256": "737c31b6a9f3ec5e422af22790e159d80ea5be91f2b199ed632c3dafc8b9885b",
+      "manifestSha256": "02088b9d540f7114c928a8e2529ee3de636bc6f26e56d206d591ef0d0e273689",
+      "engines": {
+        "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {
+        "package/lib/install.js": "bb269714efd45e899fbe57a91bfabbaf90d86052ad40ea4a916cdd0b971a67f9"
+      },
+      "licenses": {
+        "package/gyp/LICENSE": "ca90abb6ed71de0774461ef9f928de33e748b617aeb79f9e52415cf08d69230e",
+        "package/gyp/pylib/packaging/LICENSE": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48",
+        "package/LICENSE": "662a1b0115251cfb29c6aed0f221f8847bc49c6365d1c53a62c9f4bccc2489c3",
+        "package/gyp/pylib/packaging/LICENSE.APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "package/gyp/pylib/packaging/LICENSE.BSD": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/node-gyp@13.2.0; Sigstore transparency verification required at release"
     },
     "node-pty@1.1.0": {
       "name": "node-pty",
@@ -11724,6 +11922,28 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/undici@7.30.2; Sigstore transparency verification required at release"
     },
+    "undici@7.30.5": {
+      "name": "undici",
+      "version": "7.30.5",
+      "integrity": "sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==",
+      "published": "2026-12-04T13:04:57.023Z",
+      "reviewedAt": "2026-12-09T17:31:35.117Z",
+      "license": "MIT",
+      "archiveSha256": "2c7b9c881bda55177dce0a28b247ab9ec83f992fcc166f022b5840cf31403296",
+      "manifestSha256": "30829efd458e2997164cbb94847b9bed167b78c4066b5c7b0d0a42244bfe2820",
+      "engines": {
+        "node": ">=20.18.1"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/lib/web/fetch/LICENSE": "a21d6c8d3fc631198b97e57584697f7f9c37805c71c6cf9a12e4442b40394b88",
+        "package/LICENSE": "a6db8096b2707bc0102d256917d4d33f298ba36d8c3f25de067a2b5bb379db27"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/undici@7.30.5; Sigstore transparency verification required at release"
+    },
     "undici@8.12.4": {
       "name": "undici",
       "version": "8.12.4",
@@ -12068,6 +12288,29 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/workerd@1.20261123.1; Sigstore transparency verification required at release"
     },
+    "workerd@1.20261207.1": {
+      "name": "workerd",
+      "version": "1.20261207.1",
+      "integrity": "sha512-vOuf9okxAHmCPuWjlH1sb/iM/1K/GWMOv9IKXujErf8fSoZ/Gt7MEHmTBG8cMQImEVECo4yd9jPfaCgm3lRZwA==",
+      "published": "2026-12-07T22:19:41.456Z",
+      "reviewedAt": "2026-12-09T16:25:44.976Z",
+      "license": "Apache-2.0",
+      "archiveSha256": "3146775bbaaca79637e6eba30bd55e659babc295d8889849bf9b1c2ed017461f",
+      "manifestSha256": "f4cf5c06ce3d2f24a0b8ad86a97aa207adacc5937ec48ed00030fcb16fa64313",
+      "engines": {
+        "node": ">=16"
+      },
+      "peers": {},
+      "lifecycle": {
+        "postinstall": "node install.js"
+      },
+      "scriptFiles": {
+        "package/install.js": "ad924cea904b2934196872d55b7e41a7bce811e91d42eee60dfc6726a5bb5186"
+      },
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/workerd@1.20261207.1; Sigstore transparency verification required at release"
+    },
     "wrangler@4.160.1": {
       "name": "wrangler",
       "version": "4.160.1",
@@ -12193,6 +12436,25 @@
       "licenses": {},
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/wrangler@4.168.0; Sigstore transparency verification required at release"
+    },
+    "wrangler@4.172.1": {
+      "name": "wrangler",
+      "version": "4.172.1",
+      "integrity": "sha512-SbuDOa55HmlQp1f4WhAMYeswaQUcpdonZ7k1QxduwtP6HV/pve56VqodAiPAkbHEVqV9/ZWZbJI1ZN8CEGdWaQ==",
+      "published": "2026-12-08T23:36:05.988Z",
+      "reviewedAt": "2026-12-09T16:25:48.546Z",
+      "license": "MIT OR Apache-2.0",
+      "archiveSha256": "4d8153b482306132e20439159b45674a4dced1c257fb67db64a8647d7c3bfb17",
+      "manifestSha256": "8db9f28a5dee777f5dbcdc90a3fa118fa7f21062489023c951e0b0bc4f23740d",
+      "engines": {
+        "node": ">=22.12.0"
+      },
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {},
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/wrangler@4.172.1; Sigstore transparency verification required at release"
     },
     "ws@8.21.0": {
       "name": "ws",
@@ -12346,6 +12608,25 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/youch@4.1.0-beta.10; Sigstore transparency verification required at release"
     },
+    "zod@4.6.6": {
+      "name": "zod",
+      "version": "4.6.6",
+      "integrity": "sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==",
+      "published": "2026-10-11T16:18:23.878Z",
+      "reviewedAt": "2026-12-09T16:25:45.694Z",
+      "license": "MIT",
+      "archiveSha256": "312553620ac82cbb25d505100fbb41c1e219b3cd6979cf93c3a1b4dd5b79e039",
+      "manifestSha256": "cff7e142055a9dd9bc2947a71ca3fb5e3aacdfda966d7728993ff3656245b94a",
+      "engines": {},
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/LICENSE": "3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/zod@4.6.6; Sigstore transparency verification required at release"
+    },
     "zod@4.6.7": {
       "name": "zod",
       "version": "4.6.7",
@@ -12466,35 +12747,31 @@
       "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
       "expires": "2026-12-03T20:15:17.439Z",
       "integrity": "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw=="
+    },
+    "node-gyp@13.2.0": {
+      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
+      "expires": "2026-12-10T06:56:18.131Z",
+      "integrity": "sha512-hRNGzgl+ikdZourc5ci/X+xs4bsIi3XspJtdTTpUDWO4k9S5vJAFh/QH6PffFt229Gyl+YlO+U5pGK4ujkY/GA=="
+    },
+    "@cloudflare/workers-utils@0.63.0": {
+      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
+      "expires": "2026-12-09T18:10:25.874Z",
+      "integrity": "sha512-sPT0MuY5H/8Vl+YUbmxYml3MYD2aIDTe5joN9koXbyiB/CQ956JtSgEPwbE8yTkci9DWBv3uB5CDPopNLZIQsw=="
+    },
+    "miniflare@5.20261207.1": {
+      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
+      "expires": "2026-12-09T23:29:35.598Z",
+      "integrity": "sha512-GnsYrwst8LwY15YjhY5T0+v/cZeLeSwXqlzqjbjluFjhIhuSFnFggaTEb5xBUX5Oa5zd2GZORSOiro114WRXkA=="
+    },
+    "wrangler@4.172.1": {
+      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
+      "expires": "2026-12-09T23:36:05.988Z",
+      "integrity": "sha512-SbuDOa55HmlQp1f4WhAMYeswaQUcpdonZ7k1QxduwtP6HV/pve56VqodAiPAkbHEVqV9/ZWZbJI1ZN8CEGdWaQ=="
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-08T02:00:51.717Z",
-    "identities": 425,
-    "findings": [
-      "tar@7.5.23: GHSA-25mm-r35j-6hgm",
-      "tar@7.5.23: GHSA-343g-5v7x-x325",
-      "tar@7.5.23: GHSA-3wwj-8j6r-q339",
-      "tar@7.5.23: GHSA-4pf9-5fpx-xmr6",
-      "tar@7.5.23: GHSA-5qxq-cgm8-6j7r",
-      "tar@7.5.23: GHSA-6wwr-g865-f46r",
-      "tar@7.5.23: GHSA-72fp-85cc-g945",
-      "tar@7.5.23: GHSA-7c32-79xj-j3jp",
-      "tar@7.5.23: GHSA-9239-v992-p74f",
-      "tar@7.5.23: GHSA-98v3-7xjr-fg83",
-      "tar@7.5.23: GHSA-9hmx-4f52-v64x",
-      "tar@7.5.23: GHSA-ffhw-4r4q-5cwv",
-      "tar@7.5.23: GHSA-gvrf-jx37-rjv5",
-      "tar@7.5.23: GHSA-hqgx-p3r3-2cfg",
-      "tar@7.5.23: GHSA-jmj2-9c5q-vw73",
-      "tar@7.5.23: GHSA-mhqm-9wj8-w7r4",
-      "tar@7.5.23: GHSA-mpg7-vg3p-wc3m",
-      "tar@7.5.23: GHSA-p96f-8xj2-g85p",
-      "tar@7.5.23: GHSA-ph3c-p786-j4rp",
-      "tar@7.5.23: GHSA-qv2w-fc3h-pm27",
-      "tar@7.5.23: GHSA-rgjp-p5j7-w36x",
-      "tar@7.5.23: GHSA-wpwg-r92p-fjjh",
-      "tar@7.5.23: GHSA-xm6h-2993-3ch9"
-    ]
+    "checkedAt": "2026-12-09T17:31:39.829Z",
+    "identities": 422,
+    "findings": []
   }
 }

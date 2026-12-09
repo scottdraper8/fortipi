@@ -145,7 +145,7 @@ export function commandFailureRecord(
             ],
             ["type", "version", "wrangler_version", "command_line_args", "timestamp"],
           ) ||
-          r.wrangler_version !== "4.168.0" ||
+          r.wrangler_version !== "4.172.1" ||
           !r.command_line_args ||
           typeof r.command_line_args !== "object" ||
           (Object.hasOwn(r, "log_file_path") &&

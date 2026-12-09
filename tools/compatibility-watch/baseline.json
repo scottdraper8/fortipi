@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "8f26a43edbb4ff274a1fbf9f3e7793bee1bf8cee",
+        "commit": "9a8b010bea502e8dd3c4db2a89e113a57e130108",
         "version": "0.35.1",
         "paths": {
-          "packages/agents": "a5269245e5910d6247e5aa6f6ac89f71bfe73f222de648bd6de2ee21d44652ab",
-          "packages/agents/package.json": "40e99832b3bb15ac9c86cc5b3bd1a5fd468cdc935a5e8806fd9beeca6b780eef",
+          "packages/agents": "fe469e5a88aba6ea521e65157a5394d6a94b8807852d93ae3264bff0516f6d1f",
+          "packages/agents/package.json": "e42b367a5a43b55f7bcc6a5f4913099c0fa155dab0049b3c544e0b98f6c847de",
           "docs/agents/harnesses/pi.md": "7f16d0f749924d52d0c2560a11bee8277bc19e2b7ab623cee10135b214387432"
         },
-        "sha256": "5801a76ee68a552b5bc12d6d68b40e46e43ced8f2c51bf7f770505de06f98889"
+        "sha256": "54288c615e999d85f5f554b1426f65ab43c4a588bed7ab9a83786f77e9659373"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-08T16:20:00.000Z",
-      "reviewNote": "Reviewed 84076a7d..8f26a43e across the complete release commit. It removes consumed changesets and publishes agents 0.35.1, ai-chat 0.12.5 and Think 0.25.1 changelogs/manifests for the previously reviewed Gemini transport, Clef decisions, route normalization, chat recovery and Think fixes. No implementation or Pi harness guide changed in this commit. FortiPi retains exact agents 0.34.0 with Pi/Chord 1.6.0 and imports neither the changed client/React/Think surfaces nor the new release; PiHarness, Lifecycle/SQLite, wake, eviction, recovery and WebSockets remain unchanged. No dependency, route, client, model, UI or storage behavior is adopted."
+      "reviewedAt": "2026-12-09T17:32:26.000Z",
+      "reviewNote": "Reviewed 8f26a43e..9a8b010b across all three commits and the complete changed-file set. PiHarness, session storage, Lifecycle/SQLite/alarm/facet-wake, recovery, WebSockets and relevant exports are byte-identical. Pending patch changesets make Think honor addMessages({ broadcast: false }), add Google's placeholder thought signature for Gemini 3+ histories containing another model's tool calls, and update only OpenCode development/example pins. FortiPi retains exact agents 0.34.0, imports no Think or OpenCode surface, and does not contain the changed Google-wire path, so no runtime, storage, wake or recovery behavior is adopted. No security advisory is identified; the Think fix is confidentiality-relevant but unreachable here. Hold the pin; a future upgrade must include and live-qualify the Gemini fix."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "10724db88fff5a336949d1d6619005a3b5bf7f0f",
-        "version": "1.8.0",
+        "commit": "85ee63c864afecd47ca8c9c1068ec4964efbda45",
+        "version": "1.9.0",
         "paths": {
-          "packages/agent": "23452e99d9058937753604b1f50dec3a0b7c19fb3d92c211ff331fd0a9dfaf9d",
-          "packages/ai": "b9311106027913b4d17da8ab81e7ad4c7b31ab9a8e7e8d2a9847b29b86f9694a",
-          "packages/chord": "327ec6530eabdf077171b4a3201e20c09e6470b1e59523bd6c92389e33b3eb1b",
-          "packages/codemode": "e2d9988bd48e520acf70d88a7cc0faf1f5d5e6813c9bfb38056cbb6799131026",
-          "packages/durable": "1be09a46c7e8da6a3aae13a021def9df0440a3ab85110d082c74b50741b0df5f",
-          "packages/env": "05f7116bc46297f645396a329545674f584c8a26b048402017de17c022381805",
-          "packages/mcp": "4eb9aba59ffa84fc2312b4d0d96787ecce23cfbc3d156df292368a41d2a8810f",
-          "packages/schema": "131b031fbba9eca0326cdb2994aca8220a97a9cb22e0e278cc64b2e880d3e1f2",
-          "packages/telemetry": "c6ac98b0c33b1baf3c8f91c8216001ad018f402d58db8a18334d1b01681d2019",
-          "packages/tui": "e1253192bb818523df36c19a2d121cf579e353769f88e374a47c7f3bcfe8811e",
-          "packages/durable/package.json": "e661c303bb47780ab3f4539e0b3907931f8dae759a9d218535cc144f61c27250"
+          "packages/agent": "298086b755529578a0b08126294cd5cfd9f9bb55cc8acac42ac442e67b7b7d9f",
+          "packages/ai": "400644c27cfcee118e39bedf3d89a06ac657467bd533661505889e028b924921",
+          "packages/chord": "d123a81b88227bfb8b775f246b6ddd76939005adec1097368fcddbb07bfec722",
+          "packages/codemode": "d441b4c852c3942372e880024ac2f1d69c22087a1194bbca48d51e21df098a7a",
+          "packages/durable": "ec9dd03cf27a3dabce4011e4f9cdff09efe786ee4984d253caff268dd138bb7b",
+          "packages/env": "f55911c43199f089f431898e5bf98319ac331774ededd1b0e4748e6cfa121fd7",
+          "packages/mcp": "ccc196ea1de68d30f6cf3a31eb8f1218d673bcc25e5564ad06c2f4f3974a2a7c",
+          "packages/schema": "5edd174dcb3903fb337b825140f4f2eebd4c00aa3af11aba3c2dc457c029ee2d",
+          "packages/telemetry": "5aa84b84b8723c61623a0924386a4695d50ecc7ecbb16116af4bb682f46a6252",
+          "packages/tui": "98a9bb5e624c65c054635c62346b530ca2e6eee335c072c801a40b29f0bccdec",
+          "packages/durable/package.json": "2e2fb21504aa335267cc9aa4f63058bc26e56d76a9cf30435f0a582d003018a5"
         },
-        "sha256": "63d45bd0f3c9a1ce15f63c91e79b7af2433310fa61a03cb62c932719ed32394e"
+        "sha256": "4f4964669b955acf61ebdcc5f83f8c4e85120f455371b151454f718c5a4cbb73"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,40 +147,40 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-09T02:18:52.541Z",
-      "reviewNote": "Reviewed 47bca3d7..4b30efec across all six commits and every watched Pi tree. AI changes only an upstream model name in a provider test. Chord replaces recursive sameJson descent after 256 levels with a pending-pair worklist, preventing stack overflow for deeply nested JSON; p4 macOS packaging changes are outside watched runtime trees. FortiPi retains exact Pi/Chord 1.6.0, so no equality, storage, context, runtime, provider or replay behavior is adopted."
+      "reviewedAt": "2026-12-09T21:30:42.000Z",
+      "reviewNote": "Reviewed e7816df8..85ee63c across 36 commits, including Pi 1.9.0 and a later coding-agent documentation commit. Pi AI adds the opt-in Google AI Ultra interactions/OAuth provider and retry/error rules; pi-mcp fixes orphaned stdio process groups and malformed OAuth callback targets; pi-tui accelerates framed and standalone Unicode width calculation. Agent, Chord, Codemode, Durable, Env, Schema and Telemetry movement is release metadata, dependency alignment or tests; Durable has no source-runtime change, and 85ee63c changes only the coding-agent changelog. FortiPi retains exact Pi/Chord 1.6.0 and its real PiHarness durable loop, so no provider, MCP, TUI, storage, replay, cancellation or recovery change is adopted. The MCP cleanup and callback hardening are outside the installed cohort and do not establish an urgent FortiPi vulnerability; hold all pins pending a separately qualified upgrade."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "14ca563559fa62880d484b8d3af8602241940e1e",
+        "commit": "224c67ba0878b2208585ed590757426872aca3b3",
         "version": "4.172.1",
         "paths": {
-          "packages/wrangler": "b018cdbae30a3b166e07bd77f195ce5daa97d9c522f434da485e2f4493ea5d31",
-          "packages/wrangler/package.json": "0d0b4b631ea4f625f6f1b8df984d159359accb33c16d4f349985925ce9a74490"
+          "packages/wrangler": "31d3f8d1c3fb52c6ed13295cc6cdc601e9793876d4440b129590e556f5d77fe1",
+          "packages/wrangler/package.json": "7be7f045678e80ce6644fc247d3c1456b56635f2ee2024b2a506769bb1c28d19"
         },
-        "sha256": "9b0ef5cb83dcafe8f55f6d33c79e8800800eeed9514b4320507aae68c55277a5"
+        "sha256": "fddb016b5c631a9552ee8f760a2cead9bedd0f9afa1fa8529393e4b680a078af"
       },
       "pins": {
-        "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
-        "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
+        "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
+        "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-09T02:18:52.541Z",
-      "reviewNote": "Reviewed cc229b0e..14ca5635. The only watched change is packages/wrangler/package.json development metadata for tsrs type checking; Wrangler runtime and release version remain 4.172.1 with no implementation change. FortiPi retains exact Wrangler 4.168.0 and its locked graph, so no typecheck, config, preview, deployment or dependency behavior is adopted."
+      "reviewedAt": "2026-12-09T21:30:42.000Z",
+      "reviewNote": "Reviewed the prior 14ca5635..52e265e5 movement and the new 52e265e5..224c67ba range of four unreleased commits. The new same-version Wrangler 4.172.1 main changes build scripts to native Node type stripping, adds a session-scoped recommendation to use Cloudflare's cf CLI, and tests local Artifacts Git events supplied by Miniflare; it does not change FortiPi's deployment/configuration/image paths, compatibility date, published archive or reviewed patch. The Miniflare event work affects local Artifacts development only. No new Undici dependency movement appears in this range; FortiPi continues to hold the unreleased Undici 8 movement and retains the exact Wrangler/Miniflare/workers-utils cohort with governed, expiring parent overrides from vulnerable Undici 7.30.2 to reviewed 7.30.5. No release, runtime or patch adoption is warranted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "39a8328857fc2ae9eee64e9f8301861d4098cab8",
-        "version": "v1.20261207.1",
-        "sha256": "6f05991764e7f6d714487826c7ecfa21459c33e34eb84da46e6a7b8c56264fc6",
+        "commit": "9cb8fddbffa810d52845d2c089b41d6f2ea16912",
+        "version": "v1.20261208.1",
+        "sha256": "03eaa43d19c9382ca88586c9d68ef5617ebde45711de6ffcdeafeed7557bd1f2",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-08T02:04:21.509Z",
-      "reviewNote": "Reviewed cf5c5f4b..39a83288 and releases through v1.20261207.1. Movement includes first-call JS RPC timing, the future rpc_dispose_cancels_call compatibility flag, Durable Object forwarded-name preservation, Node EventTarget/zlib fixes, Python/Rust/JSG internals, KV parity tests and federated_credentials binding types. FortiPi retains workerd 1.20261123.1, workers-types 5.20261124.2 and compatibility date 2026-11-10, so none of these runtime, type or future-flag changes are adopted."
+      "reviewedAt": "2026-12-09T17:32:26.000Z",
+      "reviewNote": "Reviewed 39a83288..9cb8fddb across all 15 commits/129 files and the v1.20261208.1 release. Runtime movement adds unflagged node:diagnostics_channel Channel.name, corrects duplicate Wasm-module external-memory accounting, updates Rust http 1.5.0 to 1.6.0 while retaining KJ's NUL/CR/LF-only header-value rejection, and ports the local container client, REPL process start and OTLP export queue to Rust. OTLP payloads, bounds and batching remain pinned, but workerd error logs lose C++ stack traces and report Rust source locations. KV movement is behavior-pinning tests; remaining Rust JSG changes are internal safety/performance work. The maximum compatibility date advances to 2026-12-22, but FortiPi retains compatibility date 2026-11-10 and the Wrangler 4.172.1/Miniflare/workerd 20261207.1 cohort with direct workers-types 20261124.2. No public workerd advisory or release security designation requires adoption; no runtime, type or cohort change is adopted."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -208,7 +208,7 @@
         "package.json#packageManager": "pnpm@12.25.1"
       },
       "reviewedAt": "2026-12-08T22:03:06.035Z",
-      "reviewNote": "Reviewed efe9d4f9..cb96b2d4 across all 76 commits and releases 12.27.0 through 12.28.0. Movement covers tool registries, platform selectors, overrides/peer resolution, tar/node-gyp, publish/OIDC diagnostics, pack/SBOM, stale-override memory bounds, registry integrity handling, Windows/MSYS shims, serde_json advisories, release packaging and CI. FortiPi retains the authenticated native pnpm 12.25.1 binary, exact lock and reviewed patches; no resolver, lockfile, pack, publish, trust, lifecycle, shim or dependency behavior is adopted. The node-gyp tar 7 exception remains governed until the installed compatible upstream changes."
+      "reviewNote": "Reviewed efe9d4f9..cb96b2d4 across all 76 commits and releases 12.27.0 through 12.28.0. Movement covers tool registries, platform selectors, overrides/peer resolution, tar/node-gyp, publish/OIDC diagnostics, pack/SBOM, stale-override memory bounds, registry integrity handling, Windows/MSYS shims, serde_json advisories, release packaging and CI. FortiPi retains the authenticated native pnpm 12.25.1 binary, exact lock and reviewed patches; no resolver, lockfile, pack, publish, trust, lifecycle, shim or dependency behavior is adopted. The separate node-gyp 13.2.0 adoption retires the prior tar 7 exception without adopting a newer pnpm."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
@@ -274,26 +274,26 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "c37b24400971e986123fc274380558194bceee007735ba5da35a0d101fcc904a",
-      "rootLock": "f125527b18640dcd2f6eec4e9247dadfa6e6eb389610755977239f0e3a1326a3",
-      "workspaceInputs": "01e7b2fb50018536712fe74204db38050c3b1b905060ee9f2984b6b8fa48fc65",
+      "rootManifest": "c70ec87ea237e4acf5521372a24913f233f6b61980009b926d5fbf80977c34b8",
+      "rootLock": "d32ecc10939d7e5b4d4ae8c559279ea929e13ace75629b79ad7c28ecbdb72d19",
+      "workspaceInputs": "0ffaa062132db081fcaaf708fbbb93ca7483897e0a067538a8a71f0614466050",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
-      "sourcePolicyInputs": "6025dbac0b00ac0b5403011f0358dea31536a72f3c1d8c6091b30a6ccbc75f82",
-      "patchReview": "104a43724cee5616a39ad2417104197c10c3aaa3e6d7423be5cd7bddc854bbee",
-      "patchTree": "cfec8038802723b4b6b67320841c77bce827cac6",
+      "sourcePolicyInputs": "832ecde4260b22625b039adb2b3fc0a31608ebcb2506d77af0d0192dc967b9d1",
+      "patchReview": "40c190fd9d4f0d271bd23b69665b73d4ddf10869963f4edf361d230024b6419e",
+      "patchTree": "da4833a6b33ea983b3e8d0ee70e104ece4ca00fa",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "54e52f12323edef99999efd8b3aab46977f29e5e",
-        "packages": "f2df430725b4640adf9b7007ed44a3489b69ec31"
+        "worker": "c7650108c3dc6013ab6d9b7fc47527eabcd07248",
+        "packages": "205c44925f64659dacb8fb4bb5878499dd01c264"
       }
     },
-    "cohortSha256": "bd012088dd1f17b39c5906bcff2b9a6ef58dba274ce70fd3d581f51f502b7fe9",
+    "cohortSha256": "ba975252cc4d1defb6c1aff3bcccb67b74f4fe07cb1c420bb3b51111a207acfc",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-09T02:18:52.541Z",
+        "basisReviewedAt": "2026-12-09T21:30:42.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,19 +324,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 47bca3d7..4b30efec: Chord makes sameJson stack-safe after 256 nested levels while AI changes only a provider test model name; p4 packaging is outside the runtime cohort. FortiPi adopts no equality, context or storage change. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed e7816df8..85ee63c: Pi 1.9.0 adds an opt-in Google AI Ultra provider, MCP process/OAuth hardening and a TUI width-performance fix, while Durable runtime source is unchanged; the later commit is coding-agent documentation only. None is adopted. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-08T16:20:00.000Z",
+        "basisReviewedAt": "2026-12-09T17:32:26.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed 84076a7d..8f26a43e: the release commit publishes agents 0.35.1, ai-chat 0.12.5 and Think 0.25.1 metadata for previously reviewed client, model, route, recovery and Think changes; it changes no implementation or Pi harness guide. FortiPi imports none of the affected client/React/Think paths and does not adopt the new release; PiHarness, Lifecycle/SQLite, wake, eviction, recovery and WebSockets remain unchanged. Current admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
+        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed 8f26a43e..9a8b010b: PiHarness, storage, Lifecycle/SQLite, wake, recovery and WebSockets are byte-identical; pending changes affect Think broadcast privacy, Gemini 3 thought signatures and OpenCode development pins outside FortiPi imports. Admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
@@ -355,40 +355,44 @@
         "limitation": "Computer/FUSE cohort ACK: exact Computer0.11.4 client archive/source facts and reviewed image inputs remain unchanged. Reviewed upstream tipbb6557b is same-version unreleased main: experimental codemode objects/errors/iterables, abort and retained reattach behavior, remote-exec protocol2 and a computerd ws^8.23.0 manifest update. FortiPi does not mix that client/protocol/daemon with published0.11.4. Rootful/rootless proof and the candidate independently authenticate the exact final image metadata, source kit and runtime cohort for the final source. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance and deployed workspace continuity remain release gates."
       },
       "wrangler": {
-        "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
+        "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-09T02:18:52.541Z",
+        "basisReviewedAt": "2026-12-09T21:30:42.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
             "sha256": "29ecec5de260896bbca37b228c68a6a55f6acbdad02edad9cc49ded38c63e8f6"
           },
           {
-            "uri": "https://registry.npmjs.org/@cloudflare/workers-utils/-/workers-utils-0.57.0.tgz",
-            "sha256": "593aafd54e05158e0b9a17e4f66365d32d236f8164fa7384e8ab4f7951cf38d4"
+            "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261207.1.tgz",
+            "sha256": "3478bd136369c10573e7798e708c91b773c2a058cdeb71a7ad239c57b654e937"
           },
           {
-            "uri": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261123.1-beta.tgz",
-            "sha256": "a4876f994f0ea743179b95013473316fe558ef57904594c1315d6fd6e0f10754"
+            "uri": "https://registry.npmjs.org/@cloudflare/workers-utils/-/workers-utils-0.63.0.tgz",
+            "sha256": "06858eb365279c96fd368de4f9fe9e161d7ed61e9c34641efa74c6783889306d"
           },
           {
-            "uri": "https://registry.npmjs.org/undici/-/undici-7.30.2.tgz",
-            "sha256": "2bf5b1c41724614729cb383f22c64506b6665869d385de862752c33763fcce1b"
+            "uri": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261207.1.tgz",
+            "sha256": "3479e7d6b9cd67f95151ac374d1063194568df34f658f952e70f9b99be7e84ad"
           },
           {
-            "uri": "https://registry.npmjs.org/workerd/-/workerd-1.20261123.1.tgz",
-            "sha256": "8ea319506bcda4af614a39a2fe5b36e0e76f837d4dd2ee5da45d3bea11b14250"
+            "uri": "https://registry.npmjs.org/undici/-/undici-7.30.5.tgz",
+            "sha256": "2c7b9c881bda55177dce0a28b247ab9ec83f992fcc166f022b5840cf31403296"
           },
           {
-            "uri": "https://registry.npmjs.org/wrangler/-/wrangler-4.168.0.tgz",
-            "sha256": "ce779983638627326c9e6981eab0795d004eb435dfdaed96dcd9368d1be87335"
+            "uri": "https://registry.npmjs.org/workerd/-/workerd-1.20261207.1.tgz",
+            "sha256": "3146775bbaaca79637e6eba30bd55e659babc295d8889849bf9b1c2ed017461f"
           },
           {
-            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/88164cca107efd426ab655b0a42cae20851d461d/patches/wrangler@4.168.0.patch",
-            "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
+            "uri": "https://registry.npmjs.org/wrangler/-/wrangler-4.172.1.tgz",
+            "sha256": "4d8153b482306132e20439159b45674a4dced1c257fb67db64a8647d7c3bfb17"
+          },
+          {
+            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/2015821e2021d161ba51f36b47a253edde298db1/patches/wrangler@4.172.1.patch",
+            "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.168.0, Miniflare, workerd, workers-types and patch/source facts remain unchanged. Reviewed cc229b0e..14ca5635: only Wrangler package development metadata changes for tsrs type checking; runtime implementation and release version remain unchanged. FortiPi adopts no typecheck, config, preview, deployment or dependency change and retains its explicit compatibility date and governed Miniflare ws override. Actual deployment, image and public-runtime behavior remain separately verified release gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-types, workers-utils 0.63.0, governed Undici 7.30.5 parent overrides and the reviewed patch are source-bound. The cohort resolves ws only to 8.23.1 without an override. Reviewed 14ca5635..224c67ba: held the unreleased Undici 8 movement; later same-version main changes build tooling, a cf CLI notice and local Artifacts Git events without changing FortiPi deployment/image paths. Override retirement, deployment, image and public-runtime behavior remain separate exact-candidate gates."
       }
     }
   }

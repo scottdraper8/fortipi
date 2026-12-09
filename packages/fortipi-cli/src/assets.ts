@@ -60,7 +60,7 @@ export async function verifyAssets(
         canonicalJson({
           node: "26.13.1",
           pnpm: "12.25.1",
-          wrangler: "4.168.0",
+          wrangler: "4.172.1",
           compiler: "7.0.2",
         }) &&
       Array.isArray(manifest.files) &&

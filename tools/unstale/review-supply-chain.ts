@@ -268,6 +268,7 @@ async function main(): Promise<void> {
       while (at < pending.length) {
         const id = pending[at++];
         assert.ok(id);
+        console.log(`Reviewing ${id}`);
         const split = id.lastIndexOf("@");
         state.packages[id] = await review(id.slice(0, split), id.slice(split + 1), keys);
         console.log(`Reviewed ${id}`);
@@ -278,6 +279,7 @@ async function main(): Promise<void> {
   const all = [...identities].sort();
   for (let i = 0; i < all.length; i += 100) {
     const batch = all.slice(i, i + 100);
+    console.log(`Checking OSV batch ${i / 100 + 1}/${Math.ceil(all.length / 100)}`);
     const response = await fetch("https://api.osv.dev/v1/querybatch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -74,7 +74,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
     "22f22b41516f08077500b3472fc1c4ee55f9686cbb90cef361b71f0bee94a440",
   );
   assert.ok(sharpWasm.nativeFiles.includes(sharpBinary.path));
-  const miniflare = closure.archives.find((value) => value.id === "miniflare@5.20261123.1-beta");
+  const miniflare = closure.archives.find((value) => value.id === "miniflare@5.20261207.1");
   assert.ok(
     miniflare && !miniflare.externalNative,
     "Reviewed MIT WASM remains independently conveyable",
@@ -116,7 +116,7 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
       ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
       ["https-proxy-agent", ["7.0.6", "9.1.0"]],
       ["agent-base", ["7.1.4", "9.0.0"]],
-      ["undici", ["7.30.2", "8.14.1"]],
+      ["undici", ["7.30.5", "8.14.1"]],
     ] as const) {
       const instances: ((typeof actualCli.instances)[number] | undefined)[] = versions.map(
         (version) =>
@@ -242,9 +242,7 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
               file.sha256 === "22f22b41516f08077500b3472fc1c4ee55f9686cbb90cef361b71f0bee94a440",
           ),
         );
-        const miniflare = closure.archives.find(
-          (value) => value.id === "miniflare@5.20261123.1-beta",
-        );
+        const miniflare = closure.archives.find((value) => value.id === "miniflare@5.20261207.1");
         assert.ok(miniflare);
         const allowedWasm = miniflare.files.filter((file) => file.path.endsWith(".wasm"));
         assert.equal(allowedWasm.length, 1);
@@ -272,7 +270,7 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           ["@aws-sdk/token-providers", ["3.1127.0", "3.1166.0"]],
           ["https-proxy-agent", ["7.0.6", "9.1.0"]],
           ["agent-base", ["7.1.4", "9.0.0"]],
-          ["undici", ["7.30.2", "8.14.1"]],
+          ["undici", ["7.30.5", "8.14.1"]],
         ] as const) {
           const paths = versions.map(
             (version) =>

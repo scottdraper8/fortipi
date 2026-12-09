@@ -765,7 +765,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
   const session = {
     type: "wrangler-session",
     version: 1,
-    wrangler_version: "4.168.0",
+    wrangler_version: "4.172.1",
     command_line_args: [privateRecord],
     log_file_path: privateRecord,
     timestamp: stamp,
