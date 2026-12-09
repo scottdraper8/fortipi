@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "85ee63c864afecd47ca8c9c1068ec4964efbda45",
+        "commit": "e0b45530b80d815d1938c3adac799cc3e94fb9f0",
         "version": "1.9.0",
         "paths": {
           "packages/agent": "298086b755529578a0b08126294cd5cfd9f9bb55cc8acac42ac442e67b7b7d9f",
           "packages/ai": "400644c27cfcee118e39bedf3d89a06ac657467bd533661505889e028b924921",
           "packages/chord": "d123a81b88227bfb8b775f246b6ddd76939005adec1097368fcddbb07bfec722",
           "packages/codemode": "d441b4c852c3942372e880024ac2f1d69c22087a1194bbca48d51e21df098a7a",
-          "packages/durable": "ec9dd03cf27a3dabce4011e4f9cdff09efe786ee4984d253caff268dd138bb7b",
+          "packages/durable": "872310c2ca88cab733f0c2ecebbbae6a331bd67d9f3c2b52a25b7da62f788d49",
           "packages/env": "f55911c43199f089f431898e5bf98319ac331774ededd1b0e4748e6cfa121fd7",
           "packages/mcp": "ccc196ea1de68d30f6cf3a31eb8f1218d673bcc25e5564ad06c2f4f3974a2a7c",
           "packages/schema": "5edd174dcb3903fb337b825140f4f2eebd4c00aa3af11aba3c2dc457c029ee2d",
@@ -135,7 +135,7 @@
           "packages/tui": "98a9bb5e624c65c054635c62346b530ca2e6eee335c072c801a40b29f0bccdec",
           "packages/durable/package.json": "2e2fb21504aa335267cc9aa4f63058bc26e56d76a9cf30435f0a582d003018a5"
         },
-        "sha256": "4f4964669b955acf61ebdcc5f83f8c4e85120f455371b151454f718c5a4cbb73"
+        "sha256": "976139681cd5bdf3175c0a18ac584d6f8154c3849714e9324fd9cd539bed2d17"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-09T21:30:42.000Z",
-      "reviewNote": "Reviewed e7816df8..85ee63c across 36 commits, including Pi 1.9.0 and a later coding-agent documentation commit. Pi AI adds the opt-in Google AI Ultra interactions/OAuth provider and retry/error rules; pi-mcp fixes orphaned stdio process groups and malformed OAuth callback targets; pi-tui accelerates framed and standalone Unicode width calculation. Agent, Chord, Codemode, Durable, Env, Schema and Telemetry movement is release metadata, dependency alignment or tests; Durable has no source-runtime change, and 85ee63c changes only the coding-agent changelog. FortiPi retains exact Pi/Chord 1.6.0 and its real PiHarness durable loop, so no provider, MCP, TUI, storage, replay, cancellation or recovery change is adopted. The MCP cleanup and callback hardening are outside the installed cohort and do not establish an urgent FortiPi vulnerability; hold all pins pending a separately qualified upgrade."
+      "reviewedAt": "2026-12-09T22:56:24.000Z",
+      "reviewNote": "Reviewed 85ee63c..e0b4553 across eight commits and the complete changed-file set. One Durable source commit adds optional ToolRegistration.namespace and makes code-mode discovery prefer a tool namespace over its extension namespace; the touched Durable files are types, code-mode description, tests and docs only. It does not alter PiHarness, tool execution, journaling, replay, cancellation, task state, SQLite storage, wake/recovery, provider auth or package version. Seven remaining commits change P4/mac navigation, MCP naming, built-in workspace kinds and tests outside FortiPi's installed Pi/Chord surfaces. FortiPi retains exact 1.6.0 archives and uses no per-tool namespace API, so none of this movement is adopted. No advisory or urgent fix was found; hold all pins."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-09T21:30:42.000Z",
+        "basisReviewedAt": "2026-12-09T22:56:24.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed e7816df8..85ee63c: Pi 1.9.0 adds an opt-in Google AI Ultra provider, MCP process/OAuth hardening and a TUI width-performance fix, while Durable runtime source is unchanged; the later commit is coding-agent documentation only. None is adopted. Approval, cancellation, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real PiHarness durable loop remain unchanged. Reviewed 85ee63c..e0b4553: upstream Durable adds an optional per-tool code-mode namespace and associated discovery/docs/tests without changing execution, replay, cancellation, storage or recovery; remaining movement is P4/mac-only. None is adopted. Approval, revocation, idempotency, wake/recovery, provider behavior, large-SSE performance and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
