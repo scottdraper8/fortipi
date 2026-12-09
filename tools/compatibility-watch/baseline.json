@@ -274,21 +274,21 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "c37b24400971e986123fc274380558194bceee007735ba5da35a0d101fcc904a",
-      "rootLock": "f125527b18640dcd2f6eec4e9247dadfa6e6eb389610755977239f0e3a1326a3",
-      "workspaceInputs": "01e7b2fb50018536712fe74204db38050c3b1b905060ee9f2984b6b8fa48fc65",
+      "rootManifest": "c70ec87ea237e4acf5521372a24913f233f6b61980009b926d5fbf80977c34b8",
+      "rootLock": "d8644f0e43f10a5920c889f219bef3c86bb30cbe808a8c1f0a08694b8eaef20d",
+      "workspaceInputs": "b0347b6ccc7fc3b343f4f0426cd0c16b8255754e512eafe4ca2d8b143ae93cc8",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
-      "sourcePolicyInputs": "6025dbac0b00ac0b5403011f0358dea31536a72f3c1d8c6091b30a6ccbc75f82",
-      "patchReview": "104a43724cee5616a39ad2417104197c10c3aaa3e6d7423be5cd7bddc854bbee",
-      "patchTree": "cfec8038802723b4b6b67320841c77bce827cac6",
+      "sourcePolicyInputs": "a630756b2fa61249429f439e17bb08eb49133abcb7214506019151242c3441d5",
+      "patchReview": "40c190fd9d4f0d271bd23b69665b73d4ddf10869963f4edf361d230024b6419e",
+      "patchTree": "da4833a6b33ea983b3e8d0ee70e104ece4ca00fa",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "54e52f12323edef99999efd8b3aab46977f29e5e",
-        "packages": "f2df430725b4640adf9b7007ed44a3489b69ec31"
+        "worker": "c7650108c3dc6013ab6d9b7fc47527eabcd07248",
+        "packages": "205c44925f64659dacb8fb4bb5878499dd01c264"
       }
     },
-    "cohortSha256": "bd012088dd1f17b39c5906bcff2b9a6ef58dba274ce70fd3d581f51f502b7fe9",
+    "cohortSha256": "f329886d97ee76092513714fe11dfb98cbfc5637cf0c5e731bdbebe0128afa8e",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
@@ -355,7 +355,7 @@
         "limitation": "Computer/FUSE cohort ACK: exact Computer0.11.4 client archive/source facts and reviewed image inputs remain unchanged. Reviewed upstream tipbb6557b is same-version unreleased main: experimental codemode objects/errors/iterables, abort and retained reattach behavior, remote-exec protocol2 and a computerd ws^8.23.0 manifest update. FortiPi does not mix that client/protocol/daemon with published0.11.4. Rootful/rootless proof and the candidate independently authenticate the exact final image metadata, source kit and runtime cohort for the final source. Daemon/FUSE ABI, replacement/relink, device synchronization, legal/provenance and deployed workspace continuity remain release gates."
       },
       "wrangler": {
-        "sourceFactsSha256": "2fd03b9b07ae5f87bf638e2d30ea98e69e2868ff920cdd49429f9db9871a6904",
+        "sourceFactsSha256": "f33c5aeac43346a4fad427ed387086d7ceec2b3453933258b0653b19bf92ec7e",
         "currentImpact": "reviewed",
         "basisReviewedAt": "2026-12-09T02:18:52.541Z",
         "primaryReferences": [
@@ -364,31 +364,35 @@
             "sha256": "29ecec5de260896bbca37b228c68a6a55f6acbdad02edad9cc49ded38c63e8f6"
           },
           {
-            "uri": "https://registry.npmjs.org/@cloudflare/workers-utils/-/workers-utils-0.57.0.tgz",
-            "sha256": "593aafd54e05158e0b9a17e4f66365d32d236f8164fa7384e8ab4f7951cf38d4"
+            "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261207.1.tgz",
+            "sha256": "3478bd136369c10573e7798e708c91b773c2a058cdeb71a7ad239c57b654e937"
           },
           {
-            "uri": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261123.1-beta.tgz",
-            "sha256": "a4876f994f0ea743179b95013473316fe558ef57904594c1315d6fd6e0f10754"
+            "uri": "https://registry.npmjs.org/@cloudflare/workers-utils/-/workers-utils-0.63.0.tgz",
+            "sha256": "06858eb365279c96fd368de4f9fe9e161d7ed61e9c34641efa74c6783889306d"
+          },
+          {
+            "uri": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261207.1.tgz",
+            "sha256": "3479e7d6b9cd67f95151ac374d1063194568df34f658f952e70f9b99be7e84ad"
           },
           {
             "uri": "https://registry.npmjs.org/undici/-/undici-7.30.2.tgz",
             "sha256": "2bf5b1c41724614729cb383f22c64506b6665869d385de862752c33763fcce1b"
           },
           {
-            "uri": "https://registry.npmjs.org/workerd/-/workerd-1.20261123.1.tgz",
-            "sha256": "8ea319506bcda4af614a39a2fe5b36e0e76f837d4dd2ee5da45d3bea11b14250"
+            "uri": "https://registry.npmjs.org/workerd/-/workerd-1.20261207.1.tgz",
+            "sha256": "3146775bbaaca79637e6eba30bd55e659babc295d8889849bf9b1c2ed017461f"
           },
           {
-            "uri": "https://registry.npmjs.org/wrangler/-/wrangler-4.168.0.tgz",
-            "sha256": "ce779983638627326c9e6981eab0795d004eb435dfdaed96dcd9368d1be87335"
+            "uri": "https://registry.npmjs.org/wrangler/-/wrangler-4.172.1.tgz",
+            "sha256": "4d8153b482306132e20439159b45674a4dced1c257fb67db64a8647d7c3bfb17"
           },
           {
-            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/88164cca107efd426ab655b0a42cae20851d461d/patches/wrangler@4.168.0.patch",
-            "sha256": "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76"
+            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/2015821e2021d161ba51f36b47a253edde298db1/patches/wrangler@4.172.1.patch",
+            "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.168.0, Miniflare, workerd, workers-types and patch/source facts remain unchanged. Reviewed cc229b0e..14ca5635: only Wrangler package development metadata changes for tsrs type checking; runtime implementation and release version remain unchanged. FortiPi adopts no typecheck, config, preview, deployment or dependency change and retains its explicit compatibility date and governed Miniflare ws override. Actual deployment, image and public-runtime behavior remain separately verified release gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1, direct and transitive workers-types, workers-utils 0.63.0, undici 7.30.2 and the reviewed patch are source-bound. The cohort resolves ws only to 8.23.1 without an override. Reviewed cc229b0e..14ca5635: later movement is package development metadata only. The explicit compatibility date remains unchanged; deployment, image and public-runtime behavior remain separate exact-candidate gates."
       }
     }
   }
