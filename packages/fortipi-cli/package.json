@@ -38,6 +38,6 @@
     "ajv": "8.20.0",
     "fortipi-contract": "workspace:*",
     "undici": "8.14.1",
-    "wrangler": "4.168.0"
+    "wrangler": "4.172.1"
   }
 }

@@ -1,9 +1,15 @@
 # FortiPi agent resume
 
-Read `/Users/scott/.agents/fortipi-v010-goal-01a1c73a/checkpoint-2026-12-05T0436Z-public-tree-configuration.md` and continue autonomously.
+Read `.agent-docs/initial-prompt.md`, this file, and the big-build manifest/ledger before continuing.
 
-Head `3e3deca74a1a445bc080d6033e8c23d687f012ff` is pushed. Exact-head compatibility and image proof pass; all native matrix jobs pass. CI `47340800737` fails only `public-subagents`: setup/configuration and installed TUI tree restoration pass, then Python reaches `children-launched` but not `children-open`.
+Immutable `main` remains `bb5cf615748f0b751d148cc2f9a732f0e63a36a2`. Main CI `48222747017`, compatibility `48222755289`, and image proof `48222759123` attempt 3 passed. The trusted image artifact is `16258432031`, digest `sha256:d8833fad9ed286fb88da288eb8c3c72968b8ea572a3dadbde3347fba4ebfcb06`, metadata SHA-256 `28f577993059db9970e4a9aae69ea15287f9c12079c7aa179f0609cb14e2748d`. Candidate run `48253094670` failed honestly because the old tar 7 exception became stale.
 
-Move the local routing `patchConfiguration` into a one-time `prepareDispatch` action immediately before canary arming so tree creation runs under the original fixture configuration. Add sanitized observed-state diagnostics to `waitNode`, run hooks/candidate/CI, then refresh big-build manifest and ledger after a passing immutable head.
+Current worktree branch `fix/node-gyp-13-2` has an uncommitted governed dependency refresh. It adopts `node-gyp@13.2.0`, `wrangler@4.172.1`, `miniflare@5.20261207.1`, `workerd@1.20261207.1`, and `@cloudflare/workers-utils@0.63.0`; removes the Miniflare-specific `ws` override and the tar 7 exception; retains only `ws@8.23.1` and `tar@8.1.0`; migrates the reviewed Wrangler patch; refreshes supply-chain/license evidence; and adds disposable stale probes for every active `minimumReleaseAgeExclude`. The probe accepts only pnpm's exact `ERR_PNPM_NO_MATURE_MATCHING_VERSION` record for the single identity under test. Current active age exclusions are `node-gyp@13.2.0`, `@cloudflare/workers-utils@0.63.0`, `miniflare@5.20261207.1`, and `wrangler@4.172.1`; live disposable probes confirm all four are still required. Issue #38 remains open until the qualified commit merges.
 
-Original prompt must remain preserved. `NPM_TOKEN` is still missing. Deployment, publication, and public verification remain pending.
+Verified before commit: 422-identity fresh OSV review has zero findings; `pnpm why ws` reports only `ws@8.23.1`; `pnpm why tar` reports only `tar@8.1.0`; license, pin, security-policy, typecheck, Biome, focused foundation tests (31/31), patched Wrangler dry-run, and live stale probes pass. Two independent reviews found and then cleared an overly broad maturity-error match and stale Wrangler patch hashes. Full build/source tests are intentionally not yet green because clean-source and generated-asset gates bind to committed source; the pre-commit full run reached 737 passing tests and its remaining failures were commit/source-identity or stale generated-asset consequences. Rebuild and rerun after the user verifies the diff and authorizes the commit.
+
+After commit: regenerate committed compatibility release references for the new cohort, build/package worker assets, run full source/foundation/hooks/candidate-local checks, qualify and merge the exact PR head, then regenerate immutable-main CI/compatibility/image proof and candidate. Close issue #38 only after merge and the no-override relock/advisory evidence is green on the qualified source.
+
+`npm-release` has `NPM_SCOPE=fortipi` but no `NPM_TOKEN`. The user must add the `NPM_TOKEN` GitHub environment secret without exposing its value. Production Cloudflare secret names are present. Deployment, public verification, npm/GitHub publication, and final manifest/ledger reconciliation remain pending.
+
+Preserve the original prompt until explicit removal authorization.

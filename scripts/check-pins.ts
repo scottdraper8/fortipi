@@ -305,7 +305,8 @@ export async function checkPins(root = repository, retainedReview?: unknown): Pr
     }
     const lock = await yaml<Lock>(root, `${prefix}pnpm-lock.yaml`);
     if (prefix) assert.equal(lock.overrides, undefined, "Tool lock overrides are forbidden");
-    else assert.deepEqual(lock.overrides, reviewedOverrides, "Unreviewed runtime lock override");
+    else
+      assert.deepEqual(lock.overrides ?? {}, reviewedOverrides, "Unreviewed runtime lock override");
     assert.equal(String(lock.lockfileVersion), "9.0");
     const ids = new Set(Object.keys(lock.packages));
     for (const [id, node] of Object.entries(lock.snapshots ?? {})) {

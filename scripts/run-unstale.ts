@@ -360,7 +360,7 @@ async function main(): Promise<void> {
   );
   assert.equal(status.code, 0, `unstale status failed: ${status.output}`);
   const sync = await execute(binary, ["sync"], 60_000);
-  const security = await checkSecurityOverrides({ root: repository, live: true });
+  const security = await checkSecurityOverrides({ root: repository, live: true, stale: true });
   const advisories = await execute(binary, ["advisories"]);
   assert.equal(advisories.code, 0, `unstale advisory lookup failed: ${advisories.output}`);
   const advisoryUnavailable =

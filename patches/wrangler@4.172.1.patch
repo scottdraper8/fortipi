@@ -1,7 +1,7 @@
 diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
 --- a/wrangler-dist/cli.js
 +++ b/wrangler-dist/cli.js
-@@ -156393,6 +156393,7 @@
+@@ -157629,6 +157629,7 @@
  			return parts.length === 0 ? [""] : parts;
  		}
  		firstPhasePreProcess(globParts) {
@@ -9,7 +9,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  			let didSomething = false;
  			do {
  				didSomething = false;
-@@ -156406,7 +156407,7 @@
+@@ -157642,7 +157643,7 @@
  						const p = parts[gs + 2];
  						const p2 = parts[gs + 3];
  						if (next !== "..") continue;
@@ -18,7 +18,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  						didSomething = true;
  						parts.splice(gs, 1);
  						const other = parts.slice(0);
-@@ -156445,6 +156446,7 @@
+@@ -157681,6 +157682,7 @@
  			return globParts;
  		}
  		secondPhasePreProcess(globParts) {
@@ -26,7 +26,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  			for (let i = 0; i < globParts.length - 1; i++) for (let j = i + 1; j < globParts.length; j++) {
  				const matched = this.partsMatch(globParts[i], globParts[j], !this.preserveMultipleSlashes);
  				if (matched) {
-@@ -181560,6 +181562,8 @@
+@@ -182649,6 +182651,8 @@
  	function readStopNodeData(xmlData, tagName, i) {
  		const startIndex = i;
  		let openTagCount = 1;
@@ -35,7 +35,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  		for (; i < xmlData.length; i++) if (xmlData[i] === "<") {
  			if (xmlData[i + 1] === "/") {
  				const closeIndex = findClosingIndex(xmlData, ">", i, `${tagName} is not closed`);
-@@ -181575,10 +181579,24 @@
+@@ -182664,10 +182668,24 @@
  			else if (xmlData.substr(i + 1, 3) === "!--") i = findClosingIndex(xmlData, "-->", i + 3, "StopNode is not closed.");
  			else if (xmlData.substr(i + 1, 2) === "![") i = findClosingIndex(xmlData, "]]>", i, "StopNode is not closed.") - 2;
  			else {
@@ -62,7 +62,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  				}
  			}
  		}
-@@ -181774,11 +181792,11 @@
+@@ -182860,11 +182878,11 @@
  				continue;
  			} else if (tagName === options.cdataPropName) {
  				if (isPreviousElementTag) xmlStr += indentation;
@@ -76,7 +76,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  				isPreviousElementTag = true;
  				continue;
  			} else if (tagName[0] === "?") {
-@@ -182004,7 +182022,7 @@
+@@ -183089,7 +183107,7 @@
  				tagEndExp = "";
  			}
  			if ((attrStr || attrStr === "") && val.indexOf("<") === -1) return this.indentate(level) + "<" + key + attrStr + piClosingChar + ">" + val + tagEndExp;
@@ -85,7 +85,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  			else return this.indentate(level) + "<" + key + attrStr + piClosingChar + this.tagEndChar + val + this.indentate(level) + tagEndExp;
  		}
  	};
-@@ -182017,8 +182035,8 @@
+@@ -183102,8 +183120,8 @@
  		return closeTag;
  	};
  	Builder.prototype.buildTextValNode = function(val, key, attrStr, level) {
@@ -96,7 +96,7 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  		else if (key[0] === "?") return this.indentate(level) + "<" + key + attrStr + "?" + this.tagEndChar;
  		else {
  			let textValue = this.options.tagValueProcessor(key, val);
-@@ -184676,15 +184694,17 @@
+@@ -185600,15 +185618,17 @@
  var init_resolveRegionConfig$1 = __esmMin((() => {
  	init_getRealRegion();
  	init_isFipsRegion();

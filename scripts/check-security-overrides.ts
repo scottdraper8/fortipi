@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -74,6 +73,11 @@ interface CheckOptions {
 interface SecurityCheck {
   policy: SecurityPolicy;
   findings: Record<string, string[]>;
+}
+interface CommandFailure extends Error {
+  code?: string | number;
+  stdout?: string;
+  stderr?: string;
 }
 
 function object(value: unknown, label: string): Record<string, unknown> {
@@ -707,6 +711,24 @@ function withoutOverride(text: string, selector: string): string {
   workspace.overrides = overrides;
   return stringify(workspace, { lineWidth: 100 });
 }
+function releaseAgeExclusions(text: string): string[] {
+  const workspace = object(parseAllDocuments(text)[0]?.toJSON(), "pnpm workspace");
+  const values = workspace.minimumReleaseAgeExclude;
+  assert.ok(Array.isArray(values), "minimumReleaseAgeExclude must be an array");
+  return values.map((value, index) => exactIdentity(value, `minimumReleaseAgeExclude[${index}]`));
+}
+function withoutReleaseAgeExemption(text: string, identity: string): string {
+  const workspace = object(parseAllDocuments(text)[0]?.toJSON(), "pnpm workspace");
+  const exclusions = releaseAgeExclusions(text);
+  assert.ok(exclusions.includes(identity), `Missing release-age exemption: ${identity}`);
+  workspace.minimumReleaseAgeExclude = exclusions.filter((value) => value !== identity);
+  return stringify(workspace, { lineWidth: 100 });
+}
+async function probeDirectory(root: string, prefix: string): Promise<string> {
+  const parent = resolve(root, "dist/security-probes");
+  await mkdir(parent, { recursive: true });
+  return mkdtemp(resolve(parent, prefix));
+}
 function staleOverrideResolution(
   policy: SecurityPolicy,
   selector: string,
@@ -733,7 +755,7 @@ export async function probeStaleOverride(
   const override = policy.overrides.find((item) => item.selector === selector);
   assert.ok(override, `Unknown override selector: ${selector}`);
   await verifyPnpmExecutable(executable, process.env, argumentPrefix);
-  const directory = await mkdtemp(resolve(tmpdir(), "fortipi-override-stale-"));
+  const directory = await probeDirectory(root, "override-");
   try {
     await copyStaleFixture(root, directory);
     const workspace = resolve(directory, workspacePath);
@@ -757,6 +779,54 @@ export async function probeStaleOverride(
     await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
+export function requiredReleaseAgeFailure(output: string, identity: string): boolean {
+  exactIdentity(identity, "release-age exemption");
+  const lines = output.split(/\r?\n/);
+  if (!lines.some((line) => line.trim() === "Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION"))
+    return false;
+  const immature = new Set<string>();
+  for (const line of lines) {
+    const match =
+      /^\s+(\S+@\S+) was published at \S+, within the minimumReleaseAge cutoff \(\S+\)$/.exec(line);
+    if (match?.[1]) immature.add(exactIdentity(match[1], "pnpm immature package"));
+  }
+  return immature.size === 1 && immature.has(identity);
+}
+export async function probeStaleReleaseAgeExemption(
+  root: string,
+  identity: string,
+  executable: string,
+  argumentPrefix: string[] = [],
+): Promise<void> {
+  exactIdentity(identity, "release-age exemption");
+  await verifyPnpmExecutable(executable, process.env, argumentPrefix);
+  const directory = await probeDirectory(root, "release-age-");
+  try {
+    await copyStaleFixture(root, directory);
+    const workspace = resolve(directory, workspacePath);
+    await writeFile(
+      workspace,
+      withoutReleaseAgeExemption(await readFile(workspace, "utf8"), identity),
+    );
+    await rm(resolve(directory, applicationLock), { force: true });
+    try {
+      await run(executable, [...argumentPrefix, "install", "--lockfile-only", "--ignore-scripts"], {
+        cwd: directory,
+        env: { ...process.env, CI: "true", COREPACK_ENABLE_PROJECT_SPEC: "0" },
+        timeout: 180_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (error) {
+      const failure = error as CommandFailure;
+      const output = `${failure.stdout ?? ""}\n${failure.stderr ?? ""}\n${failure.message}`;
+      if (requiredReleaseAgeFailure(output, identity)) return;
+      throw error;
+    }
+    assert.fail(`Release-age exemption is stale: ${identity}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+}
 async function checkStale(
   root: string,
   policy: SecurityPolicy,
@@ -768,6 +838,7 @@ async function checkStale(
     workspacePath,
     applicationLock,
     policyPath,
+    supplyChainPath,
     "tools/unstale/pnpm-lock.yaml",
   ];
   const before = Object.fromEntries(
@@ -776,6 +847,9 @@ async function checkStale(
   try {
     for (const override of policy.overrides)
       await probeStaleOverride(root, policy, override.selector, fetchImpl, executable);
+    const workspace = await readFile(resolve(root, workspacePath), "utf8");
+    for (const identity of releaseAgeExclusions(workspace))
+      await probeStaleReleaseAgeExemption(root, identity, executable);
   } finally {
     for (const [path, hash] of Object.entries(before))
       assert.equal(await hashFile(resolve(root, path)), hash, `Stale probe changed ${path}`);

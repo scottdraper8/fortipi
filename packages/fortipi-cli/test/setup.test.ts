@@ -451,7 +451,7 @@ test("guided setup composes real commands with persisted explicit grants, readin
          process.stderr.write(framed);
        \`.replace('FORMATTER_PATH', JSON.stringify(formatterPath));
        const rows = [
-         { type: 'wrangler-session', version: 1, wrangler_version: '4.168.0',
+         { type: 'wrangler-session', version: 1, wrangler_version: '4.172.1',
            command_line_args: ['deploy', 'private-argv-canary'], log_file_path: 'private-logpath-canary', timestamp: stamp },
          { type: 'command-failed', version: 1, code: 10021, message: 'private-error-canary', timestamp: stamp },
        ].map((row) => JSON.stringify(row)).join('\\n') + '\\n';

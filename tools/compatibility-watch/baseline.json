@@ -162,11 +162,11 @@
         "sha256": "9b0ef5cb83dcafe8f55f6d33c79e8800800eeed9514b4320507aae68c55277a5"
       },
       "pins": {
-        "apps/worker/package.json#devDependencies/wrangler": "4.168.0",
-        "packages/fortipi-cli/package.json#dependencies/wrangler": "4.168.0"
+        "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
+        "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
       "reviewedAt": "2026-12-09T02:18:52.541Z",
-      "reviewNote": "Reviewed cc229b0e..14ca5635. The only watched change is packages/wrangler/package.json development metadata for tsrs type checking; Wrangler runtime and release version remain 4.172.1 with no implementation change. FortiPi retains exact Wrangler 4.168.0 and its locked graph, so no typecheck, config, preview, deployment or dependency behavior is adopted."
+      "reviewNote": "Adopted the exact Wrangler 4.172.1 release at cc229b0e with its reviewed Miniflare 5.20261207.1 and workerd 1.20261207.1 cohort, retiring the Miniflare ws override after upstream adopted ws 8.23.1. Reviewed cc229b0e..14ca5635; the only later watched change is package development metadata for tsrs type checking, with no runtime implementation or release-version change."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -180,7 +180,7 @@
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
       "reviewedAt": "2026-12-08T02:04:21.509Z",
-      "reviewNote": "Reviewed cf5c5f4b..39a83288 and releases through v1.20261207.1. Movement includes first-call JS RPC timing, the future rpc_dispose_cancels_call compatibility flag, Durable Object forwarded-name preservation, Node EventTarget/zlib fixes, Python/Rust/JSG internals, KV parity tests and federated_credentials binding types. FortiPi retains workerd 1.20261123.1, workers-types 5.20261124.2 and compatibility date 2026-11-10, so none of these runtime, type or future-flag changes are adopted."
+      "reviewNote": "Reviewed cf5c5f4b..39a83288 and releases through v1.20261207.1. The Wrangler 4.172.1 cohort adopts exact workerd 1.20261207.1 and transitive workers-types 5.20261207.1; the worker's direct workers-types remains 5.20261124.2 and compatibility date remains 2026-11-10. Future rpc_dispose_cancels_call behavior and unrelated runtime movement remain unadopted."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -208,7 +208,7 @@
         "package.json#packageManager": "pnpm@12.25.1"
       },
       "reviewedAt": "2026-12-08T22:03:06.035Z",
-      "reviewNote": "Reviewed efe9d4f9..cb96b2d4 across all 76 commits and releases 12.27.0 through 12.28.0. Movement covers tool registries, platform selectors, overrides/peer resolution, tar/node-gyp, publish/OIDC diagnostics, pack/SBOM, stale-override memory bounds, registry integrity handling, Windows/MSYS shims, serde_json advisories, release packaging and CI. FortiPi retains the authenticated native pnpm 12.25.1 binary, exact lock and reviewed patches; no resolver, lockfile, pack, publish, trust, lifecycle, shim or dependency behavior is adopted. The node-gyp tar 7 exception remains governed until the installed compatible upstream changes."
+      "reviewNote": "Reviewed efe9d4f9..cb96b2d4 across all 76 commits and releases 12.27.0 through 12.28.0. Movement covers tool registries, platform selectors, overrides/peer resolution, tar/node-gyp, publish/OIDC diagnostics, pack/SBOM, stale-override memory bounds, registry integrity handling, Windows/MSYS shims, serde_json advisories, release packaging and CI. FortiPi retains the authenticated native pnpm 12.25.1 binary, exact lock and reviewed patches; no resolver, lockfile, pack, publish, trust, lifecycle, shim or dependency behavior is adopted. The separate node-gyp 13.2.0 adoption retires the prior tar 7 exception without adopting a newer pnpm."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",

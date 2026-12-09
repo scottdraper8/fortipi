@@ -28,12 +28,13 @@ const packages: Record<InstalledReference, string[]> = {
   "agents-lifecycle": ["agents@0.34.0"],
   "computer-fuse": ["@cloudflare/computer@0.11.4"],
   wrangler: [
-    "wrangler@4.168.0",
-    "miniflare@5.20261123.1-beta",
-    "@cloudflare/workers-utils@0.57.0",
+    "wrangler@4.172.1",
+    "miniflare@5.20261207.1",
+    "@cloudflare/workers-utils@0.63.0",
     "undici@7.30.2",
-    "workerd@1.20261123.1",
+    "workerd@1.20261207.1",
     "@cloudflare/workers-types@5.20261124.2",
+    "@cloudflare/workers-types@5.20261207.1",
   ],
 };
 export const releaseHash = (value: unknown): string =>

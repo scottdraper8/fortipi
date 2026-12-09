@@ -53,13 +53,13 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   await reproduce();
   assert.deepEqual(await readFile(join(reproduction, "asset-manifest.json")), manifestBytes);
   const patches = await dependencyPatches(root, true);
-  assert.deepEqual(Object.keys(patches), ["wrangler@4.168.0"]);
-  const patchSha256 = "e27e97d72c74ef56fda9220df64f0edabd88f5816dda35095d9625a01aaeda76";
-  assert.equal(patches["wrangler@4.168.0"]?.sha256, patchSha256);
-  assert.deepEqual(patches["wrangler@4.168.0"]?.files, {
+  assert.deepEqual(Object.keys(patches), ["wrangler@4.172.1"]);
+  const patchSha256 = "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4";
+  assert.equal(patches["wrangler@4.172.1"]?.sha256, patchSha256);
+  assert.deepEqual(patches["wrangler@4.172.1"]?.files, {
     "wrangler-dist/cli.js": {
-      originalSha256: "301c57cd42ffc2e85b554c4170d481922dfd63d7c38e48896396b065b846723b",
-      patchedSha256: "241cd18f015da539aa12b86a82b909bcafff9477db1a8f581311d1d0fa57ffba",
+      originalSha256: "9a559f8763733255770bd4496b9d1a38da2bec3bcc8369e9d24a9d05dc3736ce",
+      patchedSha256: "6dfcd09b0924340f437ade8e1fe7ad1d608b8e10476640ab3f34e577deb4c287",
     },
   });
   // Wrangler is a deployment tool; only Worker dependencies contribute these notices.
