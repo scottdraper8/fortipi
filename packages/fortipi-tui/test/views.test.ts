@@ -82,7 +82,9 @@ void test("actual Pi renderer handles keyboard navigation, composer send, focus,
     await wait(
       "tree-actions",
       () =>
-        controller.treeConnection === "online" && controller.treeActions.includes("trees.launch"),
+        controller.treeConnection === "online" &&
+        controller.treeActions.includes("trees.launch") &&
+        controller.tree.nodes.has("conv_B"),
     );
     terminal.key("/focus conv_B\r");
     await wait(
