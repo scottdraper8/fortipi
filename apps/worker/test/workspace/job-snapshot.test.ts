@@ -328,8 +328,10 @@ test("private native job snapshot returns its actual leased Computer base withou
       "?unknown=1",
       "?sha256=bad",
       `?sha256=${sha(h.bytes)}&sha256=${sha(h.bytes)}`,
-    ])
-      assert.equal((await h.request(h.access, query)).status, 400);
+    ]) {
+      const response = await h.request(h.access, query);
+      assert.equal(response.status, 400, `${query}: ${await response.text()}`);
+    }
     assert.equal((await h.request({ ...h.access, extra: true })).status, 400);
     assert.equal((await h.request(h.access, "", writer, "GET")).status, 400);
     assert.equal(

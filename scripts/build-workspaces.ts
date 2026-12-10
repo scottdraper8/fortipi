@@ -136,8 +136,15 @@ export async function tests(
   // This suite profiles an owned Wrangler process. Run it without competing
   // source-test children so profiler availability remains an asserted fact.
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
+  // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
+  const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
   const parallel = [...paths].filter(
-    (path) => path !== gates && path !== provenance && path !== renderer && path !== profiler,
+    (path) =>
+      path !== gates &&
+      path !== provenance &&
+      path !== renderer &&
+      path !== profiler &&
+      path !== startup,
   );
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
@@ -151,6 +158,7 @@ export async function tests(
     parallel,
     paths.has(renderer) ? [renderer] : [],
     paths.has(profiler) ? [profiler] : [],
+    paths.has(startup) ? [startup] : [],
     paths.has(gates) ? [gates] : [],
     paths.has(provenance) ? [provenance] : [],
   ])
@@ -169,6 +177,38 @@ export async function tests(
         directory,
         remainingTimeout(),
       );
+}
+
+async function assertWorkerBuildInputsClean(): Promise<void> {
+  const { stdout } = await promisify(execFile)(
+    "git",
+    [
+      "status",
+      "--porcelain=v1",
+      "--untracked-files=all",
+      "--",
+      "apps/worker/scripts",
+      "apps/worker/src/validation/custom-schemas.ts",
+      "apps/worker/container/rootfs.ts",
+      "apps/worker/package.json",
+      "packages/fortipi-contract",
+      "packages/fortipi-cli/scripts/package-worker-assets.ts",
+      "packages/fortipi-cli/src/asset-manifest.ts",
+      "scripts/dependency-patches.ts",
+      "scripts/image-source-distribution.ts",
+      "scripts/pnpm-executable.ts",
+      "patches",
+      "package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+    ],
+    { cwd: repository, timeout: 15_000 },
+  );
+  if (stdout.trim()) throw new Error("Worker build inputs must be tracked and clean");
+}
+
+async function generateWorkerValidators(): Promise<void> {
+  await run(process.execPath, ["apps/worker/scripts/generate-validators.ts", "generate"]);
 }
 
 async function compile(path: string): Promise<void> {
@@ -283,12 +323,16 @@ export async function main(command: string | undefined): Promise<void> {
       await compile("packages/fortipi-executor");
       return;
     case "build:evidence":
-      // Retained-candidate evidence needs source-side TS ports, never a new Worker/image/pack.
+      // Retained-candidate evidence needs source-side TS ports and validator modules,
+      // never a new Worker/image/pack.
       await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts"]);
+      await generateWorkerValidators();
       for (const path of packagePaths) await compile(path);
       return;
     case "build": {
+      await assertWorkerBuildInputsClean();
       await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts"]);
+      await generateWorkerValidators();
       for (const path of packagePaths.filter((p) => !p.endsWith("-cli"))) await compile(path);
       await mkdir(join(repository, "apps/worker/dist/worker"), { recursive: true });
       await run(
@@ -326,6 +370,8 @@ export async function main(command: string | undefined): Promise<void> {
       return;
     }
     case "typecheck":
+      await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts", "--check"]);
+      await generateWorkerValidators();
       await run(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.tools.json"]);
       await typecheck(projects);
       return;
@@ -333,6 +379,8 @@ export async function main(command: string | undefined): Promise<void> {
       await typecheck(["packages/fortipi-contract", "packages/fortipi-executor"]);
       return;
     case "test":
+      await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts", "--check"]);
+      await generateWorkerValidators();
       await tests(
         [
           ...packagePaths.map((p) => `${p}/test`),

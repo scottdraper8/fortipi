@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import Ajv from "ajv/dist/2020.js";
-import { schemaRegistry } from "fortipi-contract";
 import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
+import { qualifiedContractValidator } from "../validation/generated.js";
 import { emptyScope, requireGrant } from "./authorization.js";
 import type { Capacity } from "./capacity.js";
 import type { Directory } from "./directory.js";
@@ -13,21 +12,11 @@ import type { Tickets } from "./tickets.js";
 
 const chunkBytes = 65536;
 const pageRows = 16;
-const validation = new Ajv({ strict: true, validateFormats: false });
-for (const schema of Object.values(schemaRegistry)) validation.addSchema(schema);
 const validators = (() => {
-  const input = validation.getSchema(
-      "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/ExportInput",
-    ),
-    reference = validation.getSchema(
-      "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/AdminArtifactReference",
-    ),
-    legacy = validation.getSchema(
-      "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/ByteReference",
-    ),
-    error = validation.getSchema<D.ProtocolError>(
-      "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/ProtocolError",
-    );
+  const input = qualifiedContractValidator("administration", "ExportInput"),
+    reference = qualifiedContractValidator("administration", "AdminArtifactReference"),
+    legacy = qualifiedContractValidator("common", "ByteReference"),
+    error = qualifiedContractValidator("common", "ProtocolError");
   if (!input || !reference || !legacy || !error) throw new Error("Missing fixed admin schemas");
   return { input, reference, legacy, error };
 })();

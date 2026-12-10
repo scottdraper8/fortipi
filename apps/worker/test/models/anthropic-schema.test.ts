@@ -12,9 +12,18 @@ import Ajv from "ajv/dist/2020.js";
 function literal(node: T.Node, bindings: Map<string, unknown>): unknown {
   if (node.type === "TSAsExpression") return literal(node.expression, bindings);
   if (node.type === "Identifier") {
-    assert.ok(bindings.has(node.name), "Unknown schema data reference");
+    assert.ok(bindings.has(node.name), `Unknown schema data reference: ${node.name}`);
     return bindings.get(node.name);
   }
+  if (
+    node.type === "MemberExpression" &&
+    !node.computed &&
+    node.object.type === "Identifier" &&
+    node.object.name === "Number" &&
+    node.property.type === "Identifier" &&
+    node.property.name === "MAX_SAFE_INTEGER"
+  )
+    return Number.MAX_SAFE_INTEGER;
   if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier") {
     const value = literal(node.object, bindings);
     assert.ok(value !== null && typeof value === "object");
@@ -47,17 +56,24 @@ function literal(node: T.Node, bindings: Map<string, unknown>): unknown {
       return values.join(separator as string);
     }
   }
-  if (node.type === "ObjectExpression")
-    return Object.fromEntries(
-      node.properties.map((property) => {
-        assert.equal(property.type, "ObjectProperty");
-        assert.ok(property.key.type === "Identifier" || property.key.type === "StringLiteral");
-        return [
-          property.key.type === "Identifier" ? property.key.name : property.key.value,
-          literal(property.value, bindings),
-        ];
-      }),
-    );
+  if (node.type === "ObjectExpression") {
+    const entries: [string, unknown][] = [];
+    for (const property of node.properties) {
+      if (property.type === "SpreadElement") {
+        const value = literal(property.argument, bindings);
+        assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
+        entries.push(...Object.entries(value));
+        continue;
+      }
+      assert.equal(property.type, "ObjectProperty");
+      assert.ok(property.key.type === "Identifier" || property.key.type === "StringLiteral");
+      entries.push([
+        property.key.type === "Identifier" ? property.key.name : property.key.value,
+        literal(property.value, bindings),
+      ]);
+    }
+    return Object.fromEntries(entries);
+  }
   if (node.type === "ArrayExpression")
     return node.elements.map((item) => {
       assert.ok(item);
@@ -73,14 +89,38 @@ function literal(node: T.Node, bindings: Map<string, unknown>): unknown {
 }
 async function parameters(): Promise<Record<string, Record<string, unknown>>> {
   const bindings = new Map<string, unknown>();
-  const wanted = new Set(["argumentContracts", "parameters", "contextParameters"]);
-  for (const file of ["tool-arguments", "registry"]) {
+  const wanted = new Set([
+    "argumentContracts",
+    "toolParameters",
+    "toolContextParameters",
+    "treeParameters",
+    "parameters",
+    "contextParameters",
+  ]);
+  for (const file of [
+    "execution/tool-arguments",
+    "validation/custom-schemas",
+    "execution/registry",
+  ]) {
     const source = await readFile(
-      fileURLToPath(new NodeURL(`../../src/execution/${file}.ts`, import.meta.url)),
+      fileURLToPath(new NodeURL(`../../src/${file}.ts`, import.meta.url)),
       "utf8",
     );
     const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
     for (const statement of ast.program.body) {
+      if (
+        statement.type === "ImportDeclaration" &&
+        statement.source.value === "../validation/custom-schemas.js"
+      )
+        for (const specifier of statement.specifiers)
+          if (specifier.type === "ImportSpecifier") {
+            const imported =
+              specifier.imported.type === "Identifier"
+                ? specifier.imported.name
+                : specifier.imported.value;
+            assert.ok(bindings.has(imported), `Unknown imported schema binding: ${imported}`);
+            bindings.set(specifier.local.name, bindings.get(imported));
+          }
       const declaration =
         statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
       if (declaration?.type === "VariableDeclaration")

@@ -1,7 +1,7 @@
-import Ajv from "ajv/dist/2020.js";
-import { freeInfrastructurePolicy, schemaRegistry } from "fortipi-contract";
+import { freeInfrastructurePolicy } from "fortipi-contract";
 import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
+import { qualifiedContractValidator } from "../validation/generated.js";
 import { audit } from "./audit.js";
 import { contains, emptyScope, permits, requireGrant, roleAllows } from "./authorization.js";
 import type { Identities } from "./identity.js";
@@ -10,49 +10,8 @@ import { StorageBudget } from "./storage-budget.js";
 import { check, fail, hash, id, json, next, ref, type Store, same } from "./store.js";
 import type { ExecutorState } from "./tickets.js";
 
-// Only fixed trusted schemas are compiled at module activation, never in request handlers.
-const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
-const validators = new Map(
-  [
-    ["agents", "AgentCreate"],
-    ["agents", "AgentPatch"],
-    ["configuration", "ConfigurationPatch"],
-    ["administration", "TicketInput"],
-    ["administration", "TicketQuery"],
-    ["administration", "ExecutorTransferLimits"],
-    ["administration", "CredentialMint"],
-    ["executor-messages", "ExecutorFrame"],
-    ["executor-messages", "Assignment"],
-    ["executor-messages", "ExecutorJobQuery"],
-    ["executor-messages", "ExecutorJobChunkQuery"],
-    ["workspaces", "LocalWorkspaceRequest"],
-    ["workspaces", "LocalWorkspaceResponse"],
-    ["workspaces", "WorkspaceBindingCreate"],
-    ["workspaces", "WorkspaceBindingPatch"],
-    ["workspaces", "WorkspaceLeaseAcquire"],
-    ["workspaces", "WorkspaceLeaseRenew"],
-    ["workspaces", "WorkspaceLeaseRelease"],
-    ["workspaces", "Lease"],
-    ["workspaces", "ManifestResponse"],
-    ["workspaces", "UploadBegin"],
-    ["workspaces", "UploadStatus"],
-    ["workspaces", "UploadValidation"],
-    ["common", "ProtocolError"],
-    ["common", "Id"],
-    ["conversations", "ReplayPage"],
-    ["transfers", "TransferDescriptor"],
-  ].map(([schema, name]) => {
-    const key = `${schema}/${name}`;
-    const fn = ajv.getSchema(
-      `https://fortipi.dev/schemas/1.0.0/${schema}.schema.json#/$defs/${name}`,
-    );
-    if (!fn) throw new Error("Missing fixed control schema");
-    return [key, fn] as const;
-  }),
-);
 export function valid(schema: string, name: string, value: unknown): boolean {
-  return validators.get(`${schema}/${name}`)?.(value) === true;
+  return qualifiedContractValidator(schema, name)?.(value) === true;
 }
 const modelActions = new Set([
   "conversations.create",

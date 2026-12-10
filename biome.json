@@ -20,6 +20,7 @@
       "tests/**",
       "!**/node_modules",
       "!**/dist",
+      "!apps/worker/.generated",
       "!**/pnpm-lock.yaml",
       "!tools/unstale/supply-chain.json",
       "!tools/unstale/licenses",

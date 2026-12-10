@@ -12,7 +12,6 @@ import {
   type TaskId,
   type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
-import Ajv from "ajv/dist/2020.js";
 import { operationDigest } from "fortipi-contract";
 import type { Admission, Conversations } from "../agent/conversations.js";
 import type { Projection } from "../agent/projection.js";
@@ -22,6 +21,12 @@ import { assertTreeTurn, treeLineage } from "../agent/tree-state.js";
 import { check, digest, resourceId, ServiceError, same, scope, unwrap } from "../api/common.js";
 import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
+import {
+  toolContextParameters as contextParameters,
+  toolParameters as toolValidationParameters,
+  treeParameters,
+} from "../validation/custom-schemas.js";
+import { generatedValidators } from "../validation/generated.js";
 import { currentToolContext } from "./context.js";
 import type { Dispatch } from "./dispatch.js";
 import { isTerminal, type Jobs } from "./jobs.js";
@@ -37,50 +42,16 @@ export const ChildDoc = defineDoc({
   checkpointWhen: () => true,
 });
 const parameters = {
-  type: "object",
-  additionalProperties: false,
+  ...toolValidationParameters,
   properties: {
-    tool: { type: "string", enum: ["shell", "javascript"], minLength: 1, maxLength: 128 },
+    ...toolValidationParameters.properties,
     arguments: {
-      type: "object",
-      additionalProperties: true,
+      ...toolValidationParameters.properties.arguments,
       description: Object.values(argumentContracts).join("\n"),
-      properties: {
-        command: { type: "string", maxLength: 65536 },
-        source: { type: "string", maxLength: 65536 },
-        input: {},
-      },
     },
-    workspaceId: { type: "string", minLength: 1, maxLength: 128 },
-    baseRevision: { type: "string", minLength: 1, maxLength: 128 },
-    target: {
-      oneOf: [
-        {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            kind: { const: "executor" },
-            executorId: { type: "string" },
-            generation: { type: "integer", minimum: 1 },
-          },
-          required: ["kind", "executorId", "generation"],
-        },
-        {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            kind: { const: "backend" },
-            backendId: { type: "string" },
-            generation: { type: "integer", minimum: 1 },
-          },
-          required: ["kind", "backendId", "generation"],
-        },
-      ],
-    },
-    capabilities: { type: "array", items: { type: "string" }, maxItems: 100 },
   },
-  required: ["tool", "arguments", "workspaceId", "baseRevision", "capabilities"],
 } as const;
+
 interface ToolInput {
   tool: string;
   arguments: D.JsonObject;
@@ -89,42 +60,14 @@ interface ToolInput {
   target?: D.BackendRef;
   capabilities: string[];
 }
-const validTool = new Ajv({ strict: true }).compile<ToolInput>(parameters);
-const contextParameters = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    tool: parameters.properties.tool,
-    capabilities: parameters.properties.capabilities,
-    workspaceId: parameters.properties.workspaceId,
-    pageToken: { type: "string", maxLength: 1024 },
-    executorPageToken: { type: "string", maxLength: 1024 },
-    limit: { type: "integer", minimum: 1, maximum: 100 },
-    target: parameters.properties.target,
-  },
-  required: ["tool", "capabilities"],
-} as const;
-const validContext = new Ajv({ strict: true }).compile<
-  Omit<D.ToolContextRequest, "agentId" | "conversationId">
->(contextParameters);
-const treeParameters = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    action: {
-      type: "string",
-      enum: ["launch", "queue", "steer", "status", "interrupt", "close", "reply"],
-    },
-    nodeId: { type: "string", maxLength: 128 },
-    content: { type: "string", maxLength: 65536 },
-    pendingRequestId: { type: "string", maxLength: 128 },
-    expectedVersion: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-    reply: { type: "string", enum: ["approve", "reject", "resume", "next-submit"] },
-    title: { type: "string", maxLength: 256 },
-  },
-  required: ["action"],
-} as const;
-const validTree = new Ajv({ strict: false }).compile<{
+const validTool = (value: unknown): value is ToolInput => generatedValidators.toolInput(value);
+const validContext = (
+  value: unknown,
+): value is Omit<D.ToolContextRequest, "agentId" | "conversationId"> =>
+  generatedValidators.toolContext(value);
+const validTree = (
+  value: unknown,
+): value is {
   action: string;
   nodeId?: string;
   content?: string;
@@ -132,7 +75,7 @@ const validTree = new Ajv({ strict: false }).compile<{
   pendingRequestId?: string;
   expectedVersion?: number;
   reply?: D.TreeReply["reply"];
-}>(treeParameters);
+} => generatedValidators.treeInput(value);
 interface DispatchResult {
   output: string;
   isError: boolean;
