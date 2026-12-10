@@ -1,15 +1,13 @@
-import Ajv from "ajv/dist/2020.js";
-import { publicCommitReceipt, schemaRegistry } from "fortipi-contract";
+import { publicCommitReceipt } from "fortipi-contract";
 import type * as D from "../boundary/dto.js";
+import { qualifiedContractValidator } from "../validation/generated.js";
 import { authorizeReservedAction, same } from "./authority.js";
 import { requireThat, WorkspaceError } from "./errors.js";
 import type { WorkspaceObject } from "./workspace-object.js";
 
-const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
-const valid = ajv.compile<D.JobCommitted>({
-  $ref: "https://fortipi.dev/schemas/1.0.0/executor-messages.schema.json#/$defs/JobCommitted",
-});
+const validJobCommitted = qualifiedContractValidator("executor-messages", "JobCommitted");
+if (!validJobCommitted) throw new Error("Missing fixed terminal proof schema");
+const valid = (value: unknown): value is D.JobCommitted => validJobCommitted(value);
 
 /** A workspace evidence check, not an AgentSession terminal-coordinate attestation. Caller holds the FIFO. */
 export function terminalProof(

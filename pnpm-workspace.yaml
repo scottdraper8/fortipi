@@ -4,8 +4,7 @@ packages:
 saveExact: true
 minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
-minimumReleaseAgeExclude:
-  - "node-gyp@13.2.0"
+minimumReleaseAgeExclude: []
 trustPolicy: no-downgrade
 trustLockfile: false
 verifyDepsBeforeRun: error

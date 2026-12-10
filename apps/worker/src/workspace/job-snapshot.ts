@@ -1,6 +1,6 @@
-import Ajv from "ajv/dist/2020.js";
-import { manifestDigest, schemaRegistry, validateAssignment } from "fortipi-contract";
+import { manifestDigest, validateAssignment } from "fortipi-contract";
 import type * as D from "../boundary/dto.js";
+import { generatedValidators } from "../validation/generated.js";
 import {
   authorizeReservedAction,
   immutableLease,
@@ -15,19 +15,8 @@ type Owner = Pick<
   WorkspaceObject,
   "state" | "mutex" | "isSelf" | "current" | "revision" | "readStored"
 >;
-const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
-const valid = ajv.compile<D.ExecutorWorkspaceAccess>({
-  type: "object",
-  additionalProperties: false,
-  required: ["assignment", "lease"],
-  properties: {
-    assignment: {
-      $ref: "https://fortipi.dev/schemas/1.0.0/executor-messages.schema.json#/$defs/Assignment",
-    },
-    lease: { $ref: "https://fortipi.dev/schemas/1.0.0/workspaces.schema.json#/$defs/Lease" },
-  },
-});
+const valid = (value: unknown): value is D.ExecutorWorkspaceAccess =>
+  generatedValidators.executorWorkspaceAccess(value);
 
 /** Current leased-base authority only; CP separately proves actual attempted dispatch/connection. */
 function proof(owner: Owner, ctx: D.AuthContext, input: D.ExecutorWorkspaceAccess) {

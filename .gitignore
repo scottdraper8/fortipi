@@ -3,6 +3,7 @@ node_modules/
 dist/
 coverage/
 .wrangler/
+apps/worker/.generated/
 .env
 .env.*
 !.env.example

@@ -1,19 +1,8 @@
-import Ajv from "ajv/dist/2020.js";
-import { schemaRegistry } from "fortipi-contract";
+import { contractValidator } from "../validation/generated.js";
 import { check, ServiceError } from "./common.js";
 
-// Only pinned, local schemas. Compilation is confined to module activation.
-const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
-const validators = new Map<string, ReturnType<typeof ajv.compile>>();
-for (const schema of Object.values(schemaRegistry)) {
-  for (const name of Object.keys(schema.$defs)) {
-    const ref = `${schema.$id}#/$defs/${name}`;
-    if (!validators.has(name)) validators.set(name, ajv.compile({ $ref: ref }));
-  }
-}
 export function valid<T>(name: string, value: unknown): value is T {
-  return validators.get(name)?.(value) === true;
+  return contractValidator(name)?.(value) === true;
 }
 export function validate<T>(name: string, value: unknown): asserts value is T {
   check(valid<T>(name, value), "invalid_request", "Invalid request shape");

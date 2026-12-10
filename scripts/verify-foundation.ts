@@ -282,7 +282,9 @@ async function metadata(root: string): Promise<void> {
       /\.(?:[cm]?js|py|sh|bash|zsh|ps1)$/.test(local) &&
       !(python && local.startsWith("examples/python-client/")) &&
       // Generated assets include upstream legal source; bundle/license checks cover them.
-      !local.startsWith("packages/fortipi-cli/worker-assets/")
+      !local.startsWith("packages/fortipi-cli/worker-assets/") &&
+      // Generated standalone validators are authenticated ignored build output.
+      !local.startsWith("apps/worker/.generated/")
     )
       throw new Error(`Maintained automation must be TypeScript: ${path}`);
   }
