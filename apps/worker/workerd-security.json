@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "state": "mitigation-required",
+  "compatibilityFlag": "no_web_socket_compression",
+  "installed": {
+    "workerdVersion": "1.20261207.1",
+    "workerdGitHead": "39a8328857fc2ae9eee64e9f8301861d4098cab8",
+    "npmIntegrity": "sha512-vOuf9okxAHmCPuWjlH1sb/iM/1K/GWMOv9IKXujErf8fSoZ/Gt7MEHmTBG8cMQImEVECo4yd9jPfaCgm3lRZwA==",
+    "capnprotoCommit": "50307c3a7b0b2d332460fbea062dbfd27c7b2559",
+    "capnprotoArchiveSha256": "13355c90077156e0aa4b2ba6d4927e39b725f9e7c42d4015e77ed8c13f9e75cf",
+    "nativePackageIntegrities": {
+      "@cloudflare/workerd-darwin-64": "sha512-qu50Q/S1Mu0cNsMIyTWNkivDJGw/qtKDwAxAAFqtpDJg8Lkr89Ju+jTHA6t00h3YurWGlddAImvXZ0ULUWPCig==",
+      "@cloudflare/workerd-darwin-arm64": "sha512-cq+QaA2PwSBqY9EKo64Bol0L7pph5+qZb1vA4i/piMjRHZ02ZoQ0Xyg/Ta4cLvUkuuYeRHzrTfMiYIWgjU14RQ==",
+      "@cloudflare/workerd-linux-64": "sha512-Qd+FSYICDSqzPAQZ0MZFD1zlItH9WFq8fA37sHAQeeqqk/wHF+1FFNHHpYooS7bep8UkYcRCWedI7Yv18ghXtQ==",
+      "@cloudflare/workerd-linux-arm64": "sha512-Eu69QZ6Ul9Y2dLcNssadWDyQsQfYjmlRFD2FAIzaozyF6xGJJK2sRAWW9xUStnfRn48YswK04G5heCx3a4BKCA==",
+      "@cloudflare/workerd-windows-64": "sha512-0YR5+B8FxK+f6sM9XqSHB0mlS+51pCVfWnnX+wOk2rElwDjU/NbrMX6ftuRsBErup/nFnpQpqhgxGSR7o76oIA=="
+    }
+  },
+  "latestReviewed": {
+    "workerdVersion": "1.20261209.1",
+    "workerdGitHead": "db9389200ce743c21176e2f6987a8740657a5bc0",
+    "npmIntegrity": "sha512-wq8GE25XkBN+wC0aWPsFcfkAiSaCJiNVrQYnIIPFp/2vlnIu7g5YNMcrs+CJuKNYDM2izsmzmu58hUK02Fc/tQ==",
+    "capnprotoCommit": "efb67cb70a1703449c83f6a2e8abdd4a001e7112",
+    "capnprotoArchiveSha256": "430e9bb40b5e22e6afaf55b5413127e0a17eb4df004b8cfb1d7cc9aaffe210f8"
+  },
+  "exposure": {
+    "deployedRuntime": "cloudflare-provider-runtime",
+    "installedNpmRuntime": "development-and-test-only",
+    "productStartsLocalRuntime": false,
+    "localListenersMustBeLoopback": true,
+    "untrustedBinarySchemasAccepted": false,
+    "capnpByteStreamFactoryExposed": false,
+    "forwardsWebSocketExtensionsToAgentSession": false
+  },
+  "advisories": {
+    "GHSA-4595-5542-72c5": {
+      "severity": "high",
+      "providerDeploymentStatement": false,
+      "requiredV2FixCommits": [
+        "a630c55a89ebea41279effa8597119472d16dcc9",
+        "b31e88cd86f64382ee64abaf838b5a8f9dcf62c3",
+        "756282d2316590a21fb6c2aaf632c3f530c69af2"
+      ],
+      "issueDisposition": {
+        "schemaLoader": "not-reachable-from-worker-js",
+        "webSocketRsv1": "compression-disabled-and-exact-public-proof-required",
+        "listBuilderReader": "not-reachable-from-worker-js"
+      },
+      "publicProof": "malformed-rsv1-ping-close-1002"
+    },
+    "GHSA-6gc6-qj5v-2x7h": {
+      "severity": "high",
+      "providerDeploymentStatement": true,
+      "requiredV2FixCommits": [
+        "63d960924895fcc90d0b418475241eec214ec756",
+        "d777d1aa14d63c4d7727414e037955fb79286081",
+        "921ca6b737fe4e0e1e06f760e4e2ee2c84b8b7d9",
+        "66b29258b92fdd0d5e06db7b4b965e01faadf64b",
+        "4848ba599bd3b34c5282fca9eb5215844ca90de6"
+      ],
+      "issueDisposition": {
+        "webSocketInterleavedControlFrame": "compression-disabled-and-exact-public-proof-required",
+        "zlibCountTruncation": "compression-disabled-and-worker-memory-bounded",
+        "byteStreamPathProber": "api-not-exposed-to-worker-js",
+        "asyncPipeAdapters": "provider-runtime-contract-and-provider-patch",
+        "asyncTeeBranch": "provider-runtime-contract-and-provider-patch"
+      },
+      "publicProof": "permessage-deflate-not-negotiated"
+    }
+  },
+  "retirement": {
+    "requiresAllFixes": true,
+    "allowsEquivalentPatchReview": true,
+    "requiresAuthenticatedWorkerdRelease": true,
+    "requiresCompatibilityReview": true,
+    "requiresExactCandidatePublicProof": true
+  }
+}

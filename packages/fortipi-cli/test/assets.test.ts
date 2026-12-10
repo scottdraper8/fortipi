@@ -87,6 +87,8 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   const free = JSON.parse(await readFile(join(freeDir, "wrangler.json"), "utf8"));
   assert.equal(free.worker_loaders, undefined);
   assert.equal(free.containers, undefined);
+  assert.ok(free.compatibility_flags.includes("no_web_socket_compression"));
+  assert.ok(!free.compatibility_flags.includes("web_socket_compression"));
   assert.equal(free.durable_objects.bindings.length, 3);
   assert.deepEqual(free.migrations, [
     { tag: "v1", new_sqlite_classes: ["ControlPlane", "AgentSession", "WorkspaceObject"] },
@@ -120,6 +122,7 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   const js = JSON.parse(await readFile(join(jsDir, "wrangler.json"), "utf8"));
   assert.deepEqual(js.worker_loaders, [{ binding: "LOADER" }]);
   assert.equal(js.containers, undefined);
+  assert.deepEqual(js.compatibility_flags, free.compatibility_flags);
   assert.deepEqual(js.migrations, free.migrations);
   paid.runtime.infrastructure.capabilities.push({
     capability: "containers",
@@ -141,6 +144,7 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   await prepare(input, linuxDir, freeDir);
   const linux = JSON.parse(await readFile(join(linuxDir, "wrangler.json"), "utf8"));
   assert.equal(linux.worker_loaders, undefined);
+  assert.deepEqual(linux.compatibility_flags, free.compatibility_flags);
   assert.equal(linux.durable_objects.bindings.length, 4);
   assert.deepEqual(linux.migrations, [
     ...free.migrations,

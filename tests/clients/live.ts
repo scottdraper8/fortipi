@@ -39,6 +39,7 @@ import {
 import { publicFlow } from "./public-flow.ts";
 import type { PublicRole, PublicTreeCanaryPort, PublicTreeRole } from "./python.ts";
 import type { RoleContext } from "./roles.ts";
+import { verifyPublicWebSocketSecurity } from "./websocket-security.ts";
 
 /** Trusted inherited-IPC bridge only, separate from candidate read authority.
  * This is never accepted from EvidenceInput, a descriptor or an env flag. */
@@ -239,6 +240,9 @@ export async function liveContext(
         body: { requestId: randomUUID(), title: `evidence-1010-live-${i}` },
       }),
     );
+  const primaryConversation = conversations[0];
+  const secondaryConversation = conversations[1];
+  assert.ok(primaryConversation && secondaryConversation);
   const clientResources: ResourceScope = {
     agentIds: [agent.agentId],
     conversationIds: conversations.map((conversation) => conversation.conversationId),
@@ -280,8 +284,8 @@ export async function liveContext(
     access: () =>
       publicAccess(installed, roles, {
         agentId: agent.agentId,
-        conversationId: conversations[0]!.conversationId,
-        excludedConversationId: conversations[1]!.conversationId,
+        conversationId: primaryConversation.conversationId,
+        excludedConversationId: secondaryConversation.conversationId,
       }),
     async observeCreated(
       title: string,
@@ -304,7 +308,7 @@ export async function liveContext(
       // The public logical application identity is its ControlPlane object ID.
       // DeploymentIdentity.deploymentId is the provider rollout ID. Bind the
       // public identity through an actual scoped ticket, never equate the two.
-      const ticket = await client().tickets.mint(agent.agentId, conversations[0]!.conversationId);
+      const ticket = await client().tickets.mint(agent.agentId, primaryConversation.conversationId);
       assert.equal(observed.deploymentId, ticket.identity.deploymentId);
       assert.equal(ticket.identity.credential.credentialId, role.credential.credentialId);
       assert.deepEqual(observed.infrastructure, configuration.infrastructure);
@@ -337,6 +341,24 @@ export async function liveContext(
         limitation:
           "Discovery/configuration prerequisite only; bounded ordinary live activity and account-wide/platform refusal proofs are separate",
       };
+    },
+    async webSocketSecurity() {
+      const connection = client();
+      const protocol = await connection.negotiate();
+      const ticket = await connection.tickets.mint(
+        agent.agentId,
+        primaryConversation.conversationId,
+      );
+      assert.equal(ticket.identity.deploymentId, protocol.deploymentId);
+      assert.equal(ticket.identity.credential.credentialId, role.credential.credentialId);
+      return verifyPublicWebSocketSecurity({
+        endpoint: roles.endpoint,
+        ticket: ticket.ticket,
+        candidateSha256: deployment.candidateSha256,
+        runtimeConfigSha256: deployment.runtimeConfigSha256,
+        providerDeploymentId: deployment.deploymentId,
+        logicalApplicationId: protocol.deploymentId,
+      });
     },
     async requestPressure() {
       const evidence = await publicRequestPressure({ installed, roles, agentId: agent.agentId });
@@ -399,7 +421,10 @@ export async function liveContext(
       const connection = client();
       const protocol = await connection.negotiate();
       assert.deepEqual(protocol.infrastructure, configuration.infrastructure);
-      const ticket = await connection.tickets.mint(agent.agentId, conversations[0]!.conversationId);
+      const ticket = await connection.tickets.mint(
+        agent.agentId,
+        primaryConversation.conversationId,
+      );
       assert.equal(ticket.identity.deploymentId, protocol.deploymentId);
       assert.equal(ticket.identity.credential.credentialId, role.credential.credentialId);
       // The qualified helper consumes a three-field PUBLIC observation view,
@@ -670,7 +695,7 @@ export async function liveContext(
     },
     async workersAi() {
       const connection = client(),
-        conversation = conversations[0]!;
+        conversation = primaryConversation;
       const seen: DurableEvent[] = [];
       const subscription = connection.conversations.subscribe(conversation.conversationId, {
         agentId: agent.agentId,
@@ -732,7 +757,7 @@ export async function liveContext(
     async publicNode() {
       return publicFlow(client(), client(), {
         agentId: agent.agentId,
-        conversationId: conversations[1]!.conversationId,
+        conversationId: secondaryConversation.conversationId,
         seed: 1010,
       });
     },

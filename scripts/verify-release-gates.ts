@@ -1249,6 +1249,90 @@ export interface CurrentReadinessContext {
   directory: string;
   phase: "readiness" | "final-readiness";
 }
+
+async function assertPublicClientWebSocketSecurity(
+  proof: ProofInput,
+  candidateHash: string,
+): Promise<void> {
+  const readClaim = async (id: string) => {
+    const claim = proof.receipt.claims.find((item) => item.id === id);
+    assert.ok(claim, `Missing ${id} security evidence`);
+    return object(
+      JSON.parse(
+        (
+          await regularBytes(resolve(proof.directory, safePath(claim.result.path)), 8_000_000)
+        ).toString("utf8"),
+      ),
+    );
+  };
+  const document = await readClaim("public-clients");
+  assert.equal(document.id, "public-clients");
+  assert.equal(document.outcome, "pass");
+  const identity = object(document.identity);
+  assert.equal(
+    identity.candidateSha256,
+    candidateHash,
+    "Public-client claim candidate identity differs",
+  );
+  const observation = object(document.observation);
+  assert.ok(Array.isArray(observation.clients));
+  const clients = observation.clients.map((value) => object(value));
+  const find = (id: string) => {
+    const client = clients.find((value) => value.id === id);
+    assert.ok(client, `Missing ${id} public-client observation`);
+    return object(client.observation);
+  };
+  const security = find("websocket-security");
+  assert.equal(security.offeredExtension, "permessage-deflate");
+  assert.equal(security.status, 101);
+  assert.equal(security.negotiatedExtension, false, "WebSocket compression was negotiated");
+  assert.equal(security.malformedRsv1PingRejected, true, "Malformed RSV1 Ping was not rejected");
+  assert.equal(security.closeCode, 1002, "Malformed RSV1 Ping was not rejected with close 1002");
+  assert.equal(security.pongObserved, false, "Malformed RSV1 Ping produced a Pong");
+  assert.equal(
+    security.candidateSha256,
+    candidateHash,
+    "WebSocket proof candidate identity differs",
+  );
+  const deployment = proof.receipt.deployments[0];
+  assert.ok(deployment && proof.receipt.deployments.length === 1);
+  assert.equal(
+    security.runtimeConfigSha256,
+    deployment.runtimeConfigSha256,
+    "WebSocket proof runtime configuration differs",
+  );
+  assert.equal(
+    security.providerDeploymentId,
+    deployment.deploymentId,
+    "WebSocket proof provider deployment differs",
+  );
+  const infrastructure = await readClaim("live-infrastructure-discovery");
+  assert.equal(infrastructure.id, "live-infrastructure-discovery");
+  assert.equal(infrastructure.outcome, "pass");
+  const infrastructureObservation = object(infrastructure.observation);
+  assert.equal(
+    infrastructureObservation.providerDeploymentId,
+    deployment.deploymentId,
+    "Infrastructure proof provider deployment differs",
+  );
+  assert.equal(
+    infrastructureObservation.authenticatedRuntimeConfigSha256,
+    deployment.runtimeConfigSha256,
+    "Infrastructure proof runtime configuration differs",
+  );
+  assert.equal(
+    string(security.logicalApplicationId),
+    string(infrastructureObservation.logicalApplicationId),
+    "WebSocket proof logical application identity differs",
+  );
+  assert.match(string(security.logicalApplicationId), /^[a-f0-9]{64}$/);
+  const node = find("live-installed-node");
+  assert.equal(node.correlatedCommittedMessages, true);
+  const browser = find("installed-browser");
+  assert.ok(Number(browser.nativeWebSockets) > 0);
+  assert.equal(object(browser.revocation).normalBrowserTransport, true);
+}
+
 export async function verifyReleaseGates(
   candidate: CandidateManifest,
   candidateHash: string,
@@ -1301,6 +1385,8 @@ export async function verifyReleaseGates(
         sha256(gateBytes),
       );
       await verifyPayload(proof.directory, r.files, ["gate.json"]);
+      if (kind === "live" || kind === "independent")
+        await assertPublicClientWebSocketSecurity(proof, candidateHash);
       if (kind === "integrated")
         compatibilityTimes.push(
           await readCompatibilityGate(

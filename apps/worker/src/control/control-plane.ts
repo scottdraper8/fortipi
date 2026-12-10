@@ -1079,7 +1079,6 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
           "Connection",
           "Sec-WebSocket-Key",
           "Sec-WebSocket-Version",
-          "Sec-WebSocket-Extensions",
           "Origin",
         ]) {
           const value = request.headers.get(name);

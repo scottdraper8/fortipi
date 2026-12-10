@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { freeInfrastructurePolicy } from "fortipi-contract";
+import { canonicalWorkerCompatibility } from "../../scripts/compatibility.ts";
 import type * as D from "../../src/boundary/dto.js";
 import type { ControlPlane, TestAgentSession } from "./runtime-worker.js";
 import type { StorageGuardProbe } from "./storage-guard-worker.js";
@@ -34,6 +35,7 @@ export async function harness(
 ) {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-agent-"));
   const configPath = join(directory, "wrangler.json");
+  const compatibility = await canonicalWorkerCompatibility();
   const policy = structuredClone(freeInfrastructurePolicy);
   // Opt-in lifecycle oracle: three held generations, one independent root,
   // three outcome inputs and one control/steer. This does not qualify Free cadence.
@@ -50,8 +52,8 @@ export async function harness(
     JSON.stringify({
       name: "fortipi-agent",
       main: options.main ?? resolve("apps/worker/test/agent/runtime-worker.ts"),
-      compatibility_date: "2026-11-10",
-      compatibility_flags: ["nodejs_compat", "enable_request_signal", "request_signal_passthrough"],
+      compatibility_date: compatibility.date,
+      compatibility_flags: compatibility.flags,
       vars: {
         FORTIPI_ADMIN_TOKEN: bootstrap,
         FORTIPI_CONFIG: { version: 1, infrastructure: policy },

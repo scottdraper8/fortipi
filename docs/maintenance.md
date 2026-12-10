@@ -108,6 +108,27 @@ Its notes preserve material plan/experimental API caveats. Directory watches can
 flag irrelevant edits; published pages may lag their official source repository,
 and changes outside this small catalog remain possible.
 
+## workerd security boundary
+
+`apps/worker/workerd-security.json` records the authenticated npm workerd and
+embedded Cap'n Proto identities, the complete reviewed fix sets for
+GHSA-4595-5542-72c5 and GHSA-6gc6-qj5v-2x7h, and the disposition of each issue.
+The npm workerd binary is a development/test dependency behind Wrangler; FortiPi
+product source must not start it, and repository-owned local listeners remain
+loopback-only. It is not the runtime that executes a deployed Worker on
+Cloudflare.
+
+Until an authenticated, release-age-qualified workerd cohort contains every
+required fix (or a separately reviewed equivalent), every packaged deployment
+must retain `no_web_socket_compression`, must not forward
+`Sec-WebSocket-Extensions` into the Agent Session, and must preserve the same
+flag in the container overlay. Release qualification also requires the exact
+provider deployment to refuse `permessage-deflate` and to close a malformed RSV1
+Ping with status 1002 without sending a Pong. Local Miniflare behavior is not
+provider-runtime evidence. Removing the mitigation requires a new compatibility
+review, exact candidate proof, and the retirement checks encoded in the policy;
+a partial Cap'n Proto roll-up is insufficient.
+
 The upstream libfuse release watch is separate from Computer's vendored native addon.
 It tracks the existing canonical FUSE 3 pins in `tools/unstale/platform-tools.json`.
 Before an image release, verify those pins match its exact Debian freeze and review
