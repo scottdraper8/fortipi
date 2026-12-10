@@ -73,6 +73,7 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
     'spawn("workerd", []);',
     'import { spawn } from "child_process";',
     'process.getBuiltinModule("node:" + "child" + "_process");',
+    'const getBuiltin = process["get" + "BuiltinModule"]; getBuiltin("node:" + "child_process");',
     "wrangler.unstable_dev({});",
     "new Miniflare({});",
   ])

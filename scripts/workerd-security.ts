@@ -206,15 +206,33 @@ export function assertNoLocalWorkerdRuntime(source: string, path: string): void 
   const ownerReferences: Array<{ node: AstNode; parent: AstNode | undefined }> = [];
   walkAst(tree, undefined, (node, parent) => {
     const name = identifier(node);
-    if (name)
+    if (name) {
       assert.ok(
         !localRuntimeToken.test(name),
         `Product source cannot name or call a local runtime: ${path}`,
       );
-    if (node.type === "StringLiteral" && typeof node.value === "string")
+      assert.notEqual(
+        name,
+        "getBuiltinModule",
+        `Product source cannot access process built-ins dynamically: ${path}`,
+      );
+    }
+    if (node.type === "StringLiteral" && typeof node.value === "string") {
       assert.ok(
         !localRuntimeToken.test(node.value),
         `Product source cannot name or call a local runtime: ${path}`,
+      );
+      assert.notEqual(
+        node.value,
+        "getBuiltinModule",
+        `Product source cannot access process built-ins dynamically: ${path}`,
+      );
+    }
+    if (node.type === "MemberExpression")
+      assert.notEqual(
+        memberName(node),
+        "getBuiltinModule",
+        `Product source cannot access process built-ins dynamically: ${path}`,
       );
     if (
       node.type === "ImportDeclaration" ||
@@ -249,14 +267,6 @@ export function assertNoLocalWorkerdRuntime(source: string, path: string): void 
           `Product source cannot import a local runtime module: ${path}`,
         );
         if (/^(?:node:)?child_process$/.test(specifier)) childImports.push(node);
-      }
-      if (isAstNode(node.callee) && node.callee.type === "MemberExpression") {
-        const objectName = identifier(node.callee.object);
-        const propertyName = memberName(node.callee);
-        assert.ok(
-          objectName !== "process" || propertyName !== "getBuiltinModule",
-          `Product source cannot access process built-ins dynamically: ${path}`,
-        );
       }
     }
     if (
