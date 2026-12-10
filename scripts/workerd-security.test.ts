@@ -86,15 +86,16 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
     resolve(root, "packages/fortipi-cli/src/wrangler.ts"),
     "utf8",
   );
-  assert.throws(() =>
-    assertNoLocalWorkerdRuntime(
-      wranglerSource.replace(
-        "const child = spawn(process.execPath, args, {",
-        "spawn(process.execPath, args, {}); const child = spawn(process.execPath, args, {",
+  for (const mutation of [
+    "spawn(process.execPath, args, {}); const child = spawn(process.execPath, args, {",
+    'execFile("wrangler", []); const child = spawn(process.execPath, args, {',
+  ])
+    assert.throws(() =>
+      assertNoLocalWorkerdRuntime(
+        wranglerSource.replace("const child = spawn(process.execPath, args, {", mutation),
+        "packages/fortipi-cli/src/wrangler.ts",
       ),
-      "packages/fortipi-cli/src/wrangler.ts",
-    ),
-  );
+    );
 
   const controlPlane = await readFile(
     resolve(root, "apps/worker/src/control/control-plane.ts"),

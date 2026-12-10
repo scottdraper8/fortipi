@@ -197,22 +197,22 @@ export function wranglerEnvironment(request: WranglerRequest): NodeJS.ProcessEnv
 }
 export const wrangler: WranglerPort = {
   async run(request) {
-    const command = [...request.args];
+    const invocation: WranglerRequest = { ...request, args: [...request.args] };
     check(
-      isAbsolute(request.cwd) && (!request.outputFile || isAbsolute(request.outputFile)),
+      isAbsolute(invocation.cwd) && (!invocation.outputFile || isAbsolute(invocation.outputFile)),
       "explicit_wrangler_paths_required",
     );
-    assertWranglerCommand(command);
-    check(!(request.input !== undefined && request.terminal), "invalid_secret_input_mode");
+    assertWranglerCommand(invocation.args);
+    check(!(invocation.input !== undefined && invocation.terminal), "invalid_secret_input_mode");
     const bin = await wranglerBin();
     const signal = AbortSignal.any([
-      AbortSignal.timeout(request.timeoutMs ?? 120000),
-      ...(request.signal ? [request.signal] : []),
+      AbortSignal.timeout(invocation.timeoutMs ?? 120000),
+      ...(invocation.signal ? [invocation.signal] : []),
     ]);
     let operation: "secret-put" | "deploy" | null = null;
     try {
       return await new Promise<string>((accept, reject) => {
-        const args = [bin, ...command];
+        const args = [bin, ...invocation.args];
         try {
           operation =
             args[1] === "deploy"
@@ -222,13 +222,13 @@ export const wrangler: WranglerPort = {
                 : null;
         } catch {}
         const child = spawn(process.execPath, args, {
-          cwd: request.cwd,
+          cwd: invocation.cwd,
           shell: false,
           windowsHide: true,
-          env: wranglerEnvironment(request),
-          stdio: request.terminal
+          env: wranglerEnvironment(invocation),
+          stdio: invocation.terminal
             ? ["inherit", process.stderr, process.stderr]
-            : [request.inheritInput ? "inherit" : "pipe", "pipe", "pipe"],
+            : [invocation.inheritInput ? "inherit" : "pipe", "pipe", "pipe"],
         });
         let startup: ReturnType<typeof collectWranglerStartupHelper> | undefined;
         try {
@@ -334,7 +334,7 @@ export const wrangler: WranglerPort = {
           }
           output = "";
         });
-        child.stdin?.end(request.input);
+        child.stdin?.end(invocation.input);
       });
     } catch (e) {
       if (e instanceof CliError) throw e;

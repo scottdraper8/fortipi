@@ -130,14 +130,17 @@ const localRuntimeToken = /\b(?:miniflare|workerd|unstable_dev|unstable_startWor
 const childProcessBoundaries = {
   "packages/fortipi-cli/src/profiles.ts": {
     import: 'import { execFile } from "node:child_process";',
+    api: "execFile",
     call: /\bpromisify\(execFile\)\s*\(/g,
   },
   "packages/fortipi-cli/src/tui.ts": {
     import: 'import { spawn } from "node:child_process";',
+    api: "spawn",
     call: /\bspawn\s*\(/g,
   },
   "packages/fortipi-cli/src/wrangler.ts": {
     import: 'import { spawn } from "node:child_process";',
+    api: "spawn",
     call: /\bspawn\s*\(/g,
   },
 } as const;
@@ -158,10 +161,29 @@ export function assertNoLocalWorkerdRuntime(source: string, path: string): void 
     )?.[1];
     assert.ok(owner, `Product process creation is outside a reviewed boundary: ${path}`);
     assert.equal(
+      [...source.matchAll(/["'](?:node:)?child_process["']/g)].length,
+      1,
+      `Product process boundary module ownership changed: ${path}`,
+    );
+    assert.equal(
       source.split("\n")[0],
       owner.import,
       `Product process boundary import changed: ${path}`,
     );
+    for (const api of [
+      "spawn",
+      "spawnSync",
+      "exec",
+      "execSync",
+      "execFile",
+      "execFileSync",
+      "fork",
+    ])
+      assert.equal(
+        [...source.matchAll(new RegExp(`\\b${api}\\s*(?:\\(|\\)|})`, "g"))].length,
+        api === owner.api ? 2 : 0,
+        `Product process boundary API changed: ${path}`,
+      );
     assert.equal(
       [...source.matchAll(owner.call)].length,
       1,

@@ -514,7 +514,8 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          for (const key of ['FORTIPI_ADMIN_TOKEN', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'NODE_OPTIONS'])
            assert.equal(options.env[key], undefined);
          assert.equal(options.env.CLOUDFLARE_API_TOKEN, 'synthetic-cf-role');
-         // Mutating the caller after argv construction cannot relabel that child.
+         assert.equal(options.env.WRANGLER_OUTPUT_FILE_PATH, undefined);
+         // Mutating the caller after invocation capture cannot relabel that child.
          activeArgs.splice(0, activeArgs.length, index === 0 ? 'deploy' : 'secret', 'put');
          const program = "process.stdin.on('end', () => { process.stdout.write('private-stdout-canary'); process.stderr.write('private-stderr-canary'); process.exitCode = " + exits[index] + "; }); process.stdin.resume();";
          const child = originalSpawn(command, ['--input-type=module', '-e', program], options);
@@ -535,7 +536,13 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
            activeArgs = request.args;
            let failure;
            const pending = wrangler.run(request);
-           queueMicrotask(() => activeArgs.splice(0, activeArgs.length, 'dev'));
+           queueMicrotask(() => {
+             activeArgs.splice(0, activeArgs.length, 'dev');
+             request.cwd = '/synthetic-mutated-cwd';
+             request.outputFile = '/synthetic-mutated-output';
+             request.deploymentAuth = false;
+             request.terminal = true;
+           });
            try { await pending; }
            catch (error) { failure = error; }
            assert.ok(failure instanceof CliError);
