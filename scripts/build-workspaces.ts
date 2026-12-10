@@ -323,8 +323,10 @@ export async function main(command: string | undefined): Promise<void> {
       await compile("packages/fortipi-executor");
       return;
     case "build:evidence":
-      // Retained-candidate evidence needs source-side TS ports, never a new Worker/image/pack.
+      // Retained-candidate evidence needs source-side TS ports and validator modules,
+      // never a new Worker/image/pack.
       await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts"]);
+      await generateWorkerValidators();
       for (const path of packagePaths) await compile(path);
       return;
     case "build": {

@@ -632,6 +632,21 @@ test("release-age stale probe distinguishes required and unnecessary exemptions"
   await mkdir(resolve(repository, "dist/foundation-fixtures"), { recursive: true });
   const root = await mkdtemp(resolve(repository, "dist/foundation-fixtures/fake-pnpm-"));
   const invocations = resolve(root, "invocations.jsonl");
+  const fixtureRoot = resolve(root, "source");
+  await Promise.all([
+    mkdir(resolve(fixtureRoot, "apps"), { recursive: true }),
+    mkdir(resolve(fixtureRoot, "packages"), { recursive: true }),
+    mkdir(resolve(fixtureRoot, "patches"), { recursive: true }),
+  ]);
+  await writeFile(
+    resolve(fixtureRoot, "package.json"),
+    '{"name":"release-age-fixture","private":true}\n',
+  );
+  await writeFile(
+    resolve(fixtureRoot, "pnpm-workspace.yaml"),
+    stringify({ packages: [], minimumReleaseAgeExclude: [identity] }, { lineWidth: 100 }),
+  );
+  await writeFile(resolve(fixtureRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   const fake = async (
     name: string,
     failure: "required" | "unrelated" | undefined,
@@ -667,17 +682,17 @@ if (args.length === 1 && args[0] === "--version") {
   try {
     const [immatureExecutable, immaturePrefix] = command(immature);
     await assert.doesNotReject(() =>
-      probeStaleReleaseAgeExemption(repository, identity, immatureExecutable, immaturePrefix),
+      probeStaleReleaseAgeExemption(fixtureRoot, identity, immatureExecutable, immaturePrefix),
     );
     const [unrelatedExecutable, unrelatedPrefix] = command(unrelated);
     await assert.rejects(
       () =>
-        probeStaleReleaseAgeExemption(repository, identity, unrelatedExecutable, unrelatedPrefix),
+        probeStaleReleaseAgeExemption(fixtureRoot, identity, unrelatedExecutable, unrelatedPrefix),
       /ERR_PNPM_NO_MATURE_MATCHING_VERSION/,
     );
     const [matureExecutable, maturePrefix] = command(mature);
     await assert.rejects(
-      () => probeStaleReleaseAgeExemption(repository, identity, matureExecutable, maturePrefix),
+      () => probeStaleReleaseAgeExemption(fixtureRoot, identity, matureExecutable, maturePrefix),
       new RegExp(`Release-age exemption is stale: ${identity.replaceAll(".", "\\.")}`),
     );
     assert.deepEqual(
