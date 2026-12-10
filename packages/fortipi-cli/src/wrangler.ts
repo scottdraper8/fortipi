@@ -197,11 +197,12 @@ export function wranglerEnvironment(request: WranglerRequest): NodeJS.ProcessEnv
 }
 export const wrangler: WranglerPort = {
   async run(request) {
+    const command = [...request.args];
     check(
       isAbsolute(request.cwd) && (!request.outputFile || isAbsolute(request.outputFile)),
       "explicit_wrangler_paths_required",
     );
-    assertWranglerCommand(request.args);
+    assertWranglerCommand(command);
     check(!(request.input !== undefined && request.terminal), "invalid_secret_input_mode");
     const bin = await wranglerBin();
     const signal = AbortSignal.any([
@@ -211,7 +212,7 @@ export const wrangler: WranglerPort = {
     let operation: "secret-put" | "deploy" | null = null;
     try {
       return await new Promise<string>((accept, reject) => {
-        const args = [bin, ...request.args];
+        const args = [bin, ...command];
         try {
           operation =
             args[1] === "deploy"

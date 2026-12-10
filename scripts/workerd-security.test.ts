@@ -71,6 +71,7 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
     'await import ("workerd/lib");',
     'require("workerd");',
     'spawn("workerd", []);',
+    'import { spawn } from "child_process";',
     "wrangler.unstable_dev({});",
     "new Miniflare({});",
   ])
@@ -79,6 +80,19 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
     assertNoLocalWorkerdRuntime(
       'createRequire(import.meta.url).resolve("wrangler/package.json");',
       "wrangler.ts",
+    ),
+  );
+  const wranglerSource = await readFile(
+    resolve(root, "packages/fortipi-cli/src/wrangler.ts"),
+    "utf8",
+  );
+  assert.throws(() =>
+    assertNoLocalWorkerdRuntime(
+      wranglerSource.replace(
+        "const child = spawn(process.execPath, args, {",
+        "spawn(process.execPath, args, {}); const child = spawn(process.execPath, args, {",
+      ),
+      "packages/fortipi-cli/src/wrangler.ts",
     ),
   );
 

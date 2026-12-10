@@ -534,7 +534,9 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          for (const request of requests) {
            activeArgs = request.args;
            let failure;
-           try { await wrangler.run(request); }
+           const pending = wrangler.run(request);
+           queueMicrotask(() => activeArgs.splice(0, activeArgs.length, 'dev'));
+           try { await pending; }
            catch (error) { failure = error; }
            assert.ok(failure instanceof CliError);
            assert.equal(failure.code, 'wrangler_failed_or_uncertain');

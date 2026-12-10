@@ -127,11 +127,20 @@ async function sourceFiles(directory: string): Promise<string[]> {
 const localRuntimeModule =
   /(?:\bfrom\s*|\bimport\s*(?:\(|)|\brequire\s*\()\s*["'](?:miniflare|workerd|wrangler)(?:\/[^"']*)?["']/i;
 const localRuntimeToken = /\b(?:miniflare|workerd|unstable_dev|unstable_startWorker)\b/i;
-const childProcessOwners = [
-  "packages/fortipi-cli/src/profiles.ts",
-  "packages/fortipi-cli/src/tui.ts",
-  "packages/fortipi-cli/src/wrangler.ts",
-];
+const childProcessBoundaries = {
+  "packages/fortipi-cli/src/profiles.ts": {
+    import: 'import { execFile } from "node:child_process";',
+    call: /\bpromisify\(execFile\)\s*\(/g,
+  },
+  "packages/fortipi-cli/src/tui.ts": {
+    import: 'import { spawn } from "node:child_process";',
+    call: /\bspawn\s*\(/g,
+  },
+  "packages/fortipi-cli/src/wrangler.ts": {
+    import: 'import { spawn } from "node:child_process";',
+    call: /\bspawn\s*\(/g,
+  },
+} as const;
 
 export function assertNoLocalWorkerdRuntime(source: string, path: string): void {
   assert.ok(
@@ -142,11 +151,23 @@ export function assertNoLocalWorkerdRuntime(source: string, path: string): void 
     !localRuntimeToken.test(source),
     `Product source cannot name or call a local runtime: ${path}`,
   );
-  if (/\bnode:child_process\b/.test(source))
-    assert.ok(
-      childProcessOwners.some((owner) => path.replaceAll("\\", "/").endsWith(owner)),
-      `Product process creation is outside a reviewed boundary: ${path}`,
+  if (/\b(?:node:)?child_process\b/.test(source)) {
+    const normalizedPath = path.replaceAll("\\", "/");
+    const owner = Object.entries(childProcessBoundaries).find(([name]) =>
+      normalizedPath.endsWith(name),
+    )?.[1];
+    assert.ok(owner, `Product process creation is outside a reviewed boundary: ${path}`);
+    assert.equal(
+      source.split("\n")[0],
+      owner.import,
+      `Product process boundary import changed: ${path}`,
     );
+    assert.equal(
+      [...source.matchAll(owner.call)].length,
+      1,
+      `Product process boundary must contain exactly one reviewed launch: ${path}`,
+    );
+  }
 }
 
 export function assertAgentSessionStreamBoundary(
