@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import {
+  assertAgentSessionStreamBoundary,
+  assertNoLocalWorkerdRuntime,
   assertWorkerdCompatibilityFlags,
   assertWorkerdSecurityPolicy,
   verifyWorkerdSecurity,
@@ -61,6 +63,49 @@ test("workerd policy binds exact identities, dispositions and public proofs", as
     mutate(changed);
     assert.throws(() => assertWorkerdSecurityPolicy(changed));
   }
+});
+
+test("product runtime and stream forwarding boundaries reject source-level bypasses", async () => {
+  for (const source of [
+    'import "miniflare";',
+    'await import ("workerd/lib");',
+    'require("workerd");',
+    'spawn("workerd", []);',
+    "wrangler.unstable_dev({});",
+    "new Miniflare({});",
+  ])
+    assert.throws(() => assertNoLocalWorkerdRuntime(source, "mutation.ts"));
+  assert.doesNotThrow(() =>
+    assertNoLocalWorkerdRuntime(
+      'createRequire(import.meta.url).resolve("wrangler/package.json");',
+      "wrangler.ts",
+    ),
+  );
+
+  const controlPlane = await readFile(
+    resolve(root, "apps/worker/src/control/control-plane.ts"),
+    "utf8",
+  );
+  const boundary = await readFile(
+    resolve(root, "apps/worker/src/control/stream-boundary.ts"),
+    "utf8",
+  );
+  assertAgentSessionStreamBoundary(controlPlane, boundary);
+  assert.throws(() =>
+    assertAgentSessionStreamBoundary(
+      controlPlane,
+      boundary.replace('"Origin",', '"Sec-WebSocket-Extensions",'),
+    ),
+  );
+  assert.throws(() =>
+    assertAgentSessionStreamBoundary(
+      controlPlane.replace(
+        "agentSessionStreamHeaders(request, json(identity), json(auth))",
+        "new Headers(request.headers)",
+      ),
+      boundary,
+    ),
+  );
 });
 
 test("workerd compatibility flags fail closed", () => {

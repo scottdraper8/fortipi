@@ -124,6 +124,71 @@ async function sourceFiles(directory: string): Promise<string[]> {
   return files;
 }
 
+const localRuntimeModule =
+  /(?:\bfrom\s*|\bimport\s*(?:\(|)|\brequire\s*\()\s*["'](?:miniflare|workerd|wrangler)(?:\/[^"']*)?["']/i;
+const localRuntimeToken = /\b(?:miniflare|workerd|unstable_dev|unstable_startWorker)\b/i;
+const childProcessOwners = [
+  "packages/fortipi-cli/src/profiles.ts",
+  "packages/fortipi-cli/src/tui.ts",
+  "packages/fortipi-cli/src/wrangler.ts",
+];
+
+export function assertNoLocalWorkerdRuntime(source: string, path: string): void {
+  assert.ok(
+    !localRuntimeModule.test(source),
+    `Product source cannot import a local runtime module: ${path}`,
+  );
+  assert.ok(
+    !localRuntimeToken.test(source),
+    `Product source cannot name or call a local runtime: ${path}`,
+  );
+  if (/\bnode:child_process\b/.test(source))
+    assert.ok(
+      childProcessOwners.some((owner) => path.replaceAll("\\", "/").endsWith(owner)),
+      `Product process creation is outside a reviewed boundary: ${path}`,
+    );
+}
+
+export function assertAgentSessionStreamBoundary(
+  controlPlaneSource: string,
+  boundarySource: string,
+): void {
+  const declaration = boundarySource.match(
+    /agentSessionForwardedHeaders\s*=\s*\[([\s\S]*?)\]\s*as const/,
+  );
+  assert.ok(declaration?.[1], "Missing forwarded stream header declaration");
+  const headers = [...declaration[1].matchAll(/["']([^"']+)["']/g)].map((match) => match[1]);
+  assert.equal(
+    declaration[1].replace(/["'][^"']+["']/g, "").replace(/[\s,]/g, ""),
+    "",
+    "Forwarded stream headers must be closed literals",
+  );
+  assert.deepEqual(headers, [
+    "Upgrade",
+    "Connection",
+    "Sec-WebSocket-Key",
+    "Sec-WebSocket-Version",
+    "Origin",
+  ]);
+
+  const marker = 'if (url.pathname === "/v1/stream")';
+  const nextMarker = 'if (url.pathname === "/v1/executor/session")';
+  const start = controlPlaneSource.indexOf(marker);
+  const end = controlPlaneSource.indexOf(nextMarker, start + marker.length);
+  assert.ok(start >= 0 && end > start, "Missing or ambiguous public stream branch");
+  const branch = controlPlaneSource.slice(start, end);
+  assert.equal(
+    [...branch.matchAll(/agentSessionStreamHeaders\s*\(\s*request\s*,/g)].length,
+    1,
+    "Public stream branch must use exactly one closed header boundary",
+  );
+  assert.ok(!/new\s+Headers\s*\(/.test(branch), "Public stream branch cannot construct headers");
+  assert.ok(
+    !/request\s*\.\s*headers/.test(branch),
+    "Public stream branch cannot access request headers outside the closed boundary",
+  );
+}
+
 export function assertWorkerdSecurityPolicy(
   policy: unknown,
 ): asserts policy is WorkerdSecurityPolicy {
@@ -242,19 +307,29 @@ export async function verifyWorkerdSecurity(root: string): Promise<WorkerdSecuri
     resolve(root, "apps/worker/src/control/control-plane.ts"),
     "utf8",
   );
-  assert.ok(
-    !controlPlane.includes('"Sec-WebSocket-Extensions"'),
-    "Public stream forwarding cannot re-enable WebSocket extensions",
+  const streamBoundary = await readFile(
+    resolve(root, "apps/worker/src/control/stream-boundary.ts"),
+    "utf8",
   );
+  assertAgentSessionStreamBoundary(controlPlane, streamBoundary);
   const productSources = [
     ...(await sourceFiles(resolve(root, "packages/fortipi-cli/src"))),
     ...(await sourceFiles(resolve(root, "apps/worker/src"))),
   ];
   for (const path of productSources) {
-    const source = await readFile(path, "utf8");
+    try {
+      assertNoLocalWorkerdRuntime(await readFile(path, "utf8"), path);
+    } catch (error) {
+      throw new Error(`Invalid product runtime boundary source: ${path}`, { cause: error });
+    }
+  }
+  for (const path of ["apps/worker/package.json", "packages/fortipi-cli/package.json"]) {
+    const manifest = JSON.parse(await readFile(resolve(root, path), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
     assert.ok(
-      !/(?:from|import\()\s*["'](?:miniflare|workerd)["']|unstable_startWorker/.test(source),
-      `Product source cannot launch the local workerd runtime: ${path}`,
+      !manifest.dependencies?.miniflare && !manifest.dependencies?.workerd,
+      `Product manifest cannot depend directly on the local runtime: ${path}`,
     );
   }
   return policy;

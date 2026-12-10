@@ -21,6 +21,7 @@ import { drainRepairResume, postponeRepair, repairEligible } from "./repair.js";
 import { Revocations } from "./revocation.js";
 import { readStorageSample } from "./storage-budget.js";
 import { ControlError, check, fail, id, json, outcome, Store, same } from "./store.js";
+import { agentSessionStreamHeaders } from "./stream-boundary.js";
 import { type ExecutorState, Tickets } from "./tickets.js";
 import { currentToolContext } from "./tool-context.js";
 import { bindTreeNode, bindTreeProofRegistration, deriveTreeAuthority } from "./tree-authority.js";
@@ -1066,41 +1067,19 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
           origin ? { kind: "browser", value: origin } : { kind: "native" },
         );
         this.identities.current(auth);
+        const stream = agentSessionStreamHeaders(request, json(identity), json(auth));
+        check(stream.validUpgrade, "invalid_request", "Native WebSocket upgrade required");
         check(
-          request.method === "GET" &&
-            request.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
-            !request.headers.has("Sec-WebSocket-Protocol"),
-          "invalid_request",
-          "Native WebSocket upgrade required",
-        );
-        const forwarded = new Headers();
-        for (const name of [
-          "Upgrade",
-          "Connection",
-          "Sec-WebSocket-Key",
-          "Sec-WebSocket-Version",
-          "Origin",
-        ]) {
-          const value = request.headers.get(name);
-          if (value !== null) forwarded.set(name, value);
-        }
-        const socketEnvelope = json(identity);
-        const authEnvelope = json(auth);
-        check(
-          new TextEncoder().encode(socketEnvelope).length +
-            new TextEncoder().encode(authEnvelope).length <=
-            65536,
+          stream.authorityWithinBound,
           "invalid_request",
           "Stream authority headers exceed bound",
         );
-        forwarded.set("X-Fortipi-Socket", socketEnvelope);
-        forwarded.set("X-Fortipi-Context", authEnvelope);
         const agentId = identity.resources.agentIds[0];
         check(agentId, "invalid_request", "Missing stream agent");
         return this.env.AGENT_SESSIONS.getByName(agentId).fetch(
           new Request("https://agent.internal/v1/stream", {
             method: "GET",
-            headers: forwarded,
+            headers: stream.headers,
             signal: request.signal,
           }),
         );

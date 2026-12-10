@@ -189,6 +189,7 @@ export const liveClaims = [
   "models-security",
   "public-subagents",
   "public-clients",
+  "live-infrastructure-discovery",
   "infrastructure-boundaries",
 ] as const;
 /** Applicability only; callers first authenticate/validate the deployment identity. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -21,7 +21,11 @@ import {
 } from "../dist/errors.js";
 import { runCommand } from "../dist/index.js";
 import { writeProtected } from "../dist/profiles.js";
-import { collectWranglerStartupHelper, wranglerBin } from "../dist/wrangler.js";
+import {
+  assertWranglerCommand,
+  collectWranglerStartupHelper,
+  wranglerBin,
+} from "../dist/wrangler.js";
 import { config, json, server, temp } from "./fixtures.ts";
 
 test("validated infrastructure errors expose actionable measurements without remote strings or invented reset", async (t) => {
@@ -404,6 +408,27 @@ test("missing asset input is explicit and deployment receipts reject ambiguous o
       ),
     /deployment_target_mismatch/,
   );
+});
+
+test("Wrangler process boundary excludes local runtime commands", () => {
+  const config = resolve("fortipi", "wrangler.json");
+  const out = resolve("fortipi", "build");
+  for (const args of [
+    ["login"],
+    ["deploy", "--config", config],
+    ["deploy", "--config", config, "--dry-run", "--outdir", out],
+    ["secret", "put", "FORTIPI_ADMIN_TOKEN", "--config", config],
+    ["secret", "list", "--format", "json", "--config", config],
+  ])
+    assert.doesNotThrow(() => assertWranglerCommand(args));
+  for (const args of [
+    ["dev"],
+    ["deploy", "--config", "relative.json"],
+    ["secret", "put", "invalid", "--config", config],
+    ["secret", "list", "--config", config],
+    ["unstable", "start-worker"],
+  ])
+    assert.throws(() => assertWranglerCommand(args), /unsupported_wrangler_operation/);
 });
 
 test("actual pinned Wrangler is externally resolved; child role environments exclude application/provider identities", async (t) => {
@@ -1045,7 +1070,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
        const { wrangler } = await import(${JSON.stringify(new URL("../dist/wrangler.js", import.meta.url).href)});
        for (const signal of [undefined, AbortSignal.abort()]) {
          let failure;
-         try { await wrangler.run({ args: ['deploy'], cwd: ${JSON.stringify(root)}, signal }); }
+         try { await wrangler.run({ args: ['deploy', '--config', ${JSON.stringify(join(root, "wrangler.json"))}], cwd: ${JSON.stringify(root)}, signal }); }
          catch (error) { failure = error; }
          assert.ok(failure instanceof CliError);
          assert.equal(failure.exitCode, 1);
