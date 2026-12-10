@@ -144,6 +144,7 @@ jobs:
       - name: Compile contract and maintained image tooling
         run: |
           pnpm exec tsc -p packages/fortipi-contract/tsconfig.json
+          node apps/worker/scripts/generate-validators.ts generate
           pnpm exec tsc -p packages/fortipi-client/tsconfig.json
           pnpm exec tsc -p packages/fortipi-executor/tsconfig.json
           pnpm exec tsc -p packages/fortipi-tui/tsconfig.json
