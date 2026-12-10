@@ -6,8 +6,6 @@ minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
 minimumReleaseAgeExclude:
   - "node-gyp@13.2.0"
-  - "miniflare@5.20261207.1"
-  - "wrangler@4.172.1"
 trustPolicy: no-downgrade
 trustLockfile: false
 verifyDepsBeforeRun: error
