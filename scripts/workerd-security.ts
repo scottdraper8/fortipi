@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { parse } from "@babel/parser";
 import { parseAllDocuments } from "yaml";
 
 const mitigationFlag = "no_web_socket_compression";
@@ -124,71 +125,190 @@ async function sourceFiles(directory: string): Promise<string[]> {
   return files;
 }
 
-const localRuntimeModule =
-  /(?:\bfrom\s*|\bimport\s*(?:\(|)|\brequire\s*\()\s*["'](?:miniflare|workerd|wrangler)(?:\/[^"']*)?["']/i;
+const localRuntimeModule = /^(?:miniflare|workerd|wrangler)(?:\/|$)/i;
 const localRuntimeToken = /\b(?:miniflare|workerd|unstable_dev|unstable_startWorker)\b/i;
+const launchApis = new Set([
+  "spawn",
+  "spawnSync",
+  "exec",
+  "execSync",
+  "execFile",
+  "execFileSync",
+  "fork",
+]);
 const childProcessBoundaries = {
-  "packages/fortipi-cli/src/profiles.ts": {
-    import: 'import { execFile } from "node:child_process";',
-    api: "execFile",
-    call: /\bpromisify\(execFile\)\s*\(/g,
-  },
-  "packages/fortipi-cli/src/tui.ts": {
-    import: 'import { spawn } from "node:child_process";',
-    api: "spawn",
-    call: /\bspawn\s*\(/g,
-  },
-  "packages/fortipi-cli/src/wrangler.ts": {
-    import: 'import { spawn } from "node:child_process";',
-    api: "spawn",
-    call: /\bspawn\s*\(/g,
-  },
+  "packages/fortipi-cli/src/profiles.ts": { api: "execFile", wrapper: "promisify" },
+  "packages/fortipi-cli/src/tui.ts": { api: "spawn", wrapper: undefined },
+  "packages/fortipi-cli/src/wrangler.ts": { api: "spawn", wrapper: undefined },
 } as const;
+interface AstNode {
+  type: string;
+  [key: string]: unknown;
+}
+
+function isAstNode(value: unknown): value is AstNode {
+  return typeof value === "object" && value !== null && typeof (value as AstNode).type === "string";
+}
+
+function walkAst(
+  node: AstNode,
+  parent: AstNode | undefined,
+  visit: (node: AstNode, parent: AstNode | undefined) => void,
+): void {
+  visit(node, parent);
+  for (const value of Object.values(node)) {
+    if (isAstNode(value)) walkAst(value, node, visit);
+    else if (Array.isArray(value))
+      for (const entry of value) if (isAstNode(entry)) walkAst(entry, node, visit);
+  }
+}
+
+function identifier(node: unknown): string | undefined {
+  return isAstNode(node) && node.type === "Identifier" && typeof node.name === "string"
+    ? node.name
+    : undefined;
+}
+
+function staticString(node: unknown): string | undefined {
+  if (!isAstNode(node)) return undefined;
+  if (node.type === "StringLiteral" && typeof node.value === "string") return node.value;
+  if (
+    node.type === "TemplateLiteral" &&
+    Array.isArray(node.expressions) &&
+    node.expressions.length === 0
+  ) {
+    const quasi = Array.isArray(node.quasis) ? node.quasis[0] : undefined;
+    if (isAstNode(quasi) && isAstNode(quasi.value) && typeof quasi.value.cooked === "string")
+      return quasi.value.cooked;
+  }
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    const left = staticString(node.left);
+    const right = staticString(node.right);
+    return left === undefined || right === undefined ? undefined : left + right;
+  }
+}
+
+function memberName(node: unknown): string | undefined {
+  if (!isAstNode(node) || node.type !== "MemberExpression") return undefined;
+  return node.computed ? staticString(node.property) : identifier(node.property);
+}
 
 export function assertNoLocalWorkerdRuntime(source: string, path: string): void {
-  assert.ok(
-    !localRuntimeModule.test(source),
-    `Product source cannot import a local runtime module: ${path}`,
-  );
-  assert.ok(
-    !localRuntimeToken.test(source),
-    `Product source cannot name or call a local runtime: ${path}`,
-  );
-  if (/\b(?:node:)?child_process\b/.test(source)) {
-    const normalizedPath = path.replaceAll("\\", "/");
-    const owner = Object.entries(childProcessBoundaries).find(([name]) =>
-      normalizedPath.endsWith(name),
-    )?.[1];
-    assert.ok(owner, `Product process creation is outside a reviewed boundary: ${path}`);
-    assert.equal(
-      [...source.matchAll(/["'](?:node:)?child_process["']/g)].length,
-      1,
-      `Product process boundary module ownership changed: ${path}`,
-    );
-    assert.equal(
-      source.split("\n")[0],
-      owner.import,
-      `Product process boundary import changed: ${path}`,
-    );
-    for (const api of [
-      "spawn",
-      "spawnSync",
-      "exec",
-      "execSync",
-      "execFile",
-      "execFileSync",
-      "fork",
-    ])
-      assert.equal(
-        [...source.matchAll(new RegExp(`\\b${api}\\s*(?:\\(|\\)|})`, "g"))].length,
-        api === owner.api ? 2 : 0,
-        `Product process boundary API changed: ${path}`,
+  const tree = parse(source, {
+    sourceType: "module",
+    plugins: ["typescript"],
+  }) as unknown as AstNode;
+  const normalizedPath = path.replaceAll("\\", "/");
+  const owner = Object.entries(childProcessBoundaries).find(([name]) =>
+    normalizedPath.endsWith(name),
+  )?.[1];
+  const childImports: AstNode[] = [];
+  const ownerReferences: Array<{ node: AstNode; parent: AstNode | undefined }> = [];
+  walkAst(tree, undefined, (node, parent) => {
+    const name = identifier(node);
+    if (name)
+      assert.ok(
+        !localRuntimeToken.test(name),
+        `Product source cannot name or call a local runtime: ${path}`,
       );
+    if (node.type === "StringLiteral" && typeof node.value === "string")
+      assert.ok(
+        !localRuntimeToken.test(node.value),
+        `Product source cannot name or call a local runtime: ${path}`,
+      );
+    if (
+      node.type === "ImportDeclaration" ||
+      node.type === "ExportNamedDeclaration" ||
+      node.type === "ExportAllDeclaration"
+    ) {
+      const specifier = staticString(node.source);
+      assert.ok(
+        specifier === undefined || !localRuntimeModule.test(specifier),
+        `Product source cannot import a local runtime module: ${path}`,
+      );
+      if (/^(?:node:)?child_process$/.test(specifier ?? "")) childImports.push(node);
+    }
+    if (node.type === "ImportExpression") {
+      const specifier = staticString(node.source);
+      assert.ok(specifier, `Product dynamic imports must be statically bound: ${path}`);
+      assert.ok(
+        !localRuntimeModule.test(specifier),
+        `Product source cannot import a local runtime module: ${path}`,
+      );
+      if (/^(?:node:)?child_process$/.test(specifier)) childImports.push(node);
+    }
+    if (node.type === "CallExpression") {
+      const calleeName = identifier(node.callee);
+      assert.notEqual(calleeName, "require", `Product source cannot use require(): ${path}`);
+      if (isAstNode(node.callee) && node.callee.type === "Import") {
+        const argument = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
+        const specifier = staticString(argument);
+        assert.ok(specifier, `Product dynamic imports must be statically bound: ${path}`);
+        assert.ok(
+          !localRuntimeModule.test(specifier),
+          `Product source cannot import a local runtime module: ${path}`,
+        );
+        if (/^(?:node:)?child_process$/.test(specifier)) childImports.push(node);
+      }
+      if (isAstNode(node.callee) && node.callee.type === "MemberExpression") {
+        const objectName = identifier(node.callee.object);
+        const propertyName = memberName(node.callee);
+        assert.ok(
+          objectName !== "process" || propertyName !== "getBuiltinModule",
+          `Product source cannot access process built-ins dynamically: ${path}`,
+        );
+      }
+    }
+    if (
+      owner &&
+      name === owner.api &&
+      parent?.type !== "ImportSpecifier" &&
+      parent?.type !== "ImportDefaultSpecifier"
+    )
+      ownerReferences.push({ node, parent });
+    if (
+      owner &&
+      name &&
+      launchApis.has(name) &&
+      name !== owner.api &&
+      parent?.type !== "ImportSpecifier"
+    )
+      assert.fail(`Product process boundary API changed: ${path}`);
+  });
+
+  if (!owner) {
     assert.equal(
-      [...source.matchAll(owner.call)].length,
-      1,
-      `Product process boundary must contain exactly one reviewed launch: ${path}`,
+      childImports.length,
+      0,
+      `Product process creation is outside a reviewed boundary: ${path}`,
     );
+    return;
+  }
+  assert.equal(
+    childImports.length,
+    1,
+    `Product process boundary module ownership changed: ${path}`,
+  );
+  const declaration = childImports[0] as AstNode;
+  assert.equal(declaration.type, "ImportDeclaration", `Product process import changed: ${path}`);
+  assert.equal(staticString(declaration.source), "node:child_process");
+  assert.ok(Array.isArray(declaration.specifiers) && declaration.specifiers.length === 1);
+  const specifier = declaration.specifiers[0];
+  assert.ok(isAstNode(specifier) && specifier.type === "ImportSpecifier");
+  assert.equal(identifier(specifier.imported), owner.api);
+  assert.equal(identifier(specifier.local), owner.api);
+  assert.equal(
+    ownerReferences.length,
+    1,
+    `Product process boundary must contain one launch: ${path}`,
+  );
+  const reference = ownerReferences[0] as { node: AstNode; parent: AstNode | undefined };
+  if (owner.wrapper) {
+    assert.equal(reference.parent?.type, "CallExpression");
+    assert.equal(identifier(reference.parent?.callee), owner.wrapper);
+  } else {
+    assert.equal(reference.parent?.type, "CallExpression");
+    assert.equal(reference.parent?.callee, reference.node);
   }
 }
 

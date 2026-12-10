@@ -517,7 +517,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          assert.equal(options.env.WRANGLER_OUTPUT_FILE_PATH, undefined);
          // Mutating the caller after invocation capture cannot relabel that child.
          activeArgs.splice(0, activeArgs.length, index === 0 ? 'deploy' : 'secret', 'put');
-         const program = "process.stdin.on('end', () => { process.stdout.write('private-stdout-canary'); process.stderr.write('private-stderr-canary'); process.exitCode = " + exits[index] + "; }); process.stdin.resume();";
+         const program = "let input=''; process.stdin.on('data', value => { input += value; }); process.stdin.on('end', () => { if (" + index + " === 0 && input !== 'private-stdin-canary') process.exitCode = 99; else process.exitCode = " + exits[index] + "; process.stdout.write('private-stdout-canary'); process.stderr.write('private-stderr-canary'); }); process.stdin.resume();";
          const child = originalSpawn(command, ['--input-type=module', '-e', program], options);
          child.once('close', (code, signal) => closed.push([code, signal]));
          return child;
@@ -529,8 +529,9 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          const config = cwd + '/private-argv-canary.json';
          const requests = [
            { args: ['secret', 'put', 'FORTIPI_ADMIN_TOKEN', '--config', config],
-             cwd, deploymentAuth: true, input: 'private-stdin-canary' },
-           { args: ['deploy', '--config', config], cwd, deploymentAuth: true },
+             cwd, deploymentAuth: true, input: 'private-stdin-canary', timeoutMs: 10000 },
+           { args: ['deploy', '--config', config], cwd, deploymentAuth: true,
+             timeoutMs: 10000 },
          ];
          for (const request of requests) {
            activeArgs = request.args;
@@ -542,6 +543,10 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
              request.outputFile = '/synthetic-mutated-output';
              request.deploymentAuth = false;
              request.terminal = true;
+             request.inheritInput = true;
+             request.input = 'mutated-input';
+             request.timeoutMs = 1;
+             request.signal = AbortSignal.abort();
            });
            try { await pending; }
            catch (error) { failure = error; }

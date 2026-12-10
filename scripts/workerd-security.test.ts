@@ -72,6 +72,7 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
     'require("workerd");',
     'spawn("workerd", []);',
     'import { spawn } from "child_process";',
+    'process.getBuiltinModule("node:" + "child" + "_process");',
     "wrangler.unstable_dev({});",
     "new Miniflare({});",
   ])
@@ -89,6 +90,7 @@ test("product runtime and stream forwarding boundaries reject source-level bypas
   for (const mutation of [
     "spawn(process.execPath, args, {}); const child = spawn(process.execPath, args, {",
     'execFile("wrangler", []); const child = spawn(process.execPath, args, {',
+    "Reflect.apply(spawn, undefined, [process.execPath, [bin, 'dev']]); const child = spawn(process.execPath, args, {",
   ])
     assert.throws(() =>
       assertNoLocalWorkerdRuntime(
