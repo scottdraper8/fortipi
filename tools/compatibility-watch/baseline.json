@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "5a621bc02e96c7d0b78b72b7f30c93e5b9c0550d",
-        "version": "1.9.1",
+        "commit": "2a3fa0c606bc65047a14495f27244aede50101bd",
+        "version": "1.10.0",
         "paths": {
-          "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
-          "packages/ai": "75c5f86d324f39739cb60441bde27f26679ee1d29243368eac511d1fa588f3bc",
-          "packages/chord": "9c6b848d3a80f0a6a6b688590aa2efae2e5aa23263511b5f72874f626a13d807",
-          "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
-          "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
-          "packages/env": "73780492a8ba5d94b18c0dd52683fd84de1ceede307dbb90d6bf42ec0acc3bbb",
-          "packages/mcp": "794deba3ec7b1979ee4378d0010d8ddad62e781257e71f6a8131bd97ebb7f475",
-          "packages/schema": "3baa8112937f4f875b9a310180d3154cc4b3d398270416e8dec66d1f683bb6ac",
-          "packages/telemetry": "7ff34781ab94cd7061a68dc0af940c4a3c31e122871bef38851e694f3e92a1c4",
-          "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
-          "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
+          "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
+          "packages/ai": "681eb032ea0363bd542d74ff3cec9a2191e3a1a8de6ac5d1f2ea45cad512d90b",
+          "packages/chord": "216fa9978b8d490e892d542fdaeffea2467c056afa56cd017ce43ecb08ccee5e",
+          "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
+          "packages/durable": "443620032ad3ac7654f3973998355d1ca2287f295b22804971a319ca86cb0ab9",
+          "packages/env": "0f3d329b54cc004bb47e58149856ee42a9ea18e3bf568d556f01691450b7e30a",
+          "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
+          "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
+          "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
+          "packages/tui": "617087003b576d334d6e4b254cc6a55da0d54b5ab81b00a3b9f99290cd6880f7",
+          "packages/durable/package.json": "0d65f9d70001406fcbfdad30b9c1b3d4c16e1c6aad79a0e87efeddae33ff4e22"
         },
-        "sha256": "62b4746fd230a848162de7a9de8f5ea928f28ac88622e2a48cead81b0035e283"
+        "sha256": "c90e9ef949dd7081c52da3788a069d072f78aa7e80ea16c6dc99b93858d35818"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T21:55:23.727Z",
-      "reviewNote": "Reviewed 498cda99..5a621bc0 across all 11 commits. Eight commits are P4-only. Pi AI adds unreleased GPT-6.3 Astra metadata for the OpenAI and OpenAI Codex adapters, including its mandatory reasoning behavior; exact Pi 1.6.0 does not expose that model, and no model-catalog upgrade is justified without package and live endpoint qualification. Coding-agent real-path deduplication, file queue cleanup, and changelog/tests are outside FortiPi's Pi Durable runtime. Durable, Chord, schema, TUI, provider request paths, storage, scheduler, and session behavior are unchanged. Retain Pi/Chord 1.6.0 with Agents 0.34.0."
+      "reviewedAt": "2026-12-11T22:01:46.016Z",
+      "reviewNote": "Reviewed 5a621bc0..2a3fa0c6 across all three commits. The only substantive action releases Pi/Chord 1.10.0 and refreshes workspace manifests, locks, changelogs and model-catalog revision for the already reviewed pending namespaces, Qwen, GPT-6.3 Astra, TUI and coding-agent changes; the surrounding commits only attribute changelog entries and open the next cycle. No additional Pi Durable, provider, schema, storage, scheduler or session implementation changed. FortiPi retains its authenticated exact Pi/Chord 1.6.0 cohort; adopting 1.10.0 would require archive, closure, API, recovery, provider and deployed qualification rather than promotion from lookahead review."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T21:55:23.727Z",
+        "basisReviewedAt": "2026-12-11T22:01:46.016Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 5a621bc0: unreleased GPT-6.3 Astra catalog support is not adopted without package and live endpoint qualification; coding-agent and P4 changes are outside FortiPi's runtime. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through the Pi/Chord 1.10.0 release at 2a3fa0c6: pending namespaces, GPT-6.3 Astra and the other accumulated upstream changes are not adopted without authenticated package, closure, API, recovery, provider and deployed qualification. Provider auth, schema, replay/idempotency, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
