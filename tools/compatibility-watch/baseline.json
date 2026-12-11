@@ -120,11 +120,11 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "7b3466d13856a59510d5c52c7138e1214b6a4f29",
+        "commit": "cd63ef16aa2293824d6428635252fe03d79f4959",
         "version": "1.9.1",
         "paths": {
           "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
-          "packages/ai": "b3e343dee1e418c4d13227c7bb929160838aa8decd15681e3235c11b28e8891b",
+          "packages/ai": "9d623d279036c00f969a339903b9ec073023d7bbafbee5e2f26ab62d8c24e805",
           "packages/chord": "635e47ae22b8ba81e462299981ec6d75534dd28045556b356bea1cba8e292684",
           "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
           "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
@@ -135,7 +135,7 @@
           "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
           "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
         },
-        "sha256": "217009a6c93aa0f5f7c1e09faf21a5c29e56e779776c4880044135ad8eaa0a31"
+        "sha256": "df6677335a8c6f42949f40cbe8db14c858937b4e07e5ac612a3f99eafa3d1116"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T14:06:17.745Z",
-      "reviewNote": "Reviewed 9f219245..7b3466d1 across all 15 commits and 134 files. Shared-package changes add pending dynamic tool namespaces to Codemode and Durable, advancing pi.tool v4 to v5 and the code-mode module v2 to v3; remaining movement is P4 Radius, mcp.json, process-watchdog and UI work. FortiPi has three static registered tools, no pending namespaces, no Codemode extension and no P4/MCP runtime. Pi AI, Chord, schema, telemetry, TUI, agent, env, MCP package, Durable storage/scheduler/session and SQLite trees are unchanged. The head is unreleased source after v1.9.1 and Agents 0.34.0 peers require Pi/Chord ~1.6.0. Retain exact Pi/Chord 1.6.0; future namespace adoption requires collision, authorization, bounded-wait, checkpoint-migration and deployed recovery qualification."
+      "reviewedAt": "2026-12-11T16:29:03.861Z",
+      "reviewNote": "Reviewed 7b3466d1..cd63ef16 across all 28 commits. Twenty-seven commits are P4 test/API refactors plus one pi-ai Anthropic OAuth option; the final commit adds P4 prompt templates. The pi-ai option defaults to prior Claude Code tool-name canonicalization and does not alter OAuth credentials, headers or identity. Exact 1.6.0 canonicalizes only recognized built-in names; FortiPi registers only fortipi_context, fortipi_dispatch and fortipi_subagent, which remain unchanged on the OAuth wire, and has no P4 tool allowlist. Chord, Durable, storage, scheduler and Agents integration are unchanged. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; consider disabling canonicalization only in a future qualified release if FortiPi adds colliding built-in tool names."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "ace5dc390318466bcf08ca82666ac564a7f034c9",
+        "commit": "1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8",
         "version": "4.173.1",
         "paths": {
-          "packages/wrangler": "6ddec4622f587a9040442210c1bfb692075357796c578e4c7561821c24307a43",
+          "packages/wrangler": "6696646fffbad42c681cc94253babef7ed1a217270407cbf9f903629da250759",
           "packages/wrangler/package.json": "f7446eea30644266ed88c60b2aa8da49003a4bd6f3353e57e4105cc1bcee3f52"
         },
-        "sha256": "45a9dd3599f9d0f292a775cb27c942cf8683559848f8f94441aba4503863f58b"
+        "sha256": "db6cb5fcad71881b490582ac942232bd90d61eceee5d50e947ee743fabe4c9e8"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-11T14:31:16.016Z",
-      "reviewNote": "Reviewed af31bb33..ace5dc39 across all 15 commits. Unreleased movement warns but still uploads empty stdin, bumps workerd/workers-types to 20261209.1, forwards plugin onHibernate, fixes Vite serialization, asset lookup, Miniflare email/KV-local behavior, Access redirect host recognition and workers-utils glob matching, and changes repository tooling/docs. FortiPi now requires a non-terminal pipe and rejects empty, whitespace, invalid, oversized, interrupted, timed-out or cancelled secret input before Wrangler; bounded copied buffers replace inherited stdin and are cleared. Retain Wrangler 4.172.1: config, modules and auth origins are closed; Vite/Vitest/assets/email/local-explorer paths are unreachable; workerd 20261209.1 lacks the complete GHSA-6gc6 fix set. Re-review glob performance or Access-host behavior if user-controlled rules or auth-domain forwarding are introduced."
+      "reviewedAt": "2026-12-11T16:29:03.861Z",
+      "reviewNote": "Reviewed ace5dc39..1cbe8475 across both commits. One fixes macOS process-substitution file descriptors for --secrets-file; FortiPi does not permit that option, launches Wrangler with shell:false, uses fixed --config deployment arguments and sends validated secrets through bounded copied stdin. The other removes a @cloudflare/config type cycle by no longer inspecting entrypoint export types; FortiPi generates JSON config and declares Worker Env directly. No workerd, Miniflare, workers-types, runtime, advisory or package-version change occurs. Retain exact Wrangler 4.172.1 and the closed deploy/secret/login boundary; reconsider only if bulk secrets files or typed cloudflare.config.ts are adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
