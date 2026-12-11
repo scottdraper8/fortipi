@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "fd4076e26ec2d580644f26d3a87d8f2e24ca14bb",
+        "commit": "dbaf92b02df80ec53e0bb48ebda461b686500869",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "da7b4bfef070c130c56457549f7d91e4e6f5b8ae32297d1f897278d118e6402f"
+          "src/content/compatibility-flags": "e838d32e6d157f31e18cfa3068c372d9c6e7aa52332427f7fe90c75f3d0662c2"
         },
-        "sha256": "db2ffe9ab129823e83e981257fde7b14a9cf7a53dc809858439d80e8a61d991d"
+        "sha256": "476e8fafb67b3b8b097756ffbc015aa1b3c09e15d0914c945791824ecbe73812"
       },
       "pins": {},
-      "reviewedAt": "2026-12-10T19:36:53.047Z",
-      "reviewNote": "Reviewed through fd4076e2; watched compatibility-date, compatibility-flags and flag-content bytes remain identical to the prior 8a58a4b0..6e836d6f review. That review's only content change updated unused udp_ingress wording from a Datagram wrapper to Uint8Array readable chunks and ArrayBuffer/ArrayBufferView writable values. FortiPi neither enables udp_ingress nor uses connect() UDP sockets; nodejs_compat, enable_request_signal and request_signal_passthrough guidance remains unchanged. Retain the canonical 2026-11-10 date and explicit flags without migration."
+      "reviewedAt": "2026-12-11T17:58:01.972Z",
+      "reviewNote": "Reviewed fd4076e2..dbaf92b0 across all 19 commits and the complete watched compatibility trees. The only watched semantic changes add enable_abortsignal_rpc/disable_abortsignal_rpc for compatibility date 2027-01-12 and update rpc_dispose_cancels_call guidance to use that signal for Durable Object work. FortiPi retains compatibility date 2026-11-10, does not enable the new flag, does not pass AbortSignal values over Workers RPC and keeps its explicit request-signal settings unchanged. The new behavior therefore remains disabled; no RPC cancellation, Durable Object lifecycle, configuration or runtime migration is adopted."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -153,20 +153,20 @@
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8",
+        "commit": "4bdaacb4b8dd9ed85df1b3b2ff3653758be82178",
         "version": "4.173.1",
         "paths": {
-          "packages/wrangler": "6696646fffbad42c681cc94253babef7ed1a217270407cbf9f903629da250759",
+          "packages/wrangler": "3281aaf8f537432babc6fe67c8d7aa24bd8a2b7a73b12bc88269761ec9970976",
           "packages/wrangler/package.json": "f7446eea30644266ed88c60b2aa8da49003a4bd6f3353e57e4105cc1bcee3f52"
         },
-        "sha256": "db6cb5fcad71881b490582ac942232bd90d61eceee5d50e947ee743fabe4c9e8"
+        "sha256": "4540f0145389ea822fee28489515e0f7ae4d9267016e5dcd13e97aa68a1c2384"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-11T16:29:03.861Z",
-      "reviewNote": "Reviewed ace5dc39..1cbe8475 across both commits. One fixes macOS process-substitution file descriptors for --secrets-file; FortiPi does not permit that option, launches Wrangler with shell:false, uses fixed --config deployment arguments and sends validated secrets through bounded copied stdin. The other removes a @cloudflare/config type cycle by no longer inspecting entrypoint export types; FortiPi generates JSON config and declares Worker Env directly. No workerd, Miniflare, workers-types, runtime, advisory or package-version change occurs. Retain exact Wrangler 4.172.1 and the closed deploy/secret/login boundary; reconsider only if bulk secrets files or typed cloudflare.config.ts are adopted."
+      "reviewedAt": "2026-12-11T17:58:01.972Z",
+      "reviewNote": "Reviewed 1cbe8475..4bdaacb4: one unreleased commit adds optional scope:\"global\" support to rate-limit bindings across config conversion, validation, previews and upload metadata. Omitting scope preserves existing per-location behavior and sends no new API field. FortiPi declares no Cloudflare rate-limit binding; its application admission limits are internal control-plane behavior. The commit changes no Wrangler manifest, workerd, Miniflare, auth, deploy command, secret handling or advisory status. Retain exact Wrangler 4.172.1 and the closed deploy/secret/login boundary; reassess only if FortiPi adopts Cloudflare rate-limit bindings."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
