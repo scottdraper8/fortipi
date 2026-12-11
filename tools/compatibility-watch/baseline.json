@@ -21,19 +21,19 @@
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
       "snapshot": {
-        "commit": "1c6e6325496800447ff31891173bc380ec188db6",
+        "commit": "15280bd76e71e12224cf79f15ef077b025cfb92d",
         "version": null,
         "paths": {
-          "src/content/docs/durable-objects/platform": "468f540990d0b15e5b893f26e97671d7db4b1855f2cf400d7981a38cb3f8855d",
+          "src/content/docs/durable-objects/platform": "eec475e84ab38bf9ece6d4975613e714362a064d09da7f3ea1c8a843202d55a6",
           "src/content/partials/durable-objects": "1808623c5dae6b1de06c755c80194a41c28809f85b8392980c4b8d3ca61d9ffa",
           "src/content/docs/durable-objects/deployments/durable-objects-code-updates.mdx": "41ed62a336bf4421e146934d0e341fe4f5b95d9e769f109cdc092b06e0e3c726",
           "src/content/docs/durable-objects/concepts/durable-object-lifecycle.mdx": "c023ab316f92ccf6e8a9e225d963289e53ba9395784975e462365713d64c7247"
         },
-        "sha256": "67549a7497cfa7687a5e22f3a39f8a47b4aee13d35f1f528f22917eb95542ced"
+        "sha256": "880f945456face21c6af16d3915e5e83326dbfc1dd810c4009ce9a74f7a2504a"
       },
       "pins": {},
-      "reviewedAt": "2026-11-22T11:07:17.522Z",
-      "reviewNote": "Reviewedb6fe0684..1c6e6325 using complete untruncated trees and exact watched bytes:194commits/627changed blobs,26watched files, only D1 community-projects hyperlink removed. Other25watched files, Free/Paid limits, pricing, alarm/spend-cap, deployment and lifecycle rules unchanged. Retain conservative Free admission, durable holds/rearming and frozen runtime/image; local limits are not account quota telemetry. No product/config/pin/billing change or runtime/release approval. Evidence: /tmp/fortipi-do-policy-20261122-review.md and .json."
+      "reviewedAt": "2026-12-11T21:55:23.727Z",
+      "reviewNote": "Reviewed 1c6e6325..15280bd7 across the exact watched Durable Objects policy tree. The only watched-byte change clarifies that after any Workers Free Durable Objects limit is exceeded, further operations on the account's Durable Objects may fail, rather than only operations of the exhausted type. FortiPi already treats local admission as conservative headroom rather than account quota telemetry, recovers provider failures durably, and keeps paid capability explicit. Retain current Free defaults and failure handling; no pin, billing, runtime, or release-authority change."
     },
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
@@ -120,11 +120,11 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "498cda990a121d6e5fd6771c4fea59df480717fa",
+        "commit": "5a621bc02e96c7d0b78b72b7f30c93e5b9c0550d",
         "version": "1.9.1",
         "paths": {
           "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
-          "packages/ai": "73aac88ff5e5500c0ef0b00878465d9ae78f863079d2665964f99eaaac31db02",
+          "packages/ai": "75c5f86d324f39739cb60441bde27f26679ee1d29243368eac511d1fa588f3bc",
           "packages/chord": "9c6b848d3a80f0a6a6b688590aa2efae2e5aa23263511b5f72874f626a13d807",
           "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
           "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
@@ -135,7 +135,7 @@
           "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
           "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
         },
-        "sha256": "37c31be42007d8267cb6a5e6151af1a7f93e3f2c4b2163320378a5d2fdb2fd5a"
+        "sha256": "62b4746fd230a848162de7a9de8f5ea928f28ac88622e2a48cead81b0035e283"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T20:34:28.866Z",
-      "reviewNote": "Reviewed ddae3d4d..498cda99 across all 19 commits. Seventeen commits are P4/P4-mac application, test and UI work. Pi AI fixes Qwen Token Plan thinking controls, but FortiPi registers only Cloudflare, OpenAI, Anthropic and OpenAI Codex adapters; CLI/control validation rejects Qwen before credentials or network, and Pi Durable omits reasoning when thinking is off. The Qwen fix was not live-endpoint verified and remains unreachable. Coding-agent cache diagnostics are also unused. Chord changes only GC/FSEvents test settling; runtime is byte-identical. Durable storage/scheduler/session and FortiPi provider paths are unchanged. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; re-review Qwen only if its provider becomes reachable."
+      "reviewedAt": "2026-12-11T21:55:23.727Z",
+      "reviewNote": "Reviewed 498cda99..5a621bc0 across all 11 commits. Eight commits are P4-only. Pi AI adds unreleased GPT-6.3 Astra metadata for the OpenAI and OpenAI Codex adapters, including its mandatory reasoning behavior; exact Pi 1.6.0 does not expose that model, and no model-catalog upgrade is justified without package and live endpoint qualification. Coding-agent real-path deduplication, file queue cleanup, and changelog/tests are outside FortiPi's Pi Durable runtime. Durable, Chord, schema, TUI, provider request paths, storage, scheduler, and session behavior are unchanged. Retain Pi/Chord 1.6.0 with Agents 0.34.0."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "db9389200ce743c21176e2f6987a8740657a5bc0",
-        "version": "v1.20261209.1",
-        "sha256": "1caa6aacff5bdcd8df56b3f7edd2f0b62576a52e07da93bad20860251a96cec3",
+        "commit": "4a278a0cbb75e516dc59ab0c08f83409156e9d3b",
+        "version": "v1.20261210.1",
+        "sha256": "d8a73dd01d6fb337821edcc87267e5620b751d39f29515512119e2d73840b2b7",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-10T19:36:53.047Z",
-      "reviewNote": "Reviewed 9cb8fddb..db938920 across all 35 commits for v1.20261209.1. Runtime movement includes Rust-backed Durable Object alarm work behind an autogate, AbortSignal RPC membrane changes, Container.exec abort handling, socket lifetime, timers, streams, service-target refactoring, tracing and import defer. Cap'n Proto advances only to efb67cb/1.6.0: it includes the GHSA-4595 fix but not the complete GHSA-6gc6 five-commit 1.6.1 fix set. Neither installed 20261207.1 nor this release qualifies as fully fixed. Retain the installed pin and fail-closed compression/forwarding mitigations plus exact deployed protocol proof; do not adopt a partial security release."
+      "reviewedAt": "2026-12-11T21:55:23.727Z",
+      "reviewNote": "Reviewed db938920..4a278a0c across all 40 commits for v1.20261210.1. Cap'n Proto advances from efb67cb to b91d8061cfc1ba41b28ded108d9868bf8693fc50 (archive SHA-256 686a130d125474a826889188fb1b9bd4616479ff9bf3be55d50c889de80e8ed1), which contains all three recorded GHSA-4595 and all five recorded GHSA-6gc6 fix commits. Runtime movement also changes WebSocket clean-close and hibernation draining, Durable Object alarm synchronization, ServiceTarget RPC, structured clone/startup snapshots, Node APIs, Rust Cap'n Proto/KJ, and IoOwn teardown. The 1.20261210.1 npm/native cohort is unpublished and upstream Windows AbortSignal RPC qualification is red, so this is source security progress rather than adoptable runtime authority. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, no_web_socket_compression, closed extension forwarding, and exact deployed protocol proof until an authenticated cohort and public candidate qualify."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T14:06:17.745Z",
+        "basisReviewedAt": "2026-12-11T21:55:23.727Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed 9f219245..7b3466d1: pending dynamic namespaces and pi.tool v5 are unreleased and not adopted; FortiPi's static tools and Durable storage/SQLite/session surfaces are unchanged. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 5a621bc0: unreleased GPT-6.3 Astra catalog support is not adopted without package and live endpoint qualification; coding-agent and P4 changes are outside FortiPi's runtime. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T14:31:16.016Z",
+        "basisReviewedAt": "2026-12-11T21:55:23.727Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -392,7 +392,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. Reviewed af31bb33..ace5dc39: unreleased empty-secret, plugin, utility and repository-tool changes do not justify cohort adoption. FortiPi independently rejects unsafe non-interactive secret input; module rules and login origins stay closed. Glob performance, Access-host recognition, archive/patch/advisory status and exact deployed-runtime behavior remain separate gates; workerd 20261209.1 is still an incomplete Cap'n Proto security release."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. workerd v1.20261210.1 source at 4a278a0c advances Cap'n Proto to b91d806, which contains all eight recorded advisory fix commits, but no matching npm/native workerd, Miniflare or Wrangler cohort exists and upstream AbortSignal RPC qualification remains incomplete. Treat this as source security progress only: retain compression and forwarding mitigations and exact deployed proof; artifact adoption, advisory retirement and deployed-runtime behavior remain separate gates."
       }
     }
   }
