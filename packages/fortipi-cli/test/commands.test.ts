@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -21,7 +21,11 @@ import {
 } from "../dist/errors.js";
 import { runCommand } from "../dist/index.js";
 import { writeProtected } from "../dist/profiles.js";
-import { collectWranglerStartupHelper, wranglerBin } from "../dist/wrangler.js";
+import {
+  assertWranglerCommand,
+  collectWranglerStartupHelper,
+  wranglerBin,
+} from "../dist/wrangler.js";
 import { config, json, server, temp } from "./fixtures.ts";
 
 test("validated infrastructure errors expose actionable measurements without remote strings or invented reset", async (t) => {
@@ -406,6 +410,27 @@ test("missing asset input is explicit and deployment receipts reject ambiguous o
   );
 });
 
+test("Wrangler process boundary excludes local runtime commands", () => {
+  const config = resolve("fortipi", "wrangler.json");
+  const out = resolve("fortipi", "build");
+  for (const args of [
+    ["login"],
+    ["deploy", "--config", config],
+    ["deploy", "--config", config, "--dry-run", "--outdir", out],
+    ["secret", "put", "FORTIPI_ADMIN_TOKEN", "--config", config],
+    ["secret", "list", "--format", "json", "--config", config],
+  ])
+    assert.doesNotThrow(() => assertWranglerCommand(args));
+  for (const args of [
+    ["dev"],
+    ["deploy", "--config", "relative.json"],
+    ["secret", "put", "invalid", "--config", config],
+    ["secret", "list", "--config", config],
+    ["unstable", "start-worker"],
+  ])
+    assert.throws(() => assertWranglerCommand(args), /unsupported_wrangler_operation/);
+});
+
 test("actual pinned Wrangler is externally resolved; child role environments exclude application/provider identities", async (t) => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(manifest.engines.node, "26.13.1");
@@ -489,9 +514,10 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          for (const key of ['FORTIPI_ADMIN_TOKEN', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'NODE_OPTIONS'])
            assert.equal(options.env[key], undefined);
          assert.equal(options.env.CLOUDFLARE_API_TOKEN, 'synthetic-cf-role');
-         // Mutating the caller after argv construction cannot relabel that child.
+         assert.equal(options.env.WRANGLER_OUTPUT_FILE_PATH, undefined);
+         // Mutating the caller after invocation capture cannot relabel that child.
          activeArgs.splice(0, activeArgs.length, index === 0 ? 'deploy' : 'secret', 'put');
-         const program = "process.stdin.on('end', () => { process.stdout.write('private-stdout-canary'); process.stderr.write('private-stderr-canary'); process.exitCode = " + exits[index] + "; }); process.stdin.resume();";
+         const program = "let input=''; process.stdin.on('data', value => { input += value; }); process.stdin.on('end', () => { if (" + index + " === 0 && input !== 'private-stdin-canary') process.exitCode = 99; else process.exitCode = " + exits[index] + "; process.stdout.write('private-stdout-canary'); process.stderr.write('private-stderr-canary'); }); process.stdin.resume();";
          const child = originalSpawn(command, ['--input-type=module', '-e', program], options);
          child.once('close', (code, signal) => closed.push([code, signal]));
          return child;
@@ -503,13 +529,26 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          const config = cwd + '/private-argv-canary.json';
          const requests = [
            { args: ['secret', 'put', 'FORTIPI_ADMIN_TOKEN', '--config', config],
-             cwd, deploymentAuth: true, input: 'private-stdin-canary' },
-           { args: ['deploy', '--config', config], cwd, deploymentAuth: true },
+             cwd, deploymentAuth: true, input: 'private-stdin-canary', timeoutMs: 10000 },
+           { args: ['deploy', '--config', config], cwd, deploymentAuth: true,
+             timeoutMs: 10000 },
          ];
          for (const request of requests) {
            activeArgs = request.args;
            let failure;
-           try { await wrangler.run(request); }
+           const pending = wrangler.run(request);
+           queueMicrotask(() => {
+             activeArgs.splice(0, activeArgs.length, 'dev');
+             request.cwd = '/synthetic-mutated-cwd';
+             request.outputFile = '/synthetic-mutated-output';
+             request.deploymentAuth = false;
+             request.terminal = true;
+             request.inheritInput = true;
+             request.input = 'mutated-input';
+             request.timeoutMs = 1;
+             request.signal = AbortSignal.abort();
+           });
+           try { await pending; }
            catch (error) { failure = error; }
            assert.ok(failure instanceof CliError);
            assert.equal(failure.code, 'wrangler_failed_or_uncertain');
@@ -1045,7 +1084,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
        const { wrangler } = await import(${JSON.stringify(new URL("../dist/wrangler.js", import.meta.url).href)});
        for (const signal of [undefined, AbortSignal.abort()]) {
          let failure;
-         try { await wrangler.run({ args: ['deploy'], cwd: ${JSON.stringify(root)}, signal }); }
+         try { await wrangler.run({ args: ['deploy', '--config', ${JSON.stringify(join(root, "wrangler.json"))}], cwd: ${JSON.stringify(root)}, signal }); }
          catch (error) { failure = error; }
          assert.ok(failure instanceof CliError);
          assert.equal(failure.exitCode, 1);

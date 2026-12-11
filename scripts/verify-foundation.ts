@@ -14,6 +14,7 @@ import { checkPins, json, rootArgument } from "./check-pins.ts";
 import { checkSecurityOverrides } from "./check-security-overrides.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
 import { nativeRunnerHealth, runnerHardenerFailureMessage } from "./runner-hardener-health.ts";
+import { verifyWorkerdSecurity } from "./workerd-security.ts";
 
 export { macosNetworkExtensionActive } from "./runner-hardener-health.ts";
 
@@ -177,6 +178,7 @@ export async function egressChecks(): Promise<void> {
 async function metadata(root: string): Promise<void> {
   await checkPins(root);
   await checkSecurityOverrides({ root });
+  await verifyWorkerdSecurity(root);
   for (const path of packagePaths) {
     const manifest = await json<
       Manifest & {

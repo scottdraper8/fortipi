@@ -1419,6 +1419,15 @@ export async function runEvidence(
           ],
         );
         await measure(
+          "websocket-security",
+          ["liveContext.webSocketSecurity", "raw-TLS-WebSocket", "seed1010"],
+          "The exact deployed candidate refuses permessage-deflate and rejects a malformed RSV1 Ping with close 1002 before any Pong",
+          context.webSocketSecurity,
+          [
+            "The scoped one-use ticket proves the authenticated public upgrade path; the source-controlled local workerd binary is not treated as the provider runtime",
+          ],
+        );
+        await measure(
           "installed-browser",
           ["Chromium", "installed-browser-export", "seed1010"],
           "Actual browser native CORS/ticket transport preserves committed tasks/replay and acknowledged access is removed on public role revocation",
@@ -1499,8 +1508,9 @@ export async function runEvidence(
             "live-installed-tui-keyboard",
             "independent-python",
             "public-subagents",
+            "websocket-security",
           ],
-          "All actual installed/independent clients preserve committed task correlation and offline replay on this unchanged deployed identity",
+          "All actual installed/independent clients preserve committed task correlation and offline replay while the same deployed identity rejects vulnerable WebSocket framing",
           async () => {
             const ids = [
               "live-installed-node",
@@ -1509,11 +1519,15 @@ export async function runEvidence(
               "live-installed-tui-keyboard",
               "independent-python",
               "public-subagents",
+              "websocket-security",
             ];
             const clients = ids.map((id) => results.find((row) => row.id === id));
             assert.ok(clients.every((row) => row?.outcome === "pass"));
             return {
-              clients: clients.map((row) => ({ id: row!.id, observation: row!.observation })),
+              clients: clients.map((row) => {
+                assert.ok(row);
+                return { id: row.id, observation: row.observation };
+              }),
             };
           },
           [

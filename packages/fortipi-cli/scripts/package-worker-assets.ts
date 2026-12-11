@@ -26,6 +26,10 @@ import { version as compilerVersion } from "typescript";
 import { scanRootfs } from "../../../apps/worker/container/rootfs.ts";
 import { dependencyPatches, patchStatus } from "../../../scripts/dependency-patches.ts";
 import { hashFile, verifyKitInventory } from "../../../scripts/image-source-distribution.ts";
+import {
+  assertWorkerdCompatibilityFlags,
+  verifyWorkerdSecurity,
+} from "../../../scripts/workerd-security.ts";
 import type { AssetManifest } from "../src/asset-manifest.ts";
 import { assetPath } from "../src/asset-manifest.ts";
 
@@ -383,6 +387,7 @@ export async function packageWorkerAssets(options: {
 }): Promise<AssetManifest> {
   const patches = await dependencyPatches(root, true);
   assert.equal(process.versions.node, "26.13.1", "Pinned Node required");
+  await verifyWorkerdSecurity(root);
   assert.match(options.commit, /^[a-f0-9]{40}$/);
   assert.equal(await git("rev-parse", "HEAD"), options.commit, "Checkout commit differs");
   assert.equal(
@@ -395,6 +400,7 @@ export async function packageWorkerAssets(options: {
       "apps/worker/scripts",
       "apps/worker/wrangler.jsonc",
       "apps/worker/wrangler.container.template.json",
+      "apps/worker/workerd-security.json",
       "apps/worker/container/rootfs.ts",
       "packages/fortipi-contract",
       "packages/fortipi-cli/scripts/package-worker-assets.ts",
@@ -402,6 +408,7 @@ export async function packageWorkerAssets(options: {
       "scripts/dependency-patches.ts",
       "scripts/image-source-distribution.ts",
       "scripts/pnpm-executable.ts",
+      "scripts/workerd-security.ts",
       "package.json",
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
@@ -587,6 +594,7 @@ export async function packageWorkerAssets(options: {
       { config: resolve(workerRoot, "wrangler.jsonc") },
       { preserveOriginalMain: true },
     );
+    assertWorkerdCompatibilityFlags(config.compatibility_flags);
     const fields = [
       "compatibility_date",
       "compatibility_flags",
@@ -612,6 +620,8 @@ export async function packageWorkerAssets(options: {
       ),
       "Unexpected Linux template field",
     );
+    assertWorkerdCompatibilityFlags(overlay.compatibility_flags);
+    assert.deepEqual(overlay.compatibility_flags, config.compatibility_flags);
     for (const container of overlay.containers) {
       assert.equal(container.images.computerd.dockerfile, "./container/Dockerfile");
       assert.equal(container.images.computerd.build_context, "./container");

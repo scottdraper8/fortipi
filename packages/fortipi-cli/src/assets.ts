@@ -170,6 +170,8 @@ export async function composeDeployment(
       Array.isArray(base.durable_objects.bindings) &&
       Array.isArray(base.migrations) &&
       base.compatibility_flags.includes("nodejs_compat") &&
+      base.compatibility_flags.includes("no_web_socket_compression") &&
+      !base.compatibility_flags.includes("web_socket_compression") &&
       typeof base.compatibility_date === "string" &&
       ["ControlPlane", "AgentSession", "WorkspaceObject"].every((c) =>
         base.migrations.some((m) => m.new_sqlite_classes?.includes(c)),
@@ -213,7 +215,8 @@ export async function composeDeployment(
       overlay &&
         Object.keys(overlay).every((k) =>
           ["compatibility_flags", "durable_objects", "migrations", "containers"].includes(k),
-        ),
+        ) &&
+        canonicalJson(overlay.compatibility_flags) === canonicalJson(base.compatibility_flags),
       "invalid_container_overlay",
       3,
     );

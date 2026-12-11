@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { freeInfrastructurePolicy } from "fortipi-contract";
+import { canonicalWorkerCompatibility } from "../../scripts/compatibility.ts";
 import type * as D from "../../src/boundary/dto.js";
 import type { TestRecipient } from "./fixtures/recipients.js";
 import type { FixtureControl } from "./fixtures/worker.js";
@@ -62,6 +63,7 @@ export async function harness<T extends FixtureControl = FixtureControl>(
 ) {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-control-"));
   const configPath = join(directory, "wrangler.json");
+  const compatibility = await canonicalWorkerCompatibility();
   const alias = Object.fromEntries(
     [
       "fortipi-contract",
@@ -83,8 +85,8 @@ export async function harness<T extends FixtureControl = FixtureControl>(
           )
         : resolve(options.fixturePath ?? "apps/worker/test/control/fixtures/worker.ts"),
       ...(process.env.FORTIPI_CONTROL_TEST_SOURCE ? { alias } : {}),
-      compatibility_date: "2026-11-10",
-      compatibility_flags: ["nodejs_compat", "enable_request_signal", "request_signal_passthrough"],
+      compatibility_date: compatibility.date,
+      compatibility_flags: compatibility.flags,
       vars: {
         FORTIPI_ADMIN_TOKEN: bootstrap,
         ...(options.modelAuthKey === null

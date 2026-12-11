@@ -1182,17 +1182,64 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
               identity: { sourceCommit: source, candidateSha256: hash },
               observation: compatibilityDetail(report, compatibilityBytes, hash),
             }
-          : cf || npm
+          : claim === "live-infrastructure-discovery"
             ? {
-                schemaVersion: 1,
-                kind: cf ? "cloudflare" : "npm",
-                checkedAt: new Date(now - 2000).toISOString(),
-                checks: cf ? cloudflareAccessChecks : npmAccessChecks,
-                ...(cf
-                  ? { accountBindingSha256: freeDecision.accountBindingSha256 }
-                  : { scope: c.scope }),
+                id: claim,
+                outcome: "pass",
+                identity: { candidateSha256: hash },
+                observation: {
+                  providerDeploymentId: deployment?.deploymentId,
+                  logicalApplicationId: "c".repeat(64),
+                  authenticatedRuntimeConfigSha256: deployment?.runtimeConfigSha256,
+                },
               }
-            : {};
+            : claim === "public-clients"
+              ? {
+                  id: claim,
+                  outcome: "pass",
+                  identity: { candidateSha256: hash },
+                  observation: {
+                    clients: [
+                      {
+                        id: "websocket-security",
+                        observation: {
+                          offeredExtension: "permessage-deflate",
+                          status: 101,
+                          negotiatedExtension: false,
+                          malformedRsv1PingRejected: true,
+                          closeCode: 1002,
+                          pongObserved: false,
+                          candidateSha256: hash,
+                          runtimeConfigSha256: deployment?.runtimeConfigSha256,
+                          providerDeploymentId: deployment?.deploymentId,
+                          logicalApplicationId: "c".repeat(64),
+                        },
+                      },
+                      {
+                        id: "live-installed-node",
+                        observation: { correlatedCommittedMessages: true },
+                      },
+                      {
+                        id: "installed-browser",
+                        observation: {
+                          nativeWebSockets: 1,
+                          revocation: { normalBrowserTransport: true },
+                        },
+                      },
+                    ],
+                  },
+                }
+              : cf || npm
+                ? {
+                    schemaVersion: 1,
+                    kind: cf ? "cloudflare" : "npm",
+                    checkedAt: new Date(now - 2000).toISOString(),
+                    checks: cf ? cloudflareAccessChecks : npmAccessChecks,
+                    ...(cf
+                      ? { accountBindingSha256: freeDecision.accountBindingSha256 }
+                      : { scope: c.scope }),
+                  }
+                : {};
       if (claim === "compatibility-review") await mkdir(resolve(path, "claims"));
       await writeFile(
         resolve(
@@ -1418,6 +1465,75 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
         packets.set(proof.artifact.artifactId, originalPacket);
         await writeFile(gatePath, originalBytes);
         await omitted.close();
+      }
+    }
+
+    // Authenticated evidence remains insufficient when the structured WebSocket
+    // observation does not prove the required protocol behavior and identities.
+    {
+      const proof = proofs.find((p) => p.receipt.kind === "live");
+      assert.ok(proof);
+      const receipt = proof.receipt,
+        originalDigest = proof.artifact.artifactDigest,
+        originalPacket = packets.get(proof.artifact.artifactId);
+      assert.ok(originalPacket);
+      const claimPath = resolve(proof.directory, "public-clients.json"),
+        gatePath = resolve(proof.directory, "gate.json"),
+        originalClaim = await readFile(claimPath),
+        originalGate = await readFile(gatePath);
+      const mutations: [string, RegExp][] = [
+        ["closeCode", /Malformed RSV1 Ping was not rejected/],
+        ["candidateSha256", /WebSocket proof candidate identity differs/],
+        ["runtimeConfigSha256", /WebSocket proof runtime configuration differs/],
+        ["providerDeploymentId", /WebSocket proof provider deployment differs/],
+        ["logicalApplicationId", /WebSocket proof logical application identity differs/],
+      ];
+      for (const [field, message] of mutations) {
+        const claim = JSON.parse(originalClaim.toString()) as {
+          observation: { clients: { id: string; observation: Record<string, unknown> }[] };
+        };
+        const security = claim.observation.clients.find(
+          (client) => client.id === "websocket-security",
+        );
+        assert.ok(security);
+        security.observation[field] = field === "closeCode" ? 1000 : "f".repeat(64);
+        await writeFile(claimPath, `${canonicalJson(claim)}\n`);
+        const updatedFiles: GateReceipt["files"] = (await inventory(proof.directory)).filter(
+          (file) => file.path !== "gate.json",
+        );
+        const updatedResult = updatedFiles.find((file) => file.path === "public-clients.json");
+        assert.ok(updatedResult);
+        proof.receipt = {
+          ...receipt,
+          files: updatedFiles,
+          claims: receipt.claims.map((entry) =>
+            entry.id === "public-clients" ? { ...entry, result: updatedResult } : entry,
+          ),
+        };
+        await saveJson(gatePath, proof.receipt, false);
+        const altered = await directoryArchive(proof.directory);
+        packets.set(proof.artifact.artifactId, altered);
+        proof.artifact.artifactDigest = `sha256:${sha256(altered.bytes)}`;
+        try {
+          await assert.rejects(
+            verifyReleaseGates(
+              c,
+              hash,
+              candidateRef,
+              proofs,
+              githubRequest(undefined, server.transport),
+              now,
+            ),
+            message,
+          );
+        } finally {
+          proof.receipt = receipt;
+          proof.artifact.artifactDigest = originalDigest;
+          packets.set(proof.artifact.artifactId, originalPacket);
+          await writeFile(claimPath, originalClaim);
+          await writeFile(gatePath, originalGate);
+          await altered.close();
+        }
       }
     }
 

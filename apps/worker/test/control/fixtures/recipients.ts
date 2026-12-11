@@ -94,6 +94,7 @@ export class TestRecipient extends DurableObject<RecipientEnv> {
       hasBearer: request.headers.has("Authorization"),
       hasCookie: request.headers.has("Cookie"),
       hasProtocol: request.headers.has("Sec-WebSocket-Protocol"),
+      hasExtensions: request.headers.has("Sec-WebSocket-Extensions"),
       hasConnectionId: request.headers.has("X-Fortipi-Connection-Id"),
       registration,
     };

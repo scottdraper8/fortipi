@@ -16,6 +16,7 @@ import {
   offlineWranglerEnvironment,
   verifyOfflineWranglerAuth,
 } from "../../../../tests/clients/offline-wrangler.ts";
+import { canonicalWorkerCompatibility } from "../../scripts/compatibility.ts";
 import { startupMarker } from "../agent/owned-process-group.ts";
 import {
   armProcessBarrier,
@@ -103,6 +104,7 @@ export async function start(options: RuntimeOptions = {}) {
   const admin = `local-${randomUUID()}-${randomUUID()}`;
   const configPath = join(directory, "wrangler.json");
   const storage = join(directory, "state");
+  const compatibility = await canonicalWorkerCompatibility();
   const policy = structuredClone(freeInfrastructurePolicy);
   if (options.testBounds)
     for (const [name, value] of Object.entries(options.testBounds)) {
@@ -133,8 +135,8 @@ export async function start(options: RuntimeOptions = {}) {
     JSON.stringify({
       name: "fortipi-evidence-local",
       main: options.main ?? join(repository, "apps/worker/test/integration/fixture-worker.ts"),
-      compatibility_date: "2026-11-10",
-      compatibility_flags: ["nodejs_compat", "enable_request_signal", "request_signal_passthrough"],
+      compatibility_date: compatibility.date,
+      compatibility_flags: compatibility.flags,
       ...(options.sourceLoader ? { worker_loaders: [{ binding: "LOADER" }] } : {}),
       vars: {
         FORTIPI_EVIDENCE_SOURCE_TIME: Date.now(),

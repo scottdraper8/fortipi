@@ -14,6 +14,7 @@ import {
   verifySourceKit,
 } from "../../../scripts/image-source-distribution.ts";
 import { mesonPin, verifyMeson } from "../../../tools/unstale/provision-meson.ts";
+import { canonicalWorkerCompatibility } from "../scripts/compatibility.ts";
 import { prepareLocalImageHarness } from "../test/backends/local-image-harness.ts";
 import { assertResolved, dynamicSymbols } from "./elf-compatibility.ts";
 import { sha256 } from "./fuse-security.ts";
@@ -348,6 +349,7 @@ export async function proveLibraryReplacement(
       image.imageId,
       "Local base tag differs from imported canonical image",
     );
+    const workerCompatibility = await canonicalWorkerCompatibility();
     const runFixture = async (
       id: string,
       manifestDigest: string,
@@ -373,12 +375,8 @@ export async function proveLibraryReplacement(
             config: {
               name: `fortipi-lgpl-${name}`,
               main: resolve(repository, "apps/worker/test/backends/runtime-worker.ts"),
-              compatibility_date: "2026-11-10",
-              compatibility_flags: [
-                "nodejs_compat",
-                "enable_request_signal",
-                "request_signal_passthrough",
-              ],
+              compatibility_date: workerCompatibility.date,
+              compatibility_flags: workerCompatibility.flags,
               durable_objects: {
                 bindings: [
                   { name: "WORKSPACES", class_name: "BackendProbe" },

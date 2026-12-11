@@ -95,6 +95,11 @@ test("opaque client stream routes once with atomic registration and sanitized ca
     assert.equal(seen.query, "", "ticket query must never reach the Agent recipient");
     assert.equal(seen.path, "/v1/stream");
     assert.equal(seen.method, "GET");
+    assert.equal(
+      seen.hasExtensions,
+      false,
+      "Public WebSocket extensions must not reach the Agent Session",
+    );
     const identity = JSON.parse(seen.socket);
     const canonical = JSON.parse(seen.context);
     assert.deepEqual(identity.resources, resources());
@@ -141,6 +146,7 @@ test("opaque client stream routes once with atomic registration and sanitized ca
         "X-Fortipi-Socket": '{"resources":{"agentIds":["other"]}}',
         "X-Fortipi-Context": '{"principalId":"spoof"}',
         "X-Fortipi-Connection-Id": "spoof",
+        "Sec-WebSocket-Extensions": "permessage-deflate",
       },
     });
     assert.equal(response.status, 503);
@@ -150,6 +156,7 @@ test("opaque client stream routes once with atomic registration and sanitized ca
       failedAudit.hasBearer ||
         failedAudit.hasCookie ||
         failedAudit.hasProtocol ||
+        failedAudit.hasExtensions ||
         failedAudit.hasConnectionId,
       false,
     );
