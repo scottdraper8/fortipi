@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "9f219245bda9ce22ad3f69ec1bccfd76b8f347c3",
+        "commit": "7b3466d13856a59510d5c52c7138e1214b6a4f29",
         "version": "1.9.1",
         "paths": {
           "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
           "packages/ai": "b3e343dee1e418c4d13227c7bb929160838aa8decd15681e3235c11b28e8891b",
           "packages/chord": "635e47ae22b8ba81e462299981ec6d75534dd28045556b356bea1cba8e292684",
-          "packages/codemode": "9b193dbade2cf293c949e7ffdb8f92148b22a0b8586376e6ca303bba1a7477f2",
-          "packages/durable": "9967a464ad26e3aa848fa7fb63630f35ff52a3e0dde99c7aef779ccd6f9f4ddf",
+          "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
+          "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
           "packages/env": "0173a208b78fc8097873fc52069bc4c25a91985ff80efc34a7816e4810f36828",
           "packages/mcp": "794deba3ec7b1979ee4378d0010d8ddad62e781257e71f6a8131bd97ebb7f475",
           "packages/schema": "3baa8112937f4f875b9a310180d3154cc4b3d398270416e8dec66d1f683bb6ac",
@@ -135,7 +135,7 @@
           "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
           "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
         },
-        "sha256": "2bb30e53a3f8269cb6159bbc6f530da5bbe2109c7c3fb0647bf9e65351cfafae"
+        "sha256": "217009a6c93aa0f5f7c1e09faf21a5c29e56e779776c4880044135ad8eaa0a31"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T12:16:15.380Z",
-      "reviewNote": "Reviewed 82edea44..9f219245 across all 122 linear commits and 1,462 files. The v1.9.1 tag is 85d8aa11 after 20 commits/92 files; 102 later commits/1,397 files remain unreleased despite manifests still reporting 1.9.1. Watched movement is Chord page/plugin bundling, pi-env path/search hardening, pi-mcp teardown, pi-tui rendering performance and release metadata. Durable source; Chord context/SQLite; AI model/provider-auth; schema, codemode and telemetry source; and FortiPi's imported TUI exports are unchanged. Durable's manifest only advances its exact internal cohort. Agents 0.34.0 peers require Pi/Chord ~1.6.0. Retain exact 1.6.0 pins and real PiHarness; no replay, cancellation, SQLite, recovery, provider-auth, schema or security fix requires adoption."
+      "reviewedAt": "2026-12-11T14:06:17.745Z",
+      "reviewNote": "Reviewed 9f219245..7b3466d1 across all 15 commits and 134 files. Shared-package changes add pending dynamic tool namespaces to Codemode and Durable, advancing pi.tool v4 to v5 and the code-mode module v2 to v3; remaining movement is P4 Radius, mcp.json, process-watchdog and UI work. FortiPi has three static registered tools, no pending namespaces, no Codemode extension and no P4/MCP runtime. Pi AI, Chord, schema, telemetry, TUI, agent, env, MCP package, Durable storage/scheduler/session and SQLite trees are unchanged. The head is unreleased source after v1.9.1 and Agents 0.34.0 peers require Pi/Chord ~1.6.0. Retain exact Pi/Chord 1.6.0; future namespace adoption requires collision, authorization, bounded-wait, checkpoint-migration and deployed recovery qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "af31bb339e1f9fbe12581160fcde973991ff8f36",
+        "commit": "ace5dc390318466bcf08ca82666ac564a7f034c9",
         "version": "4.173.1",
         "paths": {
-          "packages/wrangler": "8409c8a046cbef7a4d72136e8ec9df4b7cad7eb940c1039af85745ea57ac09d9",
+          "packages/wrangler": "6ddec4622f587a9040442210c1bfb692075357796c578e4c7561821c24307a43",
           "packages/wrangler/package.json": "f7446eea30644266ed88c60b2aa8da49003a4bd6f3353e57e4105cc1bcee3f52"
         },
-        "sha256": "be18de0ab648d600cfe145d46a921fb44e52646d8c6d1e977d8f9ae502c31568"
+        "sha256": "45a9dd3599f9d0f292a775cb27c942cf8683559848f8f94441aba4503863f58b"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-10T19:36:53.047Z",
-      "reviewNote": "Reviewed 1bb71d0e..af31bb33 across 2 commits and 42 files. Wrangler 4.173.1 publishes previously reviewed Local Explorer, nested RPC, refused-loopback socket, config-typing and repeated cf-banner behavior; af31bb33 is post-tag unreleased local Stream simulation. No deploy, image, secret or login fix requires adoption. The published cohort retains advisory-affected Undici 8.13.1 and partial workerd 1.20261208.1. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 and the reviewed patch."
+      "reviewedAt": "2026-12-11T14:31:16.016Z",
+      "reviewNote": "Reviewed af31bb33..ace5dc39 across all 15 commits. Post-4.173.1 unreleased movement warns but still uploads empty secret stdin, bumps workerd/workers-types to 20261209.1, forwards plugin onHibernate, fixes Vite error serialization, asset hash lookup, Miniflare email validation, Access redirect host recognition and workers-utils glob matching, updates repository pnpm tooling, documents remote Agent Tracing test prerequisites and adds a Miniflare-only local KV metadata endpoint. FortiPi now requires a non-terminal pipe and rejects empty/whitespace, invalid, oversized, interrupted, timed-out or cancelled non-interactive secret input before Wrangler; it uses bounded copied buffers, removes inherited secret stdin and clears owned bytes. Retain Wrangler 4.172.1: deployed modules/config and auth origins are closed, Vite/Vitest/assets/email paths are unreachable, and workerd 20261209.1 still lacks the complete GHSA-6gc6 fix set. The accepted module-glob performance and Access-host limitations require re-review if user-controlled rules or auth-domain forwarding are introduced."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -285,15 +285,15 @@
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
         "worker": "e3159cae341c0ad973068bd45d700bd8ffd08ab2",
-        "packages": "127430132c7e31b56e6053972bb96feafba37dfc"
+        "packages": "aef3e782659aae6d3676e5831b207d1b83b41111"
       }
     },
-    "cohortSha256": "446a7770fa15f9820470a2044fbf8d7f01da48275d4ba6ca2f93f0f3bc19c919",
+    "cohortSha256": "aa104427f5b2f50d9af800dfcdd770d110c916e90bb1db7bf44d7a3d2c31a1f7",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T12:16:15.380Z",
+        "basisReviewedAt": "2026-12-11T14:06:17.745Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed 82edea44..9f219245: Durable, Chord context/SQLite, AI provider/auth, schema, codemode, telemetry and imported TUI APIs are unchanged; later page/plugin, env, MCP and rendering changes are not adopted. Provider auth, schema, replay/idempotency, SQLite recovery, cancellation and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed 9f219245..7b3466d1: pending dynamic namespaces and pi.tool v5 are unreleased and not adopted; FortiPi's static tools and Durable storage/SQLite/session surfaces are unchanged. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-10T19:36:53.047Z",
+        "basisReviewedAt": "2026-12-11T14:31:16.016Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -392,7 +392,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. Reviewed 1bb71d0e..af31bb33: 4.173.1 publishes prior Local Explorer, nested-RPC, loopback, typing and repeated-banner behavior; af31bb33 is post-tag local Stream simulation. No deploy/image/secret/login fix requires adoption; 4.173.1 retains advisory-affected Undici 8.13.1. Archive, patch, advisory and deployed-runtime qualification remain separate gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. Reviewed af31bb33..ace5dc39: unreleased empty-secret, plugin, utility and repository-tool changes do not justify cohort adoption. FortiPi independently rejects unsafe non-interactive secret input; module rules and login origins stay closed. Glob performance, Access-host recognition, archive/patch/advisory status and exact deployed-runtime behavior remain separate gates; workerd 20261209.1 is still an incomplete Cap'n Proto security release."
       }
     }
   }

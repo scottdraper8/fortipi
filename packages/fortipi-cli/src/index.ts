@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import type { OperationRequest, ProviderAuthDelete } from "fortipi-contract";
 import { AdminClient } from "./admin.js";
 import { argv, help, integer, required } from "./argv.js";
@@ -14,6 +15,7 @@ import { installationId, loginAndIngest } from "./model-auth.js";
 import { localModels, selectModel } from "./models.js";
 import { loadProfile, profilePath, profileRoot, protectDirectory } from "./profiles.js";
 import type { CommandOperation, CommandResult, ModelListing } from "./results.js";
+import { readSecretInput } from "./secret-input.js";
 import { ensureModelAuthKey, guidedSetup } from "./setup.js";
 import { launchTui } from "./tui.js";
 import { type WranglerPort, wrangler } from "./wrangler.js";
@@ -40,6 +42,8 @@ export interface CommandContext {
   transport?: typeof fetch;
   wrangler?: WranglerPort;
   interaction?: CliInteraction;
+  /** Controlled adapter for bounded non-interactive secret input. */
+  secretInput?: Readable;
 }
 export async function runCommand(input: string[], context: CommandContext): Promise<CommandResult> {
   const args = argv(input);
@@ -236,14 +240,31 @@ export async function runCommand(input: string[], context: CommandContext): Prom
         "secret_input_required",
         3,
       );
-      await port.run({
+      const request = {
         args: ["secret", "put", name, "--config", resolve(get("directory"), "wrangler.json")],
         cwd: resolve(get("directory")),
-        ...(args.options["secret-stdin"] ? { inheritInput: true } : { terminal: true }),
         deploymentAuth: true,
         signal: context.signal,
         timeoutMs,
-      });
+      };
+      if (!args.options["secret-stdin"]) {
+        await port.run({ ...request, terminal: true });
+      } else {
+        let secret: Buffer | undefined;
+        try {
+          const secretInput = context.secretInput ?? process.stdin;
+          check(
+            !(secretInput as Readable & { isTTY?: boolean }).isTTY,
+            "secret_stdin_requires_pipe",
+            3,
+          );
+          secret = await readSecretInput(secretInput, context.signal, timeoutMs);
+          check(!context.signal.aborted, "cancelled", 130);
+          await port.run({ ...request, input: secret });
+        } finally {
+          secret?.fill(0);
+        }
+      }
       return { state: "binding_secret_uploaded", rolloutEvidence: "must-be-renewed" };
     }
     case "models login": {

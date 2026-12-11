@@ -527,9 +527,27 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          // Import only after substitution, so no default adapter spawn can run Wrangler.
          const { wrangler } = await import(${JSON.stringify(new URL("../dist/wrangler.js", import.meta.url).href)});
          const config = cwd + '/private-argv-canary.json';
+         const cancelledInput = Buffer.from('private-cancelled-stdin-canary');
+         const nativeBufferFrom = Buffer.from;
+         let ownedInput, cancelledFailure;
+         Buffer.from = function(value, ...rest) {
+           const copy = Reflect.apply(nativeBufferFrom, Buffer, [value, ...rest]);
+           if (value === cancelledInput) ownedInput = copy;
+           return copy;
+         };
+         try {
+           await wrangler.run({ args: ['secret', 'put', 'FORTIPI_ADMIN_TOKEN', '--config', config],
+             cwd, deploymentAuth: true, input: cancelledInput, signal: AbortSignal.abort() });
+         } catch (error) { cancelledFailure = error; }
+         finally { Buffer.from = nativeBufferFrom; }
+         assert.ok(cancelledFailure instanceof CliError);
+         assert.equal(cancelledFailure.code, 'wrangler_cancelled_or_timed_out');
+         assert.equal(launched, 0);
+         assert.ok(Buffer.isBuffer(ownedInput) && ownedInput.every(value => value === 0));
+         cancelledInput.fill(0);
          const requests = [
            { args: ['secret', 'put', 'FORTIPI_ADMIN_TOKEN', '--config', config],
-             cwd, deploymentAuth: true, input: 'private-stdin-canary', timeoutMs: 10000 },
+             cwd, deploymentAuth: true, input: Buffer.from('private-stdin-canary'), timeoutMs: 10000 },
            { args: ['deploy', '--config', config], cwd, deploymentAuth: true,
              timeoutMs: 10000 },
          ];
@@ -543,7 +561,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
              request.outputFile = '/synthetic-mutated-output';
              request.deploymentAuth = false;
              request.terminal = true;
-             request.inheritInput = true;
+             if (Buffer.isBuffer(request.input)) request.input.fill(0);
              request.input = 'mutated-input';
              request.timeoutMs = 1;
              request.signal = AbortSignal.abort();
@@ -1063,17 +1081,15 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
      import { syncBuiltinESMExports } from 'node:module';
      import { mock } from 'node:test';
      import { CliError, errorDiagnostic } from ${JSON.stringify(new URL("../dist/errors.js", import.meta.url).href)};
-     const originalSpawn = childProcess.spawn, outcomes = [], closes = [], inputErrors = [false, false];
+     const originalSpawn = childProcess.spawn, outcomes = [], closes = [], inputErrors = [false];
      let launched = 0;
      mock.method(childProcess, 'spawn', (command, args, options) => {
        const index = launched++;
-       assert.ok(index < 2);
+       assert.equal(index, 0);
        assert.equal(command, process.execPath);
        assert.ok(args[0].replaceAll(String.fromCharCode(92), '/').endsWith('/wrangler/bin/wrangler.js'));
        assert.equal(args[1], 'deploy');
-       const program = index === 0
-         ? "process.stdout.write(Buffer.alloc(1048577, 120)); setInterval(() => {}, 1000);"
-         : "setInterval(() => {}, 1000);";
+       const program = "process.stdout.write(Buffer.alloc(1048577, 120)); setInterval(() => {}, 1000);";
        const child = originalSpawn(command, ['--input-type=module', '-e', program], options);
        child.stdin.once('error', () => { inputErrors[index] = true; });
        child.once('close', (code, signal) => closes.push([code, signal]));
@@ -1087,13 +1103,15 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
          try { await wrangler.run({ args: ['deploy', '--config', ${JSON.stringify(join(root, "wrangler.json"))}], cwd: ${JSON.stringify(root)}, signal }); }
          catch (error) { failure = error; }
          assert.ok(failure instanceof CliError);
-         assert.equal(failure.exitCode, 1);
+         assert.equal(failure.exitCode, signal ? 130 : 1);
          assert.equal(errorDiagnostic(failure), failure.code);
-         outcomes.push(JSON.parse(errorDiagnostic(failure, true)).error);
+         const diagnostic = errorDiagnostic(failure, true);
+         try { outcomes.push(JSON.parse(diagnostic).error); }
+         catch { outcomes.push({ code: diagnostic }); }
        }
      } finally { mock.restoreAll(); syncBuiltinESMExports(); }
-     assert.equal(launched, 2);
-     assert.equal(closes.length, 2);
+     assert.equal(launched, 1);
+     assert.equal(closes.length, 1);
      console.log(JSON.stringify({ outcomes, closes, inputErrors }));`,
     ],
     { env: { PATH: "/synthetic-no-tools" }, timeout: 10000 },
@@ -1101,7 +1119,7 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
   const limited = JSON.parse(limits.stdout) as {
     outcomes: {
       code: string;
-      wrangler: {
+      wrangler?: {
         operation: string;
         boundary: string;
         exitCode: number | null;
@@ -1116,15 +1134,16 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
   };
   assert.equal(limits.stderr, "");
   assert.equal(limited.outcomes.length, 2);
-  assert.equal(limited.closes.length, 2);
-  for (const [index, error] of limited.outcomes.entries()) {
-    assert.equal(error.code, index === 0 ? code : "wrangler_cancelled_or_timed_out");
-    assert.equal(error.wrangler.operation, "deploy");
-    assert.equal(error.wrangler.boundary, "close");
-    assert.equal(error.wrangler.exitCode, limited.closes[index]?.[0]);
-    assert.equal(error.wrangler.signal, limited.closes[index]?.[1]);
-    assert.equal(error.wrangler.aborted, index === 1);
-    assert.equal(error.wrangler.outputLimit, index === 0);
-    assert.equal(error.wrangler.inputFailed, limited.inputErrors[index]);
-  }
+  assert.equal(limited.closes.length, 1);
+  const oversized = limited.outcomes[0];
+  assert.ok(oversized?.wrangler);
+  assert.equal(oversized.code, code);
+  assert.equal(oversized.wrangler.operation, "deploy");
+  assert.equal(oversized.wrangler.boundary, "close");
+  assert.equal(oversized.wrangler.exitCode, limited.closes[0]?.[0]);
+  assert.equal(oversized.wrangler.signal, limited.closes[0]?.[1]);
+  assert.equal(oversized.wrangler.aborted, false);
+  assert.equal(oversized.wrangler.outputLimit, true);
+  assert.equal(oversized.wrangler.inputFailed, limited.inputErrors[0]);
+  assert.deepEqual(limited.outcomes[1], { code: "wrangler_cancelled_or_timed_out" });
 });
