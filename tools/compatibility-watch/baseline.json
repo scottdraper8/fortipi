@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "cd63ef16aa2293824d6428635252fe03d79f4959",
+        "commit": "ddae3d4d00d1dc912275fd6a2f7daa1962fe808a",
         "version": "1.9.1",
         "paths": {
           "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
-          "packages/ai": "9d623d279036c00f969a339903b9ec073023d7bbafbee5e2f26ab62d8c24e805",
+          "packages/ai": "95035e03c573ad771f1d60d3f02254e34b8c795fa8cdc2b7ca6ca84f1aaf6e10",
           "packages/chord": "635e47ae22b8ba81e462299981ec6d75534dd28045556b356bea1cba8e292684",
           "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
           "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
-          "packages/env": "0173a208b78fc8097873fc52069bc4c25a91985ff80efc34a7816e4810f36828",
+          "packages/env": "73780492a8ba5d94b18c0dd52683fd84de1ceede307dbb90d6bf42ec0acc3bbb",
           "packages/mcp": "794deba3ec7b1979ee4378d0010d8ddad62e781257e71f6a8131bd97ebb7f475",
           "packages/schema": "3baa8112937f4f875b9a310180d3154cc4b3d398270416e8dec66d1f683bb6ac",
           "packages/telemetry": "7ff34781ab94cd7061a68dc0af940c4a3c31e122871bef38851e694f3e92a1c4",
           "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
           "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
         },
-        "sha256": "df6677335a8c6f42949f40cbe8db14c858937b4e07e5ac612a3f99eafa3d1116"
+        "sha256": "25f118d7ee22b92e2c8cbf94e4c6996a7cdf58ae9b86396b170006d5cf4dcfb9"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T16:29:03.861Z",
-      "reviewNote": "Reviewed 7b3466d1..cd63ef16 across all 28 commits. Twenty-seven commits are P4 test/API refactors plus one pi-ai Anthropic OAuth option; the final commit adds P4 prompt templates. The pi-ai option defaults to prior Claude Code tool-name canonicalization and does not alter OAuth credentials, headers or identity. Exact 1.6.0 canonicalizes only recognized built-in names; FortiPi registers only fortipi_context, fortipi_dispatch and fortipi_subagent, which remain unchanged on the OAuth wire, and has no P4 tool allowlist. Chord, Durable, storage, scheduler and Agents integration are unchanged. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; consider disabling canonicalization only in a future qualified release if FortiPi adds colliding built-in tool names."
+      "reviewedAt": "2026-12-11T19:19:17.693Z",
+      "reviewNote": "Reviewed cd63ef16..ddae3d4d across all 32 commits. Twenty-nine commits are P4 application/test/UI work. Coding-agent fixes stale model naming after model switches but FortiPi does not consume that package. Shared watched changes are limited to pi-ai test teardown and pi-env kept-terminal ordering: the env daemon now registers a terminal before emitting started/attached so immediate input is not dropped, with test/changelog updates. FortiPi has no pi-env dependency or import and uses its own executor/node-pty boundaries; Pi AI runtime, Chord, Durable storage/scheduler/session, schema, codemode, telemetry and TUI are unchanged. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; no provider, durable-loop, terminal or recovery change is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
