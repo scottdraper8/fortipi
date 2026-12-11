@@ -317,6 +317,7 @@ export const wrangler: WranglerPort = {
           else {
             const error = new CliError(
               signal.aborted ? "wrangler_cancelled_or_timed_out" : "wrangler_failed_or_uncertain",
+              signal.aborted ? 130 : 1,
             );
             try {
               attachWranglerFailure(error, {

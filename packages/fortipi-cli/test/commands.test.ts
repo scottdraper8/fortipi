@@ -1081,37 +1081,40 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
      import { syncBuiltinESMExports } from 'node:module';
      import { mock } from 'node:test';
      import { CliError, errorDiagnostic } from ${JSON.stringify(new URL("../dist/errors.js", import.meta.url).href)};
-     const originalSpawn = childProcess.spawn, outcomes = [], closes = [], inputErrors = [false];
-     let launched = 0;
+     const originalSpawn = childProcess.spawn, outcomes = [], closes = [], inputErrors = [false, false];
+     let launched = 0, activeController;
      mock.method(childProcess, 'spawn', (command, args, options) => {
        const index = launched++;
-       assert.equal(index, 0);
+       assert.ok(index < 2);
        assert.equal(command, process.execPath);
        assert.ok(args[0].replaceAll(String.fromCharCode(92), '/').endsWith('/wrangler/bin/wrangler.js'));
        assert.equal(args[1], 'deploy');
-       const program = "process.stdout.write(Buffer.alloc(1048577, 120)); setInterval(() => {}, 1000);";
+       const program = index === 0
+         ? "process.stdout.write(Buffer.alloc(1048577, 120)); setInterval(() => {}, 1000);"
+         : "setInterval(() => {}, 1000);";
        const child = originalSpawn(command, ['--input-type=module', '-e', program], options);
        child.stdin.once('error', () => { inputErrors[index] = true; });
        child.once('close', (code, signal) => closes.push([code, signal]));
+       if (index === 1) queueMicrotask(() => activeController.abort());
        return child;
      });
      syncBuiltinESMExports();
      try {
        const { wrangler } = await import(${JSON.stringify(new URL("../dist/wrangler.js", import.meta.url).href)});
-       for (const signal of [undefined, AbortSignal.abort()]) {
+       for (const index of [0, 1]) {
          let failure;
-         try { await wrangler.run({ args: ['deploy', '--config', ${JSON.stringify(join(root, "wrangler.json"))}], cwd: ${JSON.stringify(root)}, signal }); }
+         const controller = index === 1 ? new AbortController() : undefined;
+         activeController = controller;
+         try { await wrangler.run({ args: ['deploy', '--config', ${JSON.stringify(join(root, "wrangler.json"))}], cwd: ${JSON.stringify(root)}, ...(controller ? { signal: controller.signal } : {}) }); }
          catch (error) { failure = error; }
          assert.ok(failure instanceof CliError);
-         assert.equal(failure.exitCode, signal ? 130 : 1);
+         assert.equal(failure.exitCode, index === 1 ? 130 : 1);
          assert.equal(errorDiagnostic(failure), failure.code);
-         const diagnostic = errorDiagnostic(failure, true);
-         try { outcomes.push(JSON.parse(diagnostic).error); }
-         catch { outcomes.push({ code: diagnostic }); }
+         outcomes.push(JSON.parse(errorDiagnostic(failure, true)).error);
        }
      } finally { mock.restoreAll(); syncBuiltinESMExports(); }
-     assert.equal(launched, 1);
-     assert.equal(closes.length, 1);
+     assert.equal(launched, 2);
+     assert.equal(closes.length, 2);
      console.log(JSON.stringify({ outcomes, closes, inputErrors }));`,
     ],
     { env: { PATH: "/synthetic-no-tools" }, timeout: 10000 },
@@ -1134,16 +1137,16 @@ test("actual pinned Wrangler is externally resolved; child role environments exc
   };
   assert.equal(limits.stderr, "");
   assert.equal(limited.outcomes.length, 2);
-  assert.equal(limited.closes.length, 1);
-  const oversized = limited.outcomes[0];
-  assert.ok(oversized?.wrangler);
-  assert.equal(oversized.code, code);
-  assert.equal(oversized.wrangler.operation, "deploy");
-  assert.equal(oversized.wrangler.boundary, "close");
-  assert.equal(oversized.wrangler.exitCode, limited.closes[0]?.[0]);
-  assert.equal(oversized.wrangler.signal, limited.closes[0]?.[1]);
-  assert.equal(oversized.wrangler.aborted, false);
-  assert.equal(oversized.wrangler.outputLimit, true);
-  assert.equal(oversized.wrangler.inputFailed, limited.inputErrors[0]);
-  assert.deepEqual(limited.outcomes[1], { code: "wrangler_cancelled_or_timed_out" });
+  assert.equal(limited.closes.length, 2);
+  for (const [index, error] of limited.outcomes.entries()) {
+    assert.ok(error.wrangler);
+    assert.equal(error.code, index === 0 ? code : "wrangler_cancelled_or_timed_out");
+    assert.equal(error.wrangler.operation, "deploy");
+    assert.equal(error.wrangler.boundary, "close");
+    assert.equal(error.wrangler.exitCode, limited.closes[index]?.[0]);
+    assert.equal(error.wrangler.signal, limited.closes[index]?.[1]);
+    assert.equal(error.wrangler.aborted, index === 1);
+    assert.equal(error.wrangler.outputLimit, index === 0);
+    assert.equal(error.wrangler.inputFailed, limited.inputErrors[index]);
+  }
 });
