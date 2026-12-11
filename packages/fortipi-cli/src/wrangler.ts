@@ -17,8 +17,7 @@ export interface WranglerRequest {
   cwd: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-  input?: string;
-  inheritInput?: boolean;
+  input?: string | Buffer;
   terminal?: boolean;
   deploymentAuth?: boolean;
   outputFile?: string;
@@ -197,20 +196,34 @@ export function wranglerEnvironment(request: WranglerRequest): NodeJS.ProcessEnv
 }
 export const wrangler: WranglerPort = {
   async run(request) {
-    const invocation: WranglerRequest = { ...request, args: [...request.args] };
+    const callerInput = request.input;
     check(
-      isAbsolute(invocation.cwd) && (!invocation.outputFile || isAbsolute(invocation.outputFile)),
-      "explicit_wrangler_paths_required",
+      callerInput === undefined || typeof callerInput === "string" || Buffer.isBuffer(callerInput),
+      "invalid_secret_input",
     );
-    assertWranglerCommand(invocation.args);
-    check(!(invocation.input !== undefined && invocation.terminal), "invalid_secret_input_mode");
-    const bin = await wranglerBin();
-    const signal = AbortSignal.any([
-      AbortSignal.timeout(invocation.timeoutMs ?? 120000),
-      ...(invocation.signal ? [invocation.signal] : []),
-    ]);
+    const invocation: WranglerRequest = {
+      ...request,
+      args: [...request.args],
+      ...(Buffer.isBuffer(callerInput) ? { input: Buffer.from(callerInput) } : {}),
+    };
+    const clearInput = () => {
+      if (Buffer.isBuffer(invocation.input)) invocation.input.fill(0);
+    };
     let operation: "secret-put" | "deploy" | null = null;
     try {
+      check(
+        isAbsolute(invocation.cwd) && (!invocation.outputFile || isAbsolute(invocation.outputFile)),
+        "explicit_wrangler_paths_required",
+      );
+      assertWranglerCommand(invocation.args);
+      check(!(invocation.input !== undefined && invocation.terminal), "invalid_secret_input_mode");
+      check(!invocation.signal?.aborted, "wrangler_cancelled_or_timed_out", 130);
+      const bin = await wranglerBin();
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(invocation.timeoutMs ?? 120000),
+        ...(invocation.signal ? [invocation.signal] : []),
+      ]);
+      check(!signal.aborted, "wrangler_cancelled_or_timed_out", 130);
       return await new Promise<string>((accept, reject) => {
         const args = [bin, ...invocation.args];
         try {
@@ -228,7 +241,7 @@ export const wrangler: WranglerPort = {
           env: wranglerEnvironment(invocation),
           stdio: invocation.terminal
             ? ["inherit", process.stderr, process.stderr]
-            : [invocation.inheritInput ? "inherit" : "pipe", "pipe", "pipe"],
+            : ["pipe", "pipe", "pipe"],
         });
         let startup: ReturnType<typeof collectWranglerStartupHelper> | undefined;
         try {
@@ -304,6 +317,7 @@ export const wrangler: WranglerPort = {
           else {
             const error = new CliError(
               signal.aborted ? "wrangler_cancelled_or_timed_out" : "wrangler_failed_or_uncertain",
+              signal.aborted ? 130 : 1,
             );
             try {
               attachWranglerFailure(error, {
@@ -354,6 +368,8 @@ export const wrangler: WranglerPort = {
         });
       } catch {}
       throw error;
+    } finally {
+      clearInput();
     }
   },
 };
