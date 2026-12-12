@@ -2020,6 +2020,21 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     wranglerMetadata,
   );
   assert.equal(deploymentFailureLine("unknown", child), null);
+  assert.equal(
+    JSON.parse(
+      deploymentFailureLine("provider-observation", child, undefined, undefined, "configuration") ??
+        "null",
+    ).checkpoint,
+    "configuration",
+  );
+  for (const checkpoint of [privateValue, "unknown", {}, null])
+    assert.equal(
+      JSON.parse(
+        deploymentFailureLine("provider-observation", child, undefined, undefined, checkpoint) ??
+          "null",
+      ).checkpoint,
+      undefined,
+    );
   for (const phase of ["load", "cli-receipt", "provider-observation", "identity-save"]) {
     const record = JSON.parse(deploymentFailureLine(phase, child) ?? "null");
     assert.equal(record.code, null);
@@ -2113,6 +2128,25 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
     id: versionId,
     metadata: { created_on: "2026-11-30T01:53:56Z" },
     resources: {
+      script: {
+        named_handlers: [
+          { name: "ControlPlane" },
+          { name: "AgentSession" },
+          { name: "WorkspaceObject" },
+          { name: "WorkspaceProxy" },
+        ],
+      },
+      script_runtime: {
+        compatibility_date: "2026-10-30",
+        compatibility_flags: ["nodejs_compat"],
+        migration_tag: "v1",
+        exports: Object.fromEntries(
+          ["ControlPlane", "AgentSession", "WorkspaceObject"].map((name) => [
+            name,
+            { type: "durable-object", storage: "sqlite", private: privateValue },
+          ]),
+        ),
+      },
       bindings: [
         { name: "AI", type: "ai", value: privateValue },
         { name: "FORTIPI_CONFIG", type: "json", json: privateValue },
@@ -2123,6 +2157,23 @@ test("receipt hashes and fixed freshness reject changed results, unavailable cla
   assert.ok(observedVersion.bindings);
   assert.equal(observedVersion.bindings.AI?.present, true);
   assert.equal(observedVersion.bindings.AI?.shapeKnown, true);
+  assert.deepEqual(observedVersion.handlers, {
+    ControlPlane: true,
+    AgentSession: true,
+    WorkspaceObject: true,
+    WorkspaceProxy: true,
+  });
+  assert.deepEqual(observedVersion.runtime, {
+    compatibilityDateKnown: true,
+    compatibilityFlagsKnown: true,
+    migrationTagKnown: true,
+    exports: Object.fromEntries(
+      ["ControlPlane", "AgentSession", "WorkspaceObject"].map((name) => [
+        name,
+        { durableObject: true, sqlite: true },
+      ]),
+    ),
+  });
   assert.equal(observedVersion.createdDuringReferenceWindow, true);
   assert.ok(!JSON.stringify(observedVersion).includes(privateValue));
   assert.deepEqual(

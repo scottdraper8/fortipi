@@ -20,6 +20,20 @@ const phases = [
   "identity-save",
 ] as const;
 export type DeploymentPhase = (typeof phases)[number];
+const providerObservationCheckpoints = [
+  "receipt",
+  "prepared",
+  "route",
+  "rollout",
+  "version",
+  "runtime",
+  "bindings",
+  "backend",
+  "health",
+  "configuration",
+  "identity",
+] as const;
+export type ProviderObservationCheckpoint = (typeof providerObservationCheckpoints)[number];
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const repository = "scottdraper8/fortipi";
 const repositoryId = 1453249080;
@@ -159,9 +173,15 @@ export function deploymentFailureLine(
   value: unknown,
   cliErrorCode?: unknown,
   wrangler?: unknown,
+  providerObservationCheckpoint?: unknown,
 ): string | null {
   if (!phases.some((known) => known === phase)) return null;
   const child = phase === "gate" || phase === "cli" ? data(value) : undefined;
+  const checkpoint = providerObservationCheckpoints.some(
+    (known) => known === providerObservationCheckpoint,
+  )
+    ? providerObservationCheckpoint
+    : null;
   return JSON.stringify({
     diagnostic: "deployment-operation-failure",
     phase,
@@ -171,6 +191,7 @@ export function deploymentFailureLine(
       child?.firstLimit === "deadline" || child?.firstLimit === "stdout" ? child.firstLimit : null,
     cliErrorCode: phase === "cli" ? deploymentCliCode(cliErrorCode) : null,
     wrangler: phase === "cli" ? wranglerFailureMetadata(cliErrorCode, wrangler) : null,
+    ...(phase === "provider-observation" && checkpoint ? { checkpoint } : {}),
   });
 }
 
@@ -188,6 +209,13 @@ interface EndpointObservation {
   single100Percent?: boolean | null;
   bindingsKnown?: boolean;
   bindings?: Record<string, { present: boolean | null; shapeKnown: boolean | null }>;
+  handlers?: Record<string, boolean | null>;
+  runtime?: {
+    compatibilityDateKnown: boolean;
+    compatibilityFlagsKnown: boolean;
+    migrationTagKnown: boolean;
+    exports: Record<string, { durableObject: boolean | null; sqlite: boolean | null }>;
+  };
   createdDuringReferenceWindow?: boolean | null;
 }
 const bindingTypes = {
@@ -265,16 +293,40 @@ export function deploymentEndpointObservation(
     };
   }
   const resources = data(result?.resources);
+  const script = data(resources?.script);
+  const namedHandlers = list(script?.named_handlers, 100)?.map(data);
+  const handlerNames = ["ControlPlane", "AgentSession", "WorkspaceObject", "WorkspaceProxy"];
+  const handlers = Object.fromEntries(
+    handlerNames.map((name) => [
+      name,
+      namedHandlers?.every((handler) => handler && typeof handler.name === "string")
+        ? namedHandlers.some((handler) => handler?.name === name)
+        : null,
+    ]),
+  );
+  const scriptRuntime = data(resources?.script_runtime);
+  const exportsValue = data(scriptRuntime?.exports);
+  const runtimeExports = Object.fromEntries(
+    ["ControlPlane", "AgentSession", "WorkspaceObject"].map((name) => {
+      const definition = data(exportsValue?.[name]);
+      return [
+        name,
+        {
+          durableObject: definition ? definition.type === "durable-object" : null,
+          sqlite: definition ? definition.storage === "sqlite" : null,
+        },
+      ];
+    }),
+  );
   const bindings = list(resources?.bindings);
   const rows = bindings?.map(data);
   const known =
-    rows !== undefined &&
-    rows.every(
+    rows?.every(
       (row) => row !== undefined && typeof row.name === "string" && typeof row.type === "string",
-    );
+    ) ?? false;
   const names = Object.fromEntries(
     Object.entries(bindingTypes).map(([name, type]) => {
-      const matches = known ? rows.filter((row) => row?.name === name) : undefined;
+      const matches = known && rows ? rows.filter((row) => row?.name === name) : undefined;
       return [
         name,
         {
@@ -300,6 +352,13 @@ export function deploymentEndpointObservation(
     returnedCount: bindings?.length ?? null,
     bindingsKnown: known,
     bindings: names,
+    handlers,
+    runtime: {
+      compatibilityDateKnown: typeof scriptRuntime?.compatibility_date === "string",
+      compatibilityFlagsKnown: list(scriptRuntime?.compatibility_flags, 100) !== undefined,
+      migrationTagKnown: typeof scriptRuntime?.migration_tag === "string",
+      exports: runtimeExports,
+    },
     createdDuringReferenceWindow:
       [at, start, end].every(Number.isFinite) && start <= end ? at >= start && at <= end : null,
   };
