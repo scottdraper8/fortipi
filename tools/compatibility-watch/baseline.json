@@ -21,19 +21,19 @@
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
       "snapshot": {
-        "commit": "1c6e6325496800447ff31891173bc380ec188db6",
+        "commit": "15280bd76e71e12224cf79f15ef077b025cfb92d",
         "version": null,
         "paths": {
-          "src/content/docs/durable-objects/platform": "468f540990d0b15e5b893f26e97671d7db4b1855f2cf400d7981a38cb3f8855d",
+          "src/content/docs/durable-objects/platform": "eec475e84ab38bf9ece6d4975613e714362a064d09da7f3ea1c8a843202d55a6",
           "src/content/partials/durable-objects": "1808623c5dae6b1de06c755c80194a41c28809f85b8392980c4b8d3ca61d9ffa",
           "src/content/docs/durable-objects/deployments/durable-objects-code-updates.mdx": "41ed62a336bf4421e146934d0e341fe4f5b95d9e769f109cdc092b06e0e3c726",
           "src/content/docs/durable-objects/concepts/durable-object-lifecycle.mdx": "c023ab316f92ccf6e8a9e225d963289e53ba9395784975e462365713d64c7247"
         },
-        "sha256": "67549a7497cfa7687a5e22f3a39f8a47b4aee13d35f1f528f22917eb95542ced"
+        "sha256": "880f945456face21c6af16d3915e5e83326dbfc1dd810c4009ce9a74f7a2504a"
       },
       "pins": {},
-      "reviewedAt": "2026-11-22T11:07:17.522Z",
-      "reviewNote": "Reviewedb6fe0684..1c6e6325 using complete untruncated trees and exact watched bytes:194commits/627changed blobs,26watched files, only D1 community-projects hyperlink removed. Other25watched files, Free/Paid limits, pricing, alarm/spend-cap, deployment and lifecycle rules unchanged. Retain conservative Free admission, durable holds/rearming and frozen runtime/image; local limits are not account quota telemetry. No product/config/pin/billing change or runtime/release approval. Evidence: /tmp/fortipi-do-policy-20261122-review.md and .json."
+      "reviewedAt": "2026-12-11T21:55:23.727Z",
+      "reviewNote": "Reviewed 1c6e6325..15280bd7 across the exact watched Durable Objects policy tree. The only watched-byte change clarifies that after any Workers Free Durable Objects limit is exceeded, further operations on the account's Durable Objects may fail, rather than only operations of the exhausted type. FortiPi already treats local admission as conservative headroom rather than account quota telemetry, recovers provider failures durably, and keeps paid capability explicit. Retain current Free defaults and failure handling; no pin, billing, runtime, or release-authority change."
     },
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "95973eb565c15ed09f89189a4915e947c4b811b7",
+        "commit": "85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45",
         "version": "0.36.0",
         "paths": {
-          "packages/agents": "ca8a7620da873934d4c8d241c93b90a9bdb0d88f4cca0ca3ccb22fc29ff457c1",
-          "packages/agents/package.json": "0a1ceb50cf076658d79c83d4a91876b5d76312565409fbac0a62747fcededa65",
-          "docs/agents/harnesses/pi.md": "3068e1e7d49f82a9042bb42f4c4316fe351186f79430393b23365abc8871e267"
+          "packages/agents": "3d6dc0e66be2fb1fdc875cae4f22ca037ec262f5db47ace3f418d247e5819102",
+          "packages/agents/package.json": "6a2920e3a36d499fab4bfbd28603f141d30744f4836e69f75881d8f32fc5da24",
+          "docs/agents/harnesses/pi.md": "4c3c6fc9012e9b9639deba5ab4e62c7607b4e1a0ea05ba5a820b230251e6fc59"
         },
-        "sha256": "c04cee79285f17a0e808656e94a2e6a7272dfad3a9e20105994f09c9d3e87f2f"
+        "sha256": "f8216823354c4471f92f34281532d860d8c645ee10572c25fbe5e4351f7e30ca"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-11T12:16:15.380Z",
-      "reviewNote": "Reviewed 680e16ee..95973eb5 across all 5 commits and 16 changed files. Post-0.36.0 unreleased changes remove quadratic tool-input-delta handling in generic agents/chat, preserve UTF-16 pairs during chat truncation, fix @cloudflare/codemode normalization/truncation and refresh the lock to Pi 1.9.1; the Agents manifest changes only its pi-tui development dependency and peers remain ~1.9.0. PiHarness, Lifecycle, SQLite/storage, wake/recovery, WebSockets and Pi documentation are byte-identical. FortiPi imports only those unchanged subpaths and does not bundle the changed chat/codemode modules. Retain agents 0.34.0 with Pi/Chord 1.6.0; no product change is required."
+      "reviewedAt": "2026-12-12T02:13:50.605Z",
+      "reviewNote": "Reviewed 95973eb5..85b53f13: one dependency-alignment commit bumps the unreleased Agents workspace, examples, docs and lock from Pi 1.9.1 to Pi 1.10.0. PiHarness, Lifecycle, SQLite/storage, wake/recovery, WebSocket and chat/codemode runtime sources are byte-identical. FortiPi retains exact Agents 0.34.0 with Pi/Chord 1.6.0; the upstream manifest alignment creates no adoption authority and requires no product or deployment change."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "ddae3d4d00d1dc912275fd6a2f7daa1962fe808a",
-        "version": "1.9.1",
+        "commit": "8d3d0b452c1f4fabe4bdd277df1a5dc616523fc2",
+        "version": "1.10.0",
         "paths": {
-          "packages/agent": "80b6f1123b37d7ce656137668930031fbcd7c9d6b7de2a9ff1de8e6265ffb150",
-          "packages/ai": "95035e03c573ad771f1d60d3f02254e34b8c795fa8cdc2b7ca6ca84f1aaf6e10",
-          "packages/chord": "635e47ae22b8ba81e462299981ec6d75534dd28045556b356bea1cba8e292684",
-          "packages/codemode": "3680640972213c4743d099306836a9e78d9ba0000c4e84abbdbf97ce0f5d44a5",
-          "packages/durable": "6b590ec13bef453de19d06c8ba5b7d0834e1b9783a8d07bd3acaafa5f8e87555",
-          "packages/env": "73780492a8ba5d94b18c0dd52683fd84de1ceede307dbb90d6bf42ec0acc3bbb",
-          "packages/mcp": "794deba3ec7b1979ee4378d0010d8ddad62e781257e71f6a8131bd97ebb7f475",
-          "packages/schema": "3baa8112937f4f875b9a310180d3154cc4b3d398270416e8dec66d1f683bb6ac",
-          "packages/telemetry": "7ff34781ab94cd7061a68dc0af940c4a3c31e122871bef38851e694f3e92a1c4",
-          "packages/tui": "e890e0fd3f5a36cb0430b987eed7b136d66d3da4cdc2e9332600ccaeab4ead2b",
-          "packages/durable/package.json": "fb617ee6059fa1afc46ecdd1bf8082477773303540dac8388234f1ae9342cc3f"
+          "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
+          "packages/ai": "681eb032ea0363bd542d74ff3cec9a2191e3a1a8de6ac5d1f2ea45cad512d90b",
+          "packages/chord": "beffb7efecd8de8e1aefedad0d471089b30af3c2be9ba1c9449af539bab62109",
+          "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
+          "packages/durable": "ea0ce653b7e7f3a942d6153cac088eb9499712d235e13471ee0e4191355fb70b",
+          "packages/env": "0f3d329b54cc004bb47e58149856ee42a9ea18e3bf568d556f01691450b7e30a",
+          "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
+          "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
+          "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
+          "packages/tui": "617087003b576d334d6e4b254cc6a55da0d54b5ab81b00a3b9f99290cd6880f7",
+          "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "25f118d7ee22b92e2c8cbf94e4c6996a7cdf58ae9b86396b170006d5cf4dcfb9"
+        "sha256": "8870efb0cbf7aa72854b48519a90f6e287667e778555a63735502133db2d7324"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-11T19:19:17.693Z",
-      "reviewNote": "Reviewed cd63ef16..ddae3d4d across all 32 commits. Twenty-nine commits are P4 application/test/UI work. Coding-agent fixes stale model naming after model switches but FortiPi does not consume that package. Shared watched changes are limited to pi-ai test teardown and pi-env kept-terminal ordering: the env daemon now registers a terminal before emitting started/attached so immediate input is not dropped, with test/changelog updates. FortiPi has no pi-env dependency or import and uses its own executor/node-pty boundaries; Pi AI runtime, Chord, Durable storage/scheduler/session, schema, codemode, telemetry and TUI are unchanged. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; no provider, durable-loop, terminal or recovery change is adopted."
+      "reviewedAt": "2026-12-12T03:23:23.853Z",
+      "reviewNote": "Reviewed 0eb409d6..8d3d0b45 across all 16 commits. Thirteen commits are P4/P4-mac only; the remaining changes consolidate upstream Vitest execution and replace fixed sleeps in Chord Node tests, while Pi Durable changes only test configuration and settling. Chord and Pi Durable runtime sources, manifests, public APIs and FortiPi's imported closure are unchanged. Retain exact authenticated Pi/Chord 1.6.0 with no product, pin or deployment change."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "db9389200ce743c21176e2f6987a8740657a5bc0",
-        "version": "v1.20261209.1",
-        "sha256": "1caa6aacff5bdcd8df56b3f7edd2f0b62576a52e07da93bad20860251a96cec3",
+        "commit": "4a278a0cbb75e516dc59ab0c08f83409156e9d3b",
+        "version": "v1.20261210.1",
+        "sha256": "d8a73dd01d6fb337821edcc87267e5620b751d39f29515512119e2d73840b2b7",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-10T19:36:53.047Z",
-      "reviewNote": "Reviewed 9cb8fddb..db938920 across all 35 commits for v1.20261209.1. Runtime movement includes Rust-backed Durable Object alarm work behind an autogate, AbortSignal RPC membrane changes, Container.exec abort handling, socket lifetime, timers, streams, service-target refactoring, tracing and import defer. Cap'n Proto advances only to efb67cb/1.6.0: it includes the GHSA-4595 fix but not the complete GHSA-6gc6 five-commit 1.6.1 fix set. Neither installed 20261207.1 nor this release qualifies as fully fixed. Retain the installed pin and fail-closed compression/forwarding mitigations plus exact deployed protocol proof; do not adopt a partial security release."
+      "reviewedAt": "2026-12-11T21:55:23.727Z",
+      "reviewNote": "Reviewed db938920..4a278a0c across all 40 commits for v1.20261210.1. Cap'n Proto advances from efb67cb to b91d8061cfc1ba41b28ded108d9868bf8693fc50 (archive SHA-256 686a130d125474a826889188fb1b9bd4616479ff9bf3be55d50c889de80e8ed1), which contains all three recorded GHSA-4595 and all five recorded GHSA-6gc6 fix commits. Runtime movement also changes WebSocket clean-close and hibernation draining, Durable Object alarm synchronization, ServiceTarget RPC, structured clone/startup snapshots, Node APIs, Rust Cap'n Proto/KJ, and IoOwn teardown. The 1.20261210.1 npm/native cohort is unpublished and upstream Windows AbortSignal RPC qualification is red, so this is source security progress rather than adoptable runtime authority. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, no_web_socket_compression, closed extension forwarding, and exact deployed protocol proof until an authenticated cohort and public candidate qualify."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T14:06:17.745Z",
+        "basisReviewedAt": "2026-12-12T03:23:23.853Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,19 +324,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed 9f219245..7b3466d1: pending dynamic namespaces and pi.tool v5 are unreleased and not adopted; FortiPi's static tools and Durable storage/SQLite/session surfaces are unchanged. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 8d3d0b45: later movement is P4/P4-mac plus test-runner and test-settling changes only; Chord and Pi Durable runtime sources and FortiPi's imported closure are unchanged. Upstream features remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T12:16:15.380Z",
+        "basisReviewedAt": "2026-12-12T02:13:50.605Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed 680e16ee..95973eb5: generic chat and codemode availability/Unicode fixes are outside FortiPi's bundle; PiHarness, Lifecycle/SQLite, wake/recovery and WebSockets are byte-identical. Admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
+        "limitation": "Agents/Lifecycle cohort ACK: exact Agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed through 85b53f13: the upstream workspace only aligns manifests, examples, docs and lock to Pi 1.10.0; PiHarness, Lifecycle, SQLite/storage, wake/recovery and WebSockets are byte-identical. Admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T14:31:16.016Z",
+        "basisReviewedAt": "2026-12-11T21:55:23.727Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -392,7 +392,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. Reviewed af31bb33..ace5dc39: unreleased empty-secret, plugin, utility and repository-tool changes do not justify cohort adoption. FortiPi independently rejects unsafe non-interactive secret input; module rules and login origins stay closed. Glob performance, Access-host recognition, archive/patch/advisory status and exact deployed-runtime behavior remain separate gates; workerd 20261209.1 is still an incomplete Cap'n Proto security release."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. workerd v1.20261210.1 source at 4a278a0c advances Cap'n Proto to b91d806, which contains all eight recorded advisory fix commits, but no matching npm/native workerd, Miniflare or Wrangler cohort exists and upstream AbortSignal RPC qualification remains incomplete. Treat this as source security progress only: retain compression and forwarding mitigations and exact deployed proof; artifact adoption, advisory retirement and deployed-runtime behavior remain separate gates."
       }
     }
   }
