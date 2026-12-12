@@ -102,30 +102,30 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "95973eb565c15ed09f89189a4915e947c4b811b7",
+        "commit": "85b53f1340d2e8a0daf3dfc412cc72f5e8cf4c45",
         "version": "0.36.0",
         "paths": {
-          "packages/agents": "ca8a7620da873934d4c8d241c93b90a9bdb0d88f4cca0ca3ccb22fc29ff457c1",
-          "packages/agents/package.json": "0a1ceb50cf076658d79c83d4a91876b5d76312565409fbac0a62747fcededa65",
-          "docs/agents/harnesses/pi.md": "3068e1e7d49f82a9042bb42f4c4316fe351186f79430393b23365abc8871e267"
+          "packages/agents": "3d6dc0e66be2fb1fdc875cae4f22ca037ec262f5db47ace3f418d247e5819102",
+          "packages/agents/package.json": "6a2920e3a36d499fab4bfbd28603f141d30744f4836e69f75881d8f32fc5da24",
+          "docs/agents/harnesses/pi.md": "4c3c6fc9012e9b9639deba5ab4e62c7607b4e1a0ea05ba5a820b230251e6fc59"
         },
-        "sha256": "c04cee79285f17a0e808656e94a2e6a7272dfad3a9e20105994f09c9d3e87f2f"
+        "sha256": "f8216823354c4471f92f34281532d860d8c645ee10572c25fbe5e4351f7e30ca"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-11T12:16:15.380Z",
-      "reviewNote": "Reviewed 680e16ee..95973eb5 across all 5 commits and 16 changed files. Post-0.36.0 unreleased changes remove quadratic tool-input-delta handling in generic agents/chat, preserve UTF-16 pairs during chat truncation, fix @cloudflare/codemode normalization/truncation and refresh the lock to Pi 1.9.1; the Agents manifest changes only its pi-tui development dependency and peers remain ~1.9.0. PiHarness, Lifecycle, SQLite/storage, wake/recovery, WebSockets and Pi documentation are byte-identical. FortiPi imports only those unchanged subpaths and does not bundle the changed chat/codemode modules. Retain agents 0.34.0 with Pi/Chord 1.6.0; no product change is required."
+      "reviewedAt": "2026-12-12T02:13:50.605Z",
+      "reviewNote": "Reviewed 95973eb5..85b53f13: one dependency-alignment commit bumps the unreleased Agents workspace, examples, docs and lock from Pi 1.9.1 to Pi 1.10.0. PiHarness, Lifecycle, SQLite/storage, wake/recovery, WebSocket and chat/codemode runtime sources are byte-identical. FortiPi retains exact Agents 0.34.0 with Pi/Chord 1.6.0; the upstream manifest alignment creates no adoption authority and requires no product or deployment change."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "bc4714818af0936525698379a86b41d7c3c307d1",
+        "commit": "0eb409d660533162af17712469442f0451c251fc",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "681eb032ea0363bd542d74ff3cec9a2191e3a1a8de6ac5d1f2ea45cad512d90b",
-          "packages/chord": "512aab0fd8e352e5aecea659647b991e84a61461ffeb6c3997667af809fbb49e",
+          "packages/chord": "dd82dd3dabd2d0f0564444eefcc1f5f94a4a4198d73721b926f14c692f03d678",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "443620032ad3ac7654f3973998355d1ca2287f295b22804971a319ca86cb0ab9",
           "packages/env": "0f3d329b54cc004bb47e58149856ee42a9ea18e3bf568d556f01691450b7e30a",
@@ -135,7 +135,7 @@
           "packages/tui": "617087003b576d334d6e4b254cc6a55da0d54b5ab81b00a3b9f99290cd6880f7",
           "packages/durable/package.json": "0d65f9d70001406fcbfdad30b9c1b3d4c16e1c6aad79a0e87efeddae33ff4e22"
         },
-        "sha256": "9b6b2e67f34276ad7492f9a0b81c56e1341684a62db8f712668997124df4365f"
+        "sha256": "9decee92895889929af0fdf2e44515306ac4accdbdc0b5f5bee9706bd533382d"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-12T00:14:59.095Z",
-      "reviewNote": "Reviewed 2a3fa0c6..bc471481 across all 35 commits. Twenty-two Chord commits fix admitted Host calls and abort causes (ERNDL-1721), Host reload-fate and teardown ownership (ERNDL-1725), and post-commit reload-step containment (ERNDL-1726); the affected host/**, remote/**, call-chain, admitted-object and reload machinery is absent from FortiPi's Wrangler worker closure, while the imported Chord context, delta, JSON, output, watch and SQLite paths and all Pi Durable sources are byte-identical. Remaining changes are P2/P4/P4-mac. The fixes remain unreleased after Chord 1.10.0 and upgrading to 1.10.0 would not acquire them. Retain exact authenticated Pi/Chord 1.6.0; requalify only if Chord Host creation, remote links/holds or plugin reload becomes reachable."
+      "reviewedAt": "2026-12-12T02:13:50.605Z",
+      "reviewNote": "Reviewed bc471481..0eb409d6 across all 18 commits. Four Chord commits refine the already reviewed ERNDL-1721 Host-call rules so committed calls answer through denial and spared calls retire after reload drain; affected Chord host/** and remote/** modules remain absent from FortiPi's Worker closure, while Pi Durable and imported Chord context/delta/JSON/output/watch/SQLite paths are unchanged. The other fourteen commits are P4-only. Retain exact authenticated Pi/Chord 1.6.0; no backport or upgrade is warranted for unreachable unreleased Host machinery."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-12T00:14:59.095Z",
+        "basisReviewedAt": "2026-12-12T02:13:50.605Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,19 +324,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through bc471481: unreleased Chord Host admitted-call, reload-fate and post-commit containment fixes affect modules absent from FortiPi's Worker closure; Pi Durable and imported Chord context/delta/JSON/output/watch/SQLite paths are unchanged. Pending namespaces, GPT-6.3 Astra and other later upstream changes remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 0eb409d6: unreleased Chord Host admitted-call, denial and reload-drain fixes affect modules absent from FortiPi's Worker closure; Pi Durable and imported Chord context/delta/JSON/output/watch/SQLite paths are unchanged. Later upstream features remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T12:16:15.380Z",
+        "basisReviewedAt": "2026-12-12T02:13:50.605Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents/Lifecycle cohort ACK: exact agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed 680e16ee..95973eb5: generic chat and codemode availability/Unicode fixes are outside FortiPi's bundle; PiHarness, Lifecycle/SQLite, wake/recovery and WebSockets are byte-identical. Admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
+        "limitation": "Agents/Lifecycle cohort ACK: exact Agents 0.34.0 and Pi/Chord 1.6.0 archives and source facts remain unchanged. Reviewed through 85b53f13: the upstream workspace only aligns manifests, examples, docs and lock to Pi 1.10.0; PiHarness, Lifecycle, SQLite/storage, wake/recovery and WebSockets are byte-identical. Admission, recovery, hosted/provider behavior and exact-candidate acceptance remain release gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
