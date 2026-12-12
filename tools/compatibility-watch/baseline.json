@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "0eb409d660533162af17712469442f0451c251fc",
+        "commit": "8d3d0b452c1f4fabe4bdd277df1a5dc616523fc2",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "681eb032ea0363bd542d74ff3cec9a2191e3a1a8de6ac5d1f2ea45cad512d90b",
-          "packages/chord": "dd82dd3dabd2d0f0564444eefcc1f5f94a4a4198d73721b926f14c692f03d678",
+          "packages/chord": "beffb7efecd8de8e1aefedad0d471089b30af3c2be9ba1c9449af539bab62109",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "443620032ad3ac7654f3973998355d1ca2287f295b22804971a319ca86cb0ab9",
+          "packages/durable": "ea0ce653b7e7f3a942d6153cac088eb9499712d235e13471ee0e4191355fb70b",
           "packages/env": "0f3d329b54cc004bb47e58149856ee42a9ea18e3bf568d556f01691450b7e30a",
           "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "617087003b576d334d6e4b254cc6a55da0d54b5ab81b00a3b9f99290cd6880f7",
-          "packages/durable/package.json": "0d65f9d70001406fcbfdad30b9c1b3d4c16e1c6aad79a0e87efeddae33ff4e22"
+          "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "9decee92895889929af0fdf2e44515306ac4accdbdc0b5f5bee9706bd533382d"
+        "sha256": "8870efb0cbf7aa72854b48519a90f6e287667e778555a63735502133db2d7324"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-12T02:13:50.605Z",
-      "reviewNote": "Reviewed bc471481..0eb409d6 across all 18 commits. Four Chord commits refine the already reviewed ERNDL-1721 Host-call rules so committed calls answer through denial and spared calls retire after reload drain; affected Chord host/** and remote/** modules remain absent from FortiPi's Worker closure, while Pi Durable and imported Chord context/delta/JSON/output/watch/SQLite paths are unchanged. The other fourteen commits are P4-only. Retain exact authenticated Pi/Chord 1.6.0; no backport or upgrade is warranted for unreachable unreleased Host machinery."
+      "reviewedAt": "2026-12-12T03:23:23.853Z",
+      "reviewNote": "Reviewed 0eb409d6..8d3d0b45 across all 16 commits. Thirteen commits are P4/P4-mac only; the remaining changes consolidate upstream Vitest execution and replace fixed sleeps in Chord Node tests, while Pi Durable changes only test configuration and settling. Chord and Pi Durable runtime sources, manifests, public APIs and FortiPi's imported closure are unchanged. Retain exact authenticated Pi/Chord 1.6.0 with no product, pin or deployment change."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-12T02:13:50.605Z",
+        "basisReviewedAt": "2026-12-12T03:23:23.853Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 0eb409d6: unreleased Chord Host admitted-call, denial and reload-drain fixes affect modules absent from FortiPi's Worker closure; Pi Durable and imported Chord context/delta/JSON/output/watch/SQLite paths are unchanged. Later upstream features remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through 8d3d0b45: later movement is P4/P4-mac plus test-runner and test-settling changes only; Chord and Pi Durable runtime sources and FortiPi's imported closure are unchanged. Upstream features remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
