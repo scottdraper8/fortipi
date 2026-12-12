@@ -7,6 +7,7 @@ import {
   collectDeploymentCliErrorCode,
   type DeploymentPhase,
   deploymentFailureLine,
+  type ProviderObservationCheckpoint,
 } from "./deployment-observation.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 import {
@@ -115,7 +116,9 @@ export async function observeDeployment(
   request: CloudflareRead,
   transport: typeof fetch = fetch,
   adminToken?: string,
+  checkpoint: (value: ProviderObservationCheckpoint) => void = () => {},
 ): Promise<DeploymentIdentity> {
+  checkpoint("receipt");
   assertTarget(target);
   digest(candidateHash);
   const cli = object(cliReceipt);
@@ -143,10 +146,12 @@ export async function observeDeployment(
   assert.equal(cli.assetManifestSha256, candidate.assetManifestSha256);
   assert.equal(cli.configSha256, sha256(canonicalJson(config)));
   assert.match(string(cli.workerVersionId), /^[a-f0-9-]{36}$/);
+  checkpoint("prepared");
   const prepared = object(await readJson(resolve(preparedDirectory, "prepare-receipt.json")));
   assert.equal(prepared.assetManifestSha256, candidate.assetManifestSha256);
   assert.equal(prepared.sourceCommit, candidate.sourceCommit);
   assert.deepEqual(prepared.operator, target.operator);
+  checkpoint("route");
   const path = `/workers/scripts/${string(deployment.name)}`;
   const accountSubdomain = string(object(await request("/workers/subdomain")).subdomain);
   assert.match(accountSubdomain, /^[a-z0-9][a-z0-9-]*$/);
@@ -160,6 +165,7 @@ export async function observeDeployment(
     true,
     "Worker route is disabled",
   );
+  checkpoint("rollout");
   const rollouts = object(await request(`${path}/deployments`));
   assert.ok(Array.isArray(rollouts.deployments) && rollouts.deployments.length > 0);
   const active = object(rollouts.deployments[0]);
@@ -169,6 +175,7 @@ export async function observeDeployment(
     [{ version_id: cli.workerVersionId, percentage: 100 }],
     "Split or stale active rollout",
   );
+  checkpoint("version");
   const version = object(await request(`${path}/versions/${string(cli.workerVersionId)}`));
   assert.equal(version.id, cli.workerVersionId);
   const resources = object(version.resources);
@@ -177,6 +184,7 @@ export async function observeDeployment(
   const names = script.named_handlers.map((v) => object(v).name);
   for (const name of ["ControlPlane", "AgentSession", "WorkspaceObject", "WorkspaceProxy"])
     assert.ok(names.includes(name), "Missing actual Worker/DO export");
+  checkpoint("runtime");
   const runtime = object(resources.script_runtime);
   const wrangler = object(await readJson(resolve(preparedDirectory, "wrangler.json")));
   assert.equal(String(runtime.compatibility_date).slice(0, 10), wrangler.compatibility_date);
@@ -194,6 +202,7 @@ export async function observeDeployment(
     assert.equal(definition.storage, "sqlite");
     assert.equal(definition.state === undefined ? "created" : definition.state, "created");
   }
+  checkpoint("bindings");
   assert.ok(Array.isArray(resources.bindings), "Uninspectable version bindings");
   const bindings = resources.bindings.map(object);
   const expected = object(wrangler.durable_objects);
@@ -230,6 +239,7 @@ export async function observeDeployment(
     assert.deepEqual(observed, expectedOrigins, "Active browser Origin allowlist mismatch");
   }
   assert.ok(bindings.some((b) => b.type === "ai" && b.name === "AI"));
+  checkpoint("backend");
   const loaders = bindings.filter((b) => b.type === "worker_loader");
   assert.equal(loaders.length, target.backend === "cloud-js" ? 1 : 0);
   assert.equal(Boolean(wrangler.worker_loaders), target.backend === "cloud-js");
@@ -254,6 +264,7 @@ export async function observeDeployment(
       !declared.LinuxContainerHost || !object(declared.LinuxContainerHost).container,
       "Unexpected paid container export",
     );
+  checkpoint("health");
   const health = await transport(`${string(deployment.origin)}/health`, {
     redirect: "error",
     signal: AbortSignal.timeout(15000),
@@ -262,6 +273,7 @@ export async function observeDeployment(
   const publicHealth = object(await health.json());
   assert.equal(publicHealth.status, "ok");
   assert.equal(publicHealth.protocolVersion, "1.0");
+  checkpoint("configuration");
   assert.ok(adminToken, "Application admin role required for redacted configuration version");
   const configResponse = await transport(`${string(deployment.origin)}/v1/admin/configuration`, {
     headers: { Authorization: `Bearer ${adminToken}` },
@@ -277,6 +289,7 @@ export async function observeDeployment(
   );
   const planProvenance =
     target.backend === "free" ? operatorConfirmedFreePlan(target.accountBindingSha256) : undefined;
+  checkpoint("identity");
   const result: DeploymentIdentity = {
     schemaVersion: 1,
     candidateSha256: candidateHash,
@@ -364,6 +377,7 @@ export async function operateDeployment(
   let processResult: unknown = null;
   let cliErrorCode: string | null = null;
   let wranglerFailure: unknown = null;
+  let providerObservationCheckpoint: ProviderObservationCheckpoint | null = null;
   try {
     const installed = object(await readJson(installationPath));
     const candidatePath = string(installed.candidatePath);
@@ -522,6 +536,9 @@ export async function operateDeployment(
       cloudflareRequest(process.env.CLOUDFLARE_ACCOUNT_ID, target.accountBindingSha256, token),
       fetch,
       process.env.FORTIPI_ADMIN_TOKEN,
+      (value) => {
+        providerObservationCheckpoint = value;
+      },
     );
     phase = "identity-save";
     processResult = null;
@@ -530,7 +547,13 @@ export async function operateDeployment(
     await saveJson(out, identity);
   } catch (error) {
     try {
-      const line = deploymentFailureLine(phase, processResult, cliErrorCode, wranglerFailure);
+      const line = deploymentFailureLine(
+        phase,
+        processResult,
+        cliErrorCode,
+        wranglerFailure,
+        providerObservationCheckpoint,
+      );
       if (line !== null) process.stderr.write(`${line}\n`);
     } catch {}
     throw error;
