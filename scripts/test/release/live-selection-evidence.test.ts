@@ -1,19 +1,23 @@
 // Actual filesystem journals, AES custody and SDK public operations. Only
 // credential/server/Actions/provider records are controlled, never LIVE proof.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { protocol } from "../../../packages/fortipi-client/test/fixtures/wire.ts";
 import type {
+  Configuration,
   CredentialMint,
   WorkspaceOperationLease,
 } from "../../../packages/fortipi-contract/dist/index.js";
-import { RoleContext } from "../../../tests/clients/roles.ts";
+import { CoordinatorHttpFailure, RoleContext } from "../../../tests/clients/roles.ts";
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { TargetDescriptor } from "../../deploy-smoke.ts";
 import {
   assertSelectionOwnership,
+  awaitPhaseConfiguration,
   cleanupSelectionResources,
   createSelectionOwnership,
   SelectionJournal,
@@ -26,6 +30,7 @@ import {
 import {
   canonicalJson,
   type DeploymentIdentity,
+  object,
   readJson,
   saveJson,
   sha256,
@@ -121,6 +126,83 @@ function declaredA(owned: SelectionOwnership) {
   owned.body.issuanceDeployment = deployment;
   owned.body.workspaceId = "workspace";
 }
+test("phase configuration waits for the exact propagated deployment projection", async () => {
+  const owned = await ownership(),
+    expected = structuredClone(
+      object(object(owned.body.reviewedTarget.operator).runtime),
+    ) as unknown as Configuration,
+    deployment = {
+      ...phase(owned, "a"),
+      publicConfigurationVersion: expected.version,
+      runtimeConfigSha256: sha256(canonicalJson(expected)),
+    },
+    stale = {
+      ...structuredClone(expected),
+      routing: { kind: "explicit" as const, targetIds: ["prior-executor"] },
+    };
+  let reads = 0;
+  assert.deepEqual(
+    await awaitPhaseConfiguration(
+      deployment,
+      async () => {
+        reads++;
+        return reads === 1 ? stale : expected;
+      },
+      { attempts: 2, intervalMs: 0 },
+    ),
+    expected,
+  );
+  assert.equal(reads, 2);
+
+  reads = 0;
+  await assert.rejects(
+    awaitPhaseConfiguration(
+      deployment,
+      async () => {
+        reads++;
+        return stale;
+      },
+      { attempts: 3, intervalMs: 0 },
+    ),
+    /LIVE selection acceptance unavailable or inconsistent/,
+  );
+  assert.equal(reads, 3);
+
+  for (const status of [401, 403]) {
+    reads = 0;
+    const server = createServer((_request, response) => {
+      reads++;
+      response.statusCode = status;
+      response.end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const roles = new RoleContext(`http://127.0.0.1:${address.port}`, admin);
+    await assert.rejects(
+      awaitPhaseConfiguration(
+        deployment,
+        () =>
+          roles.call({
+            operationId: "getConfiguration",
+            path: {},
+            query: {},
+            body: undefined,
+          }),
+        { attempts: 3, intervalMs: 0 },
+      ),
+      (error) =>
+        error instanceof CoordinatorHttpFailure &&
+        error.operationId === "getConfiguration" &&
+        error.status === status,
+    );
+    assert.equal(reads, 1, "Authorization failure cannot be retried or replaced");
+    server.close();
+    await once(server, "close");
+  }
+});
+
 const writerScope = {
   agentIds: [],
   conversationIds: [],

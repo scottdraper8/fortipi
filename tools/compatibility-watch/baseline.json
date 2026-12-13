@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00",
+        "commit": "15ba979cfb8f4f5fc99f9657d398fac9e157fdf1",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
-          "packages/ai": "615632bffa9bd58758ab35bb054ff789bcc7b5221e352fa79bc8ce6fea7ee090",
-          "packages/chord": "d243772e24fd29cba8fbb941fdb9270d0bd4c893abac6551674275acf9a36b41",
+          "packages/ai": "5eb1d3b53c73959b6571f9cd5e1bd2a8c248b65cb2c34b8cbae4ba0e2914f609",
+          "packages/chord": "5d0cb1cd163012178427c78c21007c80eff625307e749469b839a457610d6506",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "fc0df9f55104979ccff3c1d8ca0ef2ad3df0efd3c03e9ff688b874613d67e0dc",
           "packages/env": "1fe31d9e23d42bbb7b499d78be86e248f1b620fe7adbc26c0b904eadb28bd801",
           "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
-          "packages/tui": "86af3f8f64ab36f14b43643caa499d721fab9c8977997ddc97e64d0570674922",
+          "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "32275c49a99e69e36dcc7d7fc8f09b984e3eb43bfb34954c978f464373b6fe74"
+        "sha256": "5200f494bbe15da67f09a9e0096999e7f67ce0cc5e4b3c09d18b58ac19a1e53e"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-13T04:05:00.000Z",
-      "reviewNote": "Reviewed 8d3d0b45..fa1dfe54 across the complete watched Pi trees. Agent, schema, telemetry, MCP and standalone codemode are byte-identical; Pi AI changes tests only. Durable adds unreleased Code Mode parking/deadline behavior and fixes leading-@ handling in built-in file tools, while PiHarness, storage and generic task APIs remain unchanged. Chord only exposes its existing uuidv7 helper at the Host root; pi-env hardens startup and kept-terminal teardown but FortiPi does not depend on pi-env or Chord Host. Pi TUI adds renderer/editor/autocomplete/Markdown performance and behavior fixes without removing FortiPi's imported APIs; FortiPi does not use the affected Spacer, Box, Markdown or autocomplete-provider surfaces. FortiPi installs neither Durable Code Mode nor Pi built-in file tools and retains authenticated Pi/Chord 1.6.0. No reachable security or durability fix requires adoption or backport; reassess only a published coherent cohort through installed and deployed qualification."
+      "reviewedAt": "2026-12-13T15:35:13.809Z",
+      "reviewNote": "Reviewed fa1dfe54..15ba979c across the complete watched Pi trees. Agent and Durable are byte-identical. Pi AI adds redirect/default-selection APIs and fixes Radius gateway credential/catalog binding; FortiPi registers only OpenAI, Anthropic and OpenAI Codex, so Radius routing is unreachable. Chord adds registry/UI, UUIDv7, backup metadata and SSH BatchMode paths; FortiPi's consumed context/sqlite trees are unchanged and it exposes no plugin installer, sync remote, Host registry or TuiScope. Pi TUI only enlarges visibleWidth's cache, a performance change without security or correctness authority. The final two commits are P4 and P4-Windows only. These changes remain unreleased, while FortiPi's exact Pi/Chord 1.6.0 archives and real PiHarness durable loop are unchanged. Retain the coherent 1.6.0 cohort; no reachable behavior or security fix requires backport."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "4a278a0cbb75e516dc59ab0c08f83409156e9d3b",
-        "version": "v1.20261210.1",
-        "sha256": "d8a73dd01d6fb337821edcc87267e5620b751d39f29515512119e2d73840b2b7",
+        "commit": "9b3e8aa7cfa5da8f2408c4461634c42ca2f05310",
+        "version": "v1.20261211.1",
+        "sha256": "e056e933ae7e0f83ecacea4901858caf056b54ebe27373d9d1e369c46ce3663e",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-11T21:55:23.727Z",
-      "reviewNote": "Reviewed db938920..4a278a0c across all 40 commits for v1.20261210.1. Cap'n Proto advances from efb67cb to b91d8061cfc1ba41b28ded108d9868bf8693fc50 (archive SHA-256 686a130d125474a826889188fb1b9bd4616479ff9bf3be55d50c889de80e8ed1), which contains all three recorded GHSA-4595 and all five recorded GHSA-6gc6 fix commits. Runtime movement also changes WebSocket clean-close and hibernation draining, Durable Object alarm synchronization, ServiceTarget RPC, structured clone/startup snapshots, Node APIs, Rust Cap'n Proto/KJ, and IoOwn teardown. The 1.20261210.1 npm/native cohort is unpublished and upstream Windows AbortSignal RPC qualification is red, so this is source security progress rather than adoptable runtime authority. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, no_web_socket_compression, closed extension forwarding, and exact deployed protocol proof until an authenticated cohort and public candidate qualify."
+      "reviewedAt": "2026-12-13T15:35:13.809Z",
+      "reviewNote": "Reviewed 4a278a0c..9b3e8aa7 for v1.20261211.1. Cap'n Proto advances b91d8061..65dc927f (archive SHA-256 24427e99354e0310b0a5dfc23030b85d13654bf1cc99ee0051488f0167854dbf), retains all eight recorded GHSA fixes, and improves RPC pipeline/membrane lifetime handling. Workerd also hardens reachable Durable Object alarm races, RPC failures and hangs, socket close, and stream re-entrancy; no WebSocket compression or RSV1 path changed. Attested 1.20261210.1 workerd/native packages now exist, but no matching Miniflare/Wrangler cohort does. The 1.20261211.1 run passed Windows but failed macOS arm64, skipped npm/native publication, and has no adoptable cohort. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, no_web_socket_compression, closed extension forwarding and exact deployed proof; reassess only a fully published, attested cohort."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-13T04:05:00.000Z",
+        "basisReviewedAt": "2026-12-13T15:35:13.809Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives, source facts and the real Agents PiHarness durable loop remain unchanged. Reviewed through fa1dfe54: later unreleased movement adds unreachable Durable Code Mode parking, Chord Host uuidv7 export, unused pi-env terminal hardening, TUI renderer/editor improvements and Pi-AI tests only. FortiPi's PiHarness/storage/task closure and consumed TUI APIs remain compatible. Upstream features remain unadopted without authenticated package, closure, API, recovery, provider and deployed qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 15ba979c: AI Radius routing, Chord registry/plugin/backup surfaces, a TUI cache increase and P4-only tip movement do not alter FortiPi's consumed Durable, context/sqlite or provider paths. Provider auth, schema, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -357,7 +357,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-11T21:55:23.727Z",
+        "basisReviewedAt": "2026-12-13T15:35:13.809Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -392,7 +392,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. workerd v1.20261210.1 source at 4a278a0c advances Cap'n Proto to b91d806, which contains all eight recorded advisory fix commits, but no matching npm/native workerd, Miniflare or Wrangler cohort exists and upstream AbortSignal RPC qualification remains incomplete. Treat this as source security progress only: retain compression and forwarding mitigations and exact deployed proof; artifact adoption, advisory retirement and deployed-runtime behavior remain separate gates."
+        "limitation": "Wrangler cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1, workers-utils 0.63.0, governed Undici 7.30.5 overrides and reviewed patch remain source-bound. workerd v1.20261211.1 at 9b3e8aa7 retains all eight recorded Cap'n Proto advisory fixes and adds durability hardening, but its npm/native publication failed and no matching Miniflare/Wrangler cohort exists. Retain compression and forwarding mitigations and exact deployed proof; adoption, advisory retirement and deployed-runtime behavior remain separate gates."
       }
     }
   }

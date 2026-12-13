@@ -72,6 +72,15 @@ export function projectCleanupDiagnostic(value: unknown): CleanupDiagnostic | nu
     return null;
   }
 }
+export class CoordinatorHttpFailure extends Error {
+  readonly operationId: OperationId;
+  readonly status: number;
+  constructor(operationId: OperationId, status: number) {
+    super(`Trusted public coordinator operation failed: ${operationId} (${status})`);
+    this.operationId = operationId;
+    this.status = status;
+  }
+}
 class CleanupFailure extends Error {
   readonly category: "http-non-ok" | "json-read-failure" | "invalid-receipt";
   readonly status: number;
@@ -174,10 +183,7 @@ export class RoleContext {
       } else void response.body?.cancel().catch(() => {});
       throw new CleanupFailure("http-non-ok", response.status, retryAfterMs);
     }
-    assert.ok(
-      response.ok,
-      `Trusted public coordinator operation failed: ${input.operationId} (${response.status})`,
-    );
+    if (!response.ok) throw new CoordinatorHttpFailure(input.operationId, response.status);
     let value: unknown;
     try {
       value =
