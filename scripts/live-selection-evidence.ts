@@ -41,7 +41,7 @@ import {
   selectionExportScope,
 } from "../tests/clients/live-selection-tools.ts";
 import type { RecoveryWorkspaceCanary } from "../tests/clients/platform-recovery.ts";
-import { type IssuedRole, RoleContext } from "../tests/clients/roles.ts";
+import { CoordinatorHttpFailure, type IssuedRole, RoleContext } from "../tests/clients/roles.ts";
 import type { Installed } from "../tests/distribution/install.ts";
 import { assertTarget, operateDeployment, type TargetDescriptor } from "./deploy-smoke.ts";
 import {
@@ -835,6 +835,32 @@ function adminKey() {
   assert.ok(key && key.length >= 32);
   return key;
 }
+export async function awaitPhaseConfiguration(
+  deployment: DeploymentIdentity,
+  read: () => Promise<Configuration>,
+  options: { attempts?: number; intervalMs?: number } = {},
+): Promise<Configuration> {
+  const attempts = options.attempts ?? 16,
+    intervalMs = options.intervalMs ?? 2000;
+  assert.ok(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 16);
+  assert.ok(Number.isSafeInteger(intervalMs) && intervalMs >= 0 && intervalMs <= 2000);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const configuration = await read();
+      if (
+        configuration.version === deployment.publicConfigurationVersion &&
+        sha256(canonicalJson(configuration)) === deployment.runtimeConfigSha256
+      )
+        return configuration;
+    } catch (error) {
+      if (error instanceof CoordinatorHttpFailure && (error.status === 401 || error.status === 403))
+        throw error;
+      // A propagation read cannot authorize a different or unavailable configuration.
+    }
+    if (attempt + 1 < attempts) await delay(intervalMs);
+  }
+  throw new Error(failure);
+}
 async function phaseConfiguration(
   state: Pick<Setup, "loaded">,
   deployment: DeploymentIdentity,
@@ -842,15 +868,14 @@ async function phaseConfiguration(
 ) {
   assert.equal(deployment.sourceCommit, state.loaded.candidate.sourceCommit);
   assert.equal(deployment.candidateSha256, state.loaded.hash);
-  const configuration = await roles.call({
-    operationId: "getConfiguration",
-    path: {},
-    query: {},
-    body: undefined,
-  });
-  assert.equal(configuration.version, deployment.publicConfigurationVersion);
-  assert.equal(sha256(canonicalJson(configuration)), deployment.runtimeConfigSha256);
-  return configuration;
+  return awaitPhaseConfiguration(deployment, () =>
+    roles.call({
+      operationId: "getConfiguration",
+      path: {},
+      query: {},
+      body: undefined,
+    }),
+  );
 }
 export function createSelectionOwnership(
   state: Pick<Setup, "loaded" | "target" | "job">,
