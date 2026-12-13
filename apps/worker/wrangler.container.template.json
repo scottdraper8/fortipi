@@ -21,6 +21,7 @@
   ],
   "containers": [
     {
+      "name": "fortipi-computerd",
       "class_name": "LinuxContainerHost",
       "scheduling_policy": "durable_object",
       "images": {

@@ -35,21 +35,30 @@ export async function readInfrastructureNamespaces(
     ),
   );
   assert.ok(version.id === deployment.workerVersionId, "Provider version mismatch");
-  const resources = object(version.resources),
-    runtime = object(resources.script_runtime),
-    exports = object(runtime.exports);
+  const resources = object(version.resources);
+  const script = object(resources.script);
+  assert.ok(Array.isArray(script.named_handlers), "Provider handlers unavailable");
+  const handlers = script.named_handlers.map((value) => object(value).name);
+  for (const [, className] of bindings)
+    assert.ok(handlers.includes(className), "Required provider handler unavailable");
+  const runtime = object(resources.script_runtime);
+  const declared = runtime.exports === undefined ? undefined : object(runtime.exports);
   assert.ok(Array.isArray(resources.bindings), "Provider bindings unavailable");
   assert.ok(resources.bindings.length <= 1000, "Provider binding bound exceeded");
   const actual = resources.bindings.map(object);
+  const durableBindings = actual.filter((row) => row.type === "durable_object_namespace");
+  assert.equal(durableBindings.length, bindings.length, "Unexpected Durable Object binding");
   const selectedBindings = bindings.map(([binding, className]) => {
-    const declared = object(exports[className]);
-    assert.ok(
-      declared.type === "durable-object" &&
-        declared.storage === "sqlite" &&
-        (declared.state === undefined || declared.state === "created"),
-      "SQLite export identity unavailable",
-    );
-    const matches = actual.filter((row) => row.name === binding);
+    if (declared) {
+      const definition = object(declared[className]);
+      assert.ok(
+        definition.type === "durable-object" &&
+          definition.storage === "sqlite" &&
+          (definition.state === undefined || definition.state === "created"),
+        "SQLite export identity unavailable",
+      );
+    }
+    const matches = durableBindings.filter((row) => row.name === binding);
     assert.ok(matches.length === 1, "Required binding unavailable or duplicated");
     const selected = matches[0];
     assert.ok(selected);
@@ -61,7 +70,10 @@ export async function readInfrastructureNamespaces(
     );
     if (selected.namespace_id !== undefined)
       assert.ok(
-        typeof selected.namespace_id === "string" && /^[a-f0-9]{32}$/.test(selected.namespace_id),
+        typeof selected.namespace_id === "string" &&
+          /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(
+            selected.namespace_id,
+          ),
         "Provider namespace identity unavailable",
       );
     return { binding, className, selected };
@@ -83,10 +95,14 @@ export async function readInfrastructureNamespaces(
       assert.ok(namespace);
       assert.ok(
         typeof namespace.id === "string" &&
-          /^[a-f0-9]{32}$/.test(namespace.id) &&
+          /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(
+            namespace.id,
+          ) &&
           namespace.script === deployment.workerName &&
           namespace.class === className &&
-          namespace.use_sqlite === true,
+          namespace.use_sqlite === true &&
+          namespace.preview === undefined &&
+          namespace.dispatch_namespace === undefined,
         "Namespace owner/class/backend mismatch",
       );
       return { binding, className, namespaceId: namespace.id };

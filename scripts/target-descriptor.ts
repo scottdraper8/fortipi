@@ -9,6 +9,7 @@ export interface TargetDescriptor {
   backend: "free" | "cloud-js" | "linux";
   operator: unknown;
   containerApplicationId?: string;
+  containerApplicationName?: string;
   paidAuthorized?: true;
 }
 export function assertTarget(value: unknown): asserts value is TargetDescriptor {
@@ -25,6 +26,7 @@ export function assertTarget(value: unknown): asserts value is TargetDescriptor 
         "backend",
         "operator",
         "containerApplicationId",
+        "containerApplicationName",
         "paidAuthorized",
       ].includes(k),
     ),
@@ -62,11 +64,20 @@ export function assertTarget(value: unknown): asserts value is TargetDescriptor 
     assert.equal(execution.kind, "native");
     assert.equal(t.paidAuthorized, undefined);
     assert.equal(t.containerApplicationId, undefined);
+    assert.equal(t.containerApplicationName, undefined);
   } else {
     assert.equal(t.paidAuthorized, true, "Explicit paid target authority required; never upgrade");
     assert.equal(infrastructure.accountPlan, "paid");
     assert.equal(execution.kind, t.backend);
-    if (t.backend === "linux")
-      assert.match(string(t.containerApplicationId), /^[a-zA-Z0-9-]{1,128}$/);
+    if (t.backend === "linux") {
+      assert.match(
+        string(t.containerApplicationId),
+        /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i,
+      );
+      assert.match(string(t.containerApplicationName), /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
+    } else {
+      assert.equal(t.containerApplicationId, undefined);
+      assert.equal(t.containerApplicationName, undefined);
+    }
   }
 }

@@ -229,11 +229,13 @@ export async function composeDeployment(
       3,
     );
     for (const container of base.containers as {
+      name: string;
       class_name: string;
       images: Record<string, { dockerfile: string; build_context: string }>;
     }[]) {
       check(
-        container.class_name === "LinuxContainerHost" &&
+        container.name === "fortipi-computerd" &&
+          container.class_name === "LinuxContainerHost" &&
           Object.keys(container.images).join() === "computerd" &&
           container.images.computerd?.dockerfile === "./assets/linux/container/Dockerfile" &&
           container.images.computerd.build_context === "./assets/linux/container",
