@@ -105,7 +105,10 @@ export function cloudflareRequest(
       );
       assert.equal(app.id, applicationId, "Container application identity mismatch");
       const namespaceId = string(object(app.durable_objects).namespace_id);
-      assert.match(namespaceId, /^[a-f0-9]{32}$/);
+      assert.match(
+        namespaceId,
+        /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i,
+      );
       return {
         accountBindingSha256,
         applicationId,
@@ -253,7 +256,10 @@ export async function observeDeployment(
     const className = string(desired.class_name);
     const selected = object(selectedDurableBindings.get(name));
     if (selected.namespace_id !== undefined)
-      assert.match(string(selected.namespace_id), /^[a-f0-9]{32}$/);
+      assert.match(
+        string(selected.namespace_id),
+        /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i,
+      );
     const candidates = namespaceInventory.filter((row) =>
       selected.namespace_id === undefined
         ? row.script === deployment.name && row.class === className
@@ -262,7 +268,10 @@ export async function observeDeployment(
     assert.equal(candidates.length, 1, "Namespace attribution unavailable or ambiguous");
     const namespace = object(candidates[0]);
     const namespaceId = string(namespace.id);
-    assert.match(namespaceId, /^[a-f0-9]{32}$/);
+    assert.match(
+      namespaceId,
+      /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i,
+    );
     assert.equal(namespace.script, deployment.name, "Namespace owner mismatch");
     assert.equal(namespace.class, className, "Namespace class mismatch");
     assert.equal(namespace.use_sqlite, true, "Namespace storage mismatch");

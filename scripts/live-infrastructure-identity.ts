@@ -70,7 +70,10 @@ export async function readInfrastructureNamespaces(
     );
     if (selected.namespace_id !== undefined)
       assert.ok(
-        typeof selected.namespace_id === "string" && /^[a-f0-9]{32}$/.test(selected.namespace_id),
+        typeof selected.namespace_id === "string" &&
+          /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(
+            selected.namespace_id,
+          ),
         "Provider namespace identity unavailable",
       );
     return { binding, className, selected };
@@ -92,7 +95,9 @@ export async function readInfrastructureNamespaces(
       assert.ok(namespace);
       assert.ok(
         typeof namespace.id === "string" &&
-          /^[a-f0-9]{32}$/.test(namespace.id) &&
+          /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(
+            namespace.id,
+          ) &&
           namespace.script === deployment.workerName &&
           namespace.class === className &&
           namespace.use_sqlite === true &&

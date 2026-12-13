@@ -188,7 +188,7 @@ async function fixture(fault = "") {
         script: object(object(target.operator).deployment).name,
         id: sha256(
           `namespace-${i}${fault === "namespace" && ids.length > 1 ? "-replacement" : ""}`,
-        ),
+        ).slice(0, 32),
         use_sqlite: true,
       }));
     const id = path.split("/").at(-1);
