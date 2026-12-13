@@ -39,15 +39,17 @@ function first<T>(values: T[]): T {
   return value;
 }
 function fixture() {
+  const exports = Object.fromEntries(
+    expected.map((row) => [row.className, { type: "durable-object", storage: "sqlite" }]),
+  );
   return {
     version: {
       id: deployment.workerVersionId,
       resources: {
-        script_runtime: {
-          exports: Object.fromEntries(
-            expected.map((row) => [row.className, { type: "durable-object", storage: "sqlite" }]),
-          ),
+        script: {
+          named_handlers: expected.map((row) => ({ name: row.className, handlers: ["fetch"] })),
         },
+        script_runtime: { exports } as { exports?: typeof exports },
         bindings: expected.map((row) => ({
           name: row.binding,
           type: "durable_object_namespace",
@@ -102,6 +104,10 @@ test("namespace attribution uses the actual version and account-bound GETs, incl
       seen,
       [versionPath, inventoryPath].map((path) => `/client/v4/accounts/${account}${path}`),
     );
+    Reflect.deleteProperty(data.version.resources.script_runtime, "exports");
+    const legacy = await readInfrastructureNamespaces(deployment, read);
+    assert.deepEqual(legacy.namespaces, expected);
+    assert.notEqual(legacy.metadataSha256, result.metadataSha256);
     // A supplied binding ID disambiguates an older namespace of the same class.
     data.inventory.push({ ...first(data.inventory), id: "4".repeat(32) });
     const changed = await readInfrastructureNamespaces(deployment, read);
@@ -136,10 +142,21 @@ test("missing, foreign, ambiguous or non-SQLite provider identities cannot becom
       data.version.id = deployment.deploymentId;
     },
     (data) => {
+      data.version.resources.script.named_handlers.pop();
+    },
+    (data) => {
       data.version.resources.bindings.pop();
     },
     (data) => {
       data.version.resources.bindings.push({ ...first(data.version.resources.bindings) });
+    },
+    (data) => {
+      data.version.resources.bindings.push({
+        name: "FOREIGN",
+        type: "durable_object_namespace",
+        class_name: "ForeignObject",
+        namespace_id: "f".repeat(32),
+      });
     },
     (data) => {
       first(data.version.resources.bindings).class_name = "WorkspaceObject";
@@ -157,10 +174,20 @@ test("missing, foreign, ambiguous or non-SQLite provider identities cannot becom
       first(data.inventory).use_sqlite = false;
     },
     (data) => {
+      Object.assign(first(data.inventory), {
+        preview: { id: "preview-id", slug: "preview", name: "preview" },
+      });
+    },
+    (data) => {
+      Object.assign(first(data.inventory), { dispatch_namespace: "user-workers" });
+    },
+    (data) => {
       data.inventory.pop();
     },
     (data) => {
-      const definition = data.version.resources.script_runtime.exports.ControlPlane;
+      const declarations = data.version.resources.script_runtime.exports;
+      assert.ok(declarations);
+      const definition = declarations.ControlPlane;
       assert.ok(definition);
       definition.storage = "kv";
     },

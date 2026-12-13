@@ -61,6 +61,345 @@ test("protected metadata reader admits only the exact recovery namespace invento
   }
 });
 
+test("protected container metadata binds the exact application and image", async () => {
+  const account = "a".repeat(32);
+  const applicationId = "c".repeat(32);
+  const namespaceId = "d".repeat(32);
+  let returnedId = applicationId;
+  const server = await httpFixture((request, response) => {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers.authorization, "Bearer synthetic-cloud-read-only");
+    assert.equal(
+      request.url,
+      `/client/v4/accounts/${account}/containers/applications/${applicationId}`,
+    );
+    response.setHeader("content-type", "application/json");
+    response.end(
+      JSON.stringify({
+        success: true,
+        result: {
+          id: returnedId,
+          account_id: account,
+          name: "fortipi-computerd",
+          scheduling_policy: "durable_object",
+          durable_objects: { namespace_id: namespaceId },
+          configuration: { image: `registry.example/fortipi@sha256:${"b".repeat(64)}` },
+        },
+      }),
+    );
+  });
+  try {
+    const read = cloudflareRequest(
+      account,
+      sha256(account),
+      "synthetic-cloud-read-only",
+      server.transport,
+    );
+    assert.deepEqual(await read(`/containers/applications/${applicationId}`), {
+      accountBindingSha256: sha256(account),
+      applicationId,
+      namespaceId,
+      name: "fortipi-computerd",
+      imageDigest: `sha256:${"b".repeat(64)}`,
+    });
+    returnedId = "different-application";
+    await assert.rejects(
+      read(`/containers/applications/${applicationId}`),
+      /Container application identity mismatch/,
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test("Linux observation binds runtime container, application, namespace and image", {
+  timeout: 120000,
+}, async () => {
+  const root = await temporary("fortipi-linux-deployment-gate-");
+  const accountId = "a".repeat(32);
+  const operator = await readJson(
+    resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+  );
+  const deployment = object(object(operator).deployment);
+  const runtime = object(object(operator).runtime);
+  const infrastructure = object(runtime.infrastructure);
+  const deploymentId = "d".repeat(64);
+  deployment.deploymentId = deploymentId;
+  deployment.allowedOrigins = ["https://127.0.0.1:10110"];
+  infrastructure.profile = "verified";
+  infrastructure.accountPlan = "paid";
+  infrastructure.capabilities = [
+    {
+      capability: "containers",
+      state: "available",
+      accountPlan: "paid",
+      deploymentId,
+      observedAt: 1,
+    },
+  ];
+  const manifest = object(
+    await readJson(resolve(repository, "packages/fortipi-cli/worker-assets/asset-manifest.json")),
+  );
+  const image = object(manifest.image);
+  assert.equal(typeof image.builtManifestDigest, "string");
+  const builtManifestDigest = image.builtManifestDigest as string;
+  runtime.execution = {
+    kind: "linux",
+    backendId: "linux",
+    host: "container",
+    imageDigest: builtManifestDigest,
+    runtime: { cpuMs: 1, memoryBytes: 1, timeoutMs: 1 },
+  };
+  const operatorPath = resolve(root, "operator.json");
+  await writeFile(operatorPath, JSON.stringify(operator));
+  const prepared = resolve(root, "prepared");
+  const preparedResult = await execute(
+    process.execPath,
+    [
+      resolve(repository, "packages/fortipi-cli/dist/bin.js"),
+      "prepare",
+      "--config",
+      operatorPath,
+      "--directory",
+      prepared,
+      "--non-interactive",
+      "--json",
+    ],
+    root,
+    childEnvironment(),
+    120000,
+  );
+  assert.equal(preparedResult.code, 0, preparedResult.stdout);
+  const receipt = JSON.parse(preparedResult.stdout) as PrepareReceipt;
+  const wrangler = object(await readJson(resolve(prepared, "wrangler.json")));
+  const c = candidate();
+  c.sourceCommit = receipt.sourceCommit;
+  c.assetManifestSha256 = receipt.assetManifestSha256;
+  c.image.builtManifestDigest = builtManifestDigest;
+  const versionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const applicationId = "c".repeat(32);
+  const containerNamespaceId = "e".repeat(32);
+  const containerName = "fortipi-computerd";
+  let linuxFault = "";
+  const cli = deploymentReceipt(
+    JSON.stringify({
+      type: "deploy",
+      version: 1,
+      worker_name: deployment.name,
+      version_id: versionId,
+      targets: [deployment.origin],
+    }),
+    receipt,
+  );
+  const server = await httpFixture((request, response) => {
+    const path = request.url ?? "";
+    let value: unknown;
+    if (path.endsWith(`/containers/applications/${applicationId}`))
+      value = {
+        id: applicationId,
+        account_id: linuxFault === "account" ? "f".repeat(32) : accountId,
+        name: linuxFault === "name" ? "other-container" : containerName,
+        scheduling_policy: "durable_object",
+        durable_objects: {
+          namespace_id: linuxFault === "namespace" ? "f".repeat(32) : containerNamespaceId,
+        },
+        configuration: {
+          image: `registry.example/fortipi@${
+            linuxFault === "image" ? `sha256:${"f".repeat(64)}` : builtManifestDigest
+          }`,
+        },
+      };
+    else if (path.endsWith("/workers/durable_objects/namespaces?page=1&per_page=1000")) {
+      const durable = object(wrangler.durable_objects).bindings;
+      assert.ok(Array.isArray(durable));
+      const inventory = durable.map((binding, index) => {
+        const className = String(object(binding).class_name);
+        const linux = className === "LinuxContainerHost";
+        return {
+          id: linux ? containerNamespaceId : String(index + 1).repeat(32),
+          script:
+            linux && (linuxFault === "fallback-foreign" || linuxFault === "inventory-foreign")
+              ? "foreign-worker"
+              : String(deployment.name),
+          class: className,
+          use_sqlite:
+            !linux ||
+            (linuxFault !== "fallback-non-sqlite" && linuxFault !== "inventory-non-sqlite"),
+          ...(linux && linuxFault === "inventory-preview"
+            ? { preview: { id: "preview-id", slug: "preview", name: "preview" } }
+            : {}),
+          ...(linux && linuxFault === "inventory-dispatch"
+            ? { dispatch_namespace: "user-workers" }
+            : {}),
+        };
+      });
+      const containerNamespace = inventory.find((row) => row.class === "LinuxContainerHost");
+      assert.ok(containerNamespace);
+      if (linuxFault === "fallback-ambiguous")
+        inventory.push({ ...containerNamespace, id: "f".repeat(32) });
+      while (linuxFault === "fallback-truncated" && inventory.length < 1000)
+        inventory.push({
+          id: inventory.length.toString(16).padStart(32, "0"),
+          script: "unrelated-worker",
+          class: "ForeignObject",
+          use_sqlite: true,
+        });
+      value = inventory;
+    } else if (path.endsWith("/workers/subdomain")) value = { subdomain: "example" };
+    else if (path.endsWith("/subdomain")) value = { enabled: true };
+    else if (path.endsWith("/deployments"))
+      value = {
+        deployments: [
+          {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            strategy: "percentage",
+            versions: [{ version_id: versionId, percentage: 100 }],
+          },
+        ],
+      };
+    else if (path.endsWith(`/versions/${versionId}`)) {
+      const migrations = wrangler.migrations;
+      const durable = object(wrangler.durable_objects).bindings;
+      assert.ok(Array.isArray(migrations));
+      assert.ok(Array.isArray(durable));
+      value = {
+        id: versionId,
+        resources: {
+          script: {
+            named_handlers: [
+              "ControlPlane",
+              "AgentSession",
+              "WorkspaceObject",
+              "WorkspaceProxy",
+              "LinuxContainerHost",
+            ].map((name) => ({ name, handlers: ["fetch"] })),
+          },
+          script_runtime: {
+            compatibility_date: wrangler.compatibility_date,
+            compatibility_flags: wrangler.compatibility_flags,
+            migration_tag: object(migrations.at(-1)).tag,
+            containers: [
+              {
+                ...(linuxFault === "runtime-name-absent" ? {} : { name: containerName }),
+                class_name:
+                  linuxFault === "runtime-class" ? "ForeignContainerHost" : "LinuxContainerHost",
+                images:
+                  linuxFault === "runtime-image-missing"
+                    ? {}
+                    : {
+                        computerd: `registry.example/fortipi@${
+                          linuxFault === "runtime-image"
+                            ? `sha256:${"f".repeat(64)}`
+                            : builtManifestDigest
+                        }`,
+                      },
+              },
+              ...(linuxFault === "runtime-extra"
+                ? [{ name: "foreign-container", class_name: "ForeignContainerHost" }]
+                : []),
+            ],
+          },
+          bindings: [
+            ...durable.map((binding, index) => ({
+              type: "durable_object_namespace",
+              ...object(binding),
+              ...(object(binding).class_name === "LinuxContainerHost" &&
+              linuxFault.startsWith("fallback")
+                ? {}
+                : {
+                    namespace_id:
+                      object(binding).class_name === "LinuxContainerHost"
+                        ? containerNamespaceId
+                        : String(index + 1).repeat(32),
+                  }),
+              ...(linuxFault === "foreign-binding" &&
+              object(binding).class_name === "LinuxContainerHost"
+                ? { script_name: "foreign-worker" }
+                : {}),
+            })),
+            { type: "ai", name: "AI" },
+            { type: "json", name: "FORTIPI_CONFIG", json: runtime },
+            {
+              type: "json",
+              name: "FORTIPI_ALLOWED_ORIGINS",
+              json: deployment.allowedOrigins,
+            },
+          ],
+        },
+      };
+    } else if (path === "/health") value = { status: "ok", protocolVersion: "1.0" };
+    else if (path === "/v1/admin/configuration") value = runtime;
+    else throw new Error(`Unexpected fixture route: ${path}`);
+    response.setHeader("content-type", "application/json");
+    response.end(
+      path.startsWith("/client/v4/")
+        ? JSON.stringify({ success: true, result: value })
+        : JSON.stringify(value),
+    );
+  });
+  try {
+    const target: TargetDescriptor = {
+      schemaVersion: 1,
+      accountBindingSha256: sha256(accountId),
+      backend: "linux",
+      operator,
+      containerApplicationId: applicationId,
+      containerApplicationName: containerName,
+      paidAuthorized: true,
+    };
+    const observe = () =>
+      observeDeployment(
+        c,
+        sha256("linux-candidate"),
+        target,
+        prepared,
+        cli,
+        cloudflareRequest(accountId, sha256(accountId), "synthetic-cloud-role", server.transport),
+        server.transport,
+        "synthetic-admin-role",
+      );
+    const identity = await observe();
+    assert.equal(identity.backend, "linux");
+    assert.equal(identity.imageDigest, builtManifestDigest);
+    linuxFault = "fallback";
+    assert.equal((await observe()).workerVersionId, versionId);
+    for (const [fault, pattern] of [
+      ["name", /Container application name mismatch/],
+      ["namespace", /Container namespace mismatch/],
+      ["image", /selected image/],
+      ["account", /Container account binding mismatch/],
+      ["runtime-class", /LinuxContainerHost/],
+      ["runtime-name-absent", /Invalid string/],
+      ["runtime-extra", /Unexpected container runtime metadata/],
+      ["runtime-image", /Runtime container image mismatch/],
+      ["runtime-image-missing", /deep-equal/],
+      ["foreign-binding", /binding owner mismatch/],
+      ["inventory-foreign", /Namespace owner mismatch/],
+      ["inventory-non-sqlite", /Namespace storage mismatch/],
+      ["inventory-preview", /Preview namespace/],
+      ["inventory-dispatch", /Dispatch namespace/],
+      ["fallback-foreign", /Namespace attribution/],
+      ["fallback-ambiguous", /Namespace attribution/],
+      ["fallback-non-sqlite", /Namespace storage mismatch/],
+      ["fallback-truncated", /Namespace inventory unavailable/],
+    ] as const) {
+      linuxFault = fault;
+      await assert.rejects(observe(), pattern);
+    }
+    assert.throws(
+      () => assertTarget({ ...target, containerApplicationId: "invalid-application" }),
+      /input.*match|regular expression/i,
+    );
+    assert.throws(
+      () => assertTarget({ ...target, containerApplicationName: "" }),
+      /Invalid string|input.*match|regular expression/i,
+    );
+  } finally {
+    await server.close();
+    await discard(root);
+  }
+});
+
 test("actual CLI prepare plus HTTP reads bind metadata while config-only Free stays unknown and paid/split drift fails", {
   timeout: 120000,
 }, async () => {
@@ -125,7 +464,16 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
     let value: unknown;
     if (path.startsWith("/client/v4/")) {
       assert.equal(request.headers.authorization, `Bearer ${cloudRole}`);
-      if (path.endsWith("/workers/subdomain"))
+      if (path.endsWith("/workers/durable_objects/namespaces?page=1&per_page=1000")) {
+        const durable = object(wrangler.durable_objects).bindings;
+        assert.ok(Array.isArray(durable));
+        value = durable.map((binding, index) => ({
+          id: String(index + 1).repeat(32),
+          script: object(object(operator).deployment).name,
+          class: object(binding).class_name,
+          use_sqlite: true,
+        }));
+      } else if (path.endsWith("/workers/subdomain"))
         value = {
           subdomain:
             fault === "origin"
@@ -163,19 +511,46 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
               compatibility_date: wrangler.compatibility_date,
               compatibility_flags: wrangler.compatibility_flags,
               migration_tag: object(migrations.at(-1)).tag,
-              exports: Object.fromEntries(
-                ["ControlPlane", "AgentSession", "WorkspaceObject"].map((name) => [
-                  name,
-                  {
-                    type: "durable-object",
-                    storage: "sqlite",
-                    ...(fault === "transfer" ? { state: "expecting-transfer" } : {}),
-                  },
-                ]),
-              ),
+              ...(fault === "declared" || fault === "transfer" || fault === "inert-linux"
+                ? {
+                    exports: {
+                      ...Object.fromEntries(
+                        ["ControlPlane", "AgentSession", "WorkspaceObject"].map((name) => [
+                          name,
+                          {
+                            type: "durable-object",
+                            storage: "sqlite",
+                            ...(fault === "transfer" ? { state: "expecting-transfer" } : {}),
+                          },
+                        ]),
+                      ),
+                      ...(fault === "inert-linux"
+                        ? {
+                            LinuxContainerHost: {
+                              type: "durable-object",
+                              storage: "sqlite",
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
             },
             bindings: [
-              ...durable.map((v) => ({ type: "durable_object_namespace", ...object(v) })),
+              ...durable.map((v, index) => ({
+                type: "durable_object_namespace",
+                ...object(v),
+                ...(fault === "foreign-do" && index === 0 ? { script_name: "foreign-worker" } : {}),
+              })),
+              ...(fault === "extra-do"
+                ? [
+                    {
+                      type: "durable_object_namespace",
+                      name: "FOREIGN",
+                      class_name: "ForeignObject",
+                    },
+                  ]
+                : []),
               { type: "ai", name: "AI" },
               { type: "json", name: "FORTIPI_CONFIG", json: runtime },
               ...(fault === "origins-missing"
@@ -289,6 +664,14 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
     await assert.rejects(observe(), /Split or stale/);
     fault = "loader";
     await assert.rejects(observe());
+    fault = "extra-do";
+    await assert.rejects(observe(), /Unexpected Durable Object binding/);
+    fault = "foreign-do";
+    await assert.rejects(observe(), /binding owner mismatch/);
+    fault = "declared";
+    assert.equal((await observe()).deploymentId, identity.deploymentId);
+    fault = "inert-linux";
+    assert.equal((await observe()).deploymentId, identity.deploymentId);
     fault = "transfer";
     await assert.rejects(observe());
     fault = "origin";

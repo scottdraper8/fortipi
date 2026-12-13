@@ -93,12 +93,23 @@ export function cloudflareRequest(
     if (path.startsWith("/containers/applications/")) {
       const app = object(value.result);
       assert.ok(app.account_id === account, "Container account binding mismatch");
+      assert.equal(app.scheduling_policy, "durable_object");
       const image = object(app.configuration).image;
       assert.ok(typeof image === "string");
       const match = image.match(/@(sha256:[a-f0-9]{64})$/);
       assert.ok(match, "Actual selected image digest uninspectable");
+      const applicationId = path.slice("/containers/applications/".length);
+      assert.match(
+        applicationId,
+        /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i,
+      );
+      assert.equal(app.id, applicationId, "Container application identity mismatch");
+      const namespaceId = string(object(app.durable_objects).namespace_id);
+      assert.match(namespaceId, /^[a-f0-9]{32}$/);
       return {
         accountBindingSha256,
+        applicationId,
+        namespaceId,
         name: app.name,
         imageDigest: match[1],
       };
@@ -195,23 +206,73 @@ export async function observeDeployment(
     object(wrangler.migrations.at(-1)).tag,
     "Migration identity mismatch",
   );
-  const declared = object(runtime.exports);
-  for (const name of ["ControlPlane", "AgentSession", "WorkspaceObject"]) {
-    const definition = object(declared[name]);
-    assert.equal(definition.type, "durable-object");
-    assert.equal(definition.storage, "sqlite");
-    assert.equal(definition.state === undefined ? "created" : definition.state, "created");
-  }
+  const declared = runtime.exports === undefined ? undefined : object(runtime.exports);
+  if (declared)
+    for (const name of ["ControlPlane", "AgentSession", "WorkspaceObject"]) {
+      const definition = object(declared[name]);
+      assert.equal(definition.type, "durable-object");
+      assert.equal(definition.storage, "sqlite");
+      assert.equal(definition.state === undefined ? "created" : definition.state, "created");
+    }
   checkpoint("bindings");
   assert.ok(Array.isArray(resources.bindings), "Uninspectable version bindings");
   const bindings = resources.bindings.map(object);
   const expected = object(wrangler.durable_objects);
   assert.ok(Array.isArray(expected.bindings));
+  const durableBindings = bindings.filter((binding) => binding.type === "durable_object_namespace");
+  assert.equal(
+    durableBindings.length,
+    expected.bindings.length,
+    "Unexpected Durable Object binding",
+  );
+  const selectedDurableBindings = new Map<string, Record<string, unknown>>();
   for (const desired of expected.bindings.map(object)) {
-    const binding = bindings.filter((b) => b.name === desired.name);
+    const binding = durableBindings.filter((b) => b.name === desired.name);
     assert.equal(binding.length, 1);
-    assert.equal(binding[0]?.type, "durable_object_namespace");
-    assert.equal(binding[0]?.class_name, desired.class_name);
+    const selected = binding[0];
+    assert.ok(selected);
+    assert.equal(selected.type, "durable_object_namespace");
+    assert.equal(selected.class_name, desired.class_name);
+    assert.ok(
+      selected.script_name === undefined || selected.script_name === deployment.name,
+      "Durable Object binding owner mismatch",
+    );
+    selectedDurableBindings.set(string(desired.name), selected);
+  }
+  const listedNamespaces = await request(
+    "/workers/durable_objects/namespaces?page=1&per_page=1000",
+  );
+  assert.ok(
+    Array.isArray(listedNamespaces) && listedNamespaces.length < 1000,
+    "Namespace inventory unavailable",
+  );
+  const namespaceInventory = listedNamespaces.map(object);
+  const selectedNamespaceIds = new Map<string, string>();
+  for (const desired of expected.bindings.map(object)) {
+    const name = string(desired.name);
+    const className = string(desired.class_name);
+    const selected = object(selectedDurableBindings.get(name));
+    if (selected.namespace_id !== undefined)
+      assert.match(string(selected.namespace_id), /^[a-f0-9]{32}$/);
+    const candidates = namespaceInventory.filter((row) =>
+      selected.namespace_id === undefined
+        ? row.script === deployment.name && row.class === className
+        : row.id === selected.namespace_id,
+    );
+    assert.equal(candidates.length, 1, "Namespace attribution unavailable or ambiguous");
+    const namespace = object(candidates[0]);
+    const namespaceId = string(namespace.id);
+    assert.match(namespaceId, /^[a-f0-9]{32}$/);
+    assert.equal(namespace.script, deployment.name, "Namespace owner mismatch");
+    assert.equal(namespace.class, className, "Namespace class mismatch");
+    assert.equal(namespace.use_sqlite, true, "Namespace storage mismatch");
+    assert.equal(namespace.preview, undefined, "Preview namespace is not deployable identity");
+    assert.equal(
+      namespace.dispatch_namespace,
+      undefined,
+      "Dispatch namespace is not deployable identity",
+    );
+    selectedNamespaceIds.set(name, namespaceId);
   }
   const variable = bindings.filter((b) => b.name === "FORTIPI_CONFIG");
   assert.equal(variable.length, 1);
@@ -246,24 +307,67 @@ export async function observeDeployment(
   assert.equal(Boolean(wrangler.containers), target.backend === "linux");
   let imageDigest: string | null = null;
   if (target.backend === "linux") {
-    const expectedContainer = string(object(declared.LinuxContainerHost).container);
-    const application = object(
-      await request(`/containers/applications/${string(target.containerApplicationId)}`),
+    assert.ok(names.includes("LinuxContainerHost"), "Missing actual container DO export");
+    let declaredContainer: string | undefined;
+    if (declared) {
+      const definition = object(declared.LinuxContainerHost);
+      assert.equal(definition.type, "durable-object");
+      assert.equal(definition.storage, "sqlite");
+      assert.equal(definition.state === undefined ? "created" : definition.state, "created");
+      declaredContainer = string(definition.container);
+    }
+    assert.ok(Array.isArray(runtime.containers), "Container runtime metadata unavailable");
+    assert.equal(runtime.containers.length, 1, "Unexpected container runtime metadata");
+    const deployedContainer = object(runtime.containers[0]);
+    assert.equal(deployedContainer.class_name, "LinuxContainerHost");
+    const deployedImages = object(deployedContainer.images);
+    assert.deepEqual(Object.keys(deployedImages).sort(), ["computerd"]);
+    assert.match(
+      string(deployedImages.computerd),
+      new RegExp(`@${candidate.image.builtManifestDigest}$`),
+      "Runtime container image mismatch",
     );
+    const runtimeContainerName = string(deployedContainer.name);
+    const expectedApplicationName = string(target.containerApplicationName);
+    if (declaredContainer !== undefined)
+      assert.equal(declaredContainer, expectedApplicationName, "Container export name mismatch");
+    assert.equal(runtimeContainerName, expectedApplicationName, "Container metadata name mismatch");
+    const applicationId = string(target.containerApplicationId);
+    const application = object(await request(`/containers/applications/${applicationId}`));
     assert.equal(application.accountBindingSha256, target.accountBindingSha256);
-    assert.equal(application.name, expectedContainer);
+    assert.equal(application.applicationId, applicationId);
+    const applicationName = string(application.name);
+    assert.equal(applicationName, expectedApplicationName, "Container application name mismatch");
+    // The Durable Object namespace is the authoritative application-to-version link.
+    assert.equal(
+      selectedNamespaceIds.get("LINUX_CONTAINERS"),
+      application.namespaceId,
+      "Container namespace mismatch",
+    );
     imageDigest = string(application.imageDigest);
-    assert.equal(imageDigest, object(config.execution).imageDigest);
+    assert.equal(
+      imageDigest,
+      object(config.execution).imageDigest,
+      "Actual selected image differs from prepared runtime",
+    );
     assert.equal(
       imageDigest,
       candidate.image.builtManifestDigest,
       "Selected image differs from qualified candidate",
     );
-  } else
+  } else {
     assert.ok(
-      !declared.LinuxContainerHost || !object(declared.LinuxContainerHost).container,
-      "Unexpected paid container export",
+      runtime.containers === undefined ||
+        (Array.isArray(runtime.containers) && runtime.containers.length === 0),
+      "Unexpected container runtime metadata",
     );
+    if (declared?.LinuxContainerHost)
+      assert.equal(
+        object(declared.LinuxContainerHost).container,
+        undefined,
+        "Unexpected paid container export",
+      );
+  }
   checkpoint("health");
   const health = await transport(`${string(deployment.origin)}/health`, {
     redirect: "error",

@@ -39,7 +39,7 @@ Missing runner/fixture or missing required rows fails. The runner writes `gate.j
 
 ## Protected targets and credentials
 
-`Deploy and independently verify` accepts one nonsecret target with `schemaVersion:1`, `accountBindingSha256`, optional `slot`, `backend`, and validated `operator`; Linux adds the actual `containerApplicationId`. Paid selection requires explicit `paidAuthorized:true` and paid capabilities. Slot is only `production` (default) or `paid-validation`; each selects its own existing protected environment secrets. Production stays Free by default. Free omits both Loader and Containers; selecting a slot never changes a subscription.
+`Deploy and independently verify` accepts one nonsecret target with `schemaVersion:1`, `accountBindingSha256`, optional `slot`, `backend`, and validated `operator`; Linux adds the actual `containerApplicationId` and `containerApplicationName`. Paid selection requires explicit `paidAuthorized:true` and paid capabilities. Slot is only `production` (default) or `paid-validation`; each selects its own existing protected environment secrets. Production stays Free by default. Free omits both Loader and Containers; selecting a slot never changes a subscription.
 
 The target operator's deployment must omit `accountId`. Compute the public account hash outside these artifacts; the actual `CLOUDFLARE_ACCOUNT_ID` remains a job-only secret. Controllers compare its SHA-256 before Cloudflare requests or passing it privately to Wrangler. Only hash bindings enter receipts, configuration or artifacts. Do not include keys, tokens, raw IDs, secret references containing values, credential-bearing URLs or auth responses in dispatch data. Never dump the environment or read auth files.
 
