@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "77bd9026b6c4e48a8fd57c2167b78c8424746d12",
+        "commit": "985a1a9d7b58ed673ffd03e67510512115786897",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "99f43588701cea51a5f4a28dff2406dfa3cc95976ac18bf5e64d6a69e0c6252d",
-          "packages/chord": "0de333d2e2cecdbbfa71270826dcd3dac6e298de4e3441a08f8478ff733d108b",
+          "packages/chord": "faaebf80cd52e574a35dc40dadd3b79147f8e637586a95d15a8c8d23b534dcee",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "124843ef4a38d3283e640189be687db217bffd83f460e6d363345e13fca2be8f",
           "packages/env": "6ca482475174c6fb20bef7be128e046ff27d3a8cf76d338cb24a374ebb20a34c",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "ff535a8f4add6b3abb084a3e0e16ca33173911c8c066504e85ff2903f3126a68"
+        "sha256": "0432703d5b13c69e57481e8ff835d0714694a64a2ea8c650aeacc1b68e783381"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-14T02:14:27.527Z",
-      "reviewNote": "Reviewed 15ba979c..77bd9026: 189 commits, 17 touching watched trees (AI 2, Chord 2, Durable 11, env 2; agent/codemode/mcp/schema/telemetry/tui byte-identical). AI fixes a second credential read and removes an unreachable Radius import; FortiPi calls getAuth, not checkAuth/getAvailable, and registers no Radius. Chord fixes forked-worker lost-link recovery, but FortiPi imports only chord/context and chord/sqlite. Durable changes affect built-in PowerShell/file tools and nested-call subject, code-mode metadata and park handling; FortiPi installs only its model-issued fortipi tools and uses no pi-durable/tools, executeTool nested calls or pi-durable codemode. pi-env is absent from the runtime. The final commit is P4-mac only. Head is untagged with 1.10.0 manifests, not a published coherent cohort. Exact Pi/Chord 1.6.0 satisfies Agents 0.34.0's ~1.6.0 peers. Retain; no reachable security or durability fix requires backport."
+      "reviewedAt": "2026-12-14T03:40:47.743Z",
+      "reviewNote": "Reviewed 77bd9026..985a1a9d: 41 commits; only four touch watched packages, all Chord (e28c0874, fba756d9, f8403088, 39d54a05). They intentionally make JSON member/derive watch() wait through failures before its first value, add end/recheck handling, and mark the semantic change breaking; signatures, exports/manifests, SQLite/context and every watched Pi package are unchanged. FortiPi installs exact Chord/Pi 1.6.0 with Agents 0.34.0, imports Chord only for context and SQLite types, and its Pi/public projection watches use Pi Durable's own Watch mounts, not Chord Source/list/react watchables. These commits are untagged and absent from npm 1.10.0; no published cohort contains them, while Agents 0.34.0 requires ~1.6.0 peers. The two commits after 85c30617 are P4-only and watched hashes are identical. SAFE_RETAIN exact 1.6.0; do not partial-backport; require first-failure heal/end/abort and public recovery/routing/list qualification before future adoption."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-14T02:14:27.527Z",
+        "basisReviewedAt": "2026-12-14T03:40:47.743Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 77bd9026: AI credential/Radius cleanup, Chord forked-worker recovery, Durable built-in file-tool and nested-call metadata, pi-env builds and a P4-only tip do not alter FortiPi's consumed paths. Provider auth, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 985a1a9d: the unreleased Chord first-failure watch semantic is not installed or reachable through FortiPi's consumed context/SQLite types or Pi Durable Watch mounts; later commits are P4-only. Provider auth, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
