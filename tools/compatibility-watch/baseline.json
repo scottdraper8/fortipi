@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "dbaf92b02df80ec53e0bb48ebda461b686500869",
+        "commit": "33a5d542d76688dbef3650dcd811031d5ee4edce",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "e838d32e6d157f31e18cfa3068c372d9c6e7aa52332427f7fe90c75f3d0662c2"
+          "src/content/compatibility-flags": "5b70397abd58714dd5f91d8edff392518e414cce68d76d81e16cb14e3f4c33d2"
         },
-        "sha256": "476e8fafb67b3b8b097756ffbc015aa1b3c09e15d0914c945791824ecbe73812"
+        "sha256": "3a667378b69508ee1170d41972a79aa415b4e73f7cfbd2d4f3ba238ea28d509d"
       },
       "pins": {},
-      "reviewedAt": "2026-12-11T17:58:01.972Z",
-      "reviewNote": "Reviewed fd4076e2..dbaf92b0 across all 19 commits and the complete watched compatibility trees. The only watched semantic changes add enable_abortsignal_rpc/disable_abortsignal_rpc for compatibility date 2027-01-12 and update rpc_dispose_cancels_call guidance to use that signal for Durable Object work. FortiPi retains compatibility date 2026-11-10, does not enable the new flag, does not pass AbortSignal values over Workers RPC and keeps its explicit request-signal settings unchanged. The new behavior therefore remains disabled; no RPC cancellation, Durable Object lifecycle, configuration or runtime migration is adopted."
+      "reviewedAt": "2026-12-14T09:22:06.010Z",
+      "reviewNote": "Reviewed cloudflare-docs dbaf92b0..33a5d542 against the authoritative 2026-11-10 compatibility date. The only compatibility-tree change adds blob_string_parts_usvstring, defaulting on from 2027-01-26 and therefore inactive here. Because 2026-11-10 predates the 2026-11-17 Request.signal default, enable_request_signal remains necessary; request_signal_passthrough and no_web_socket_compression remain intentional. nodejs_compat is redundant after 2026-08-04 but documented safe to retain. No release-security gate requires adoption or blocking."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "985a1a9d7b58ed673ffd03e67510512115786897",
+        "commit": "a72730a7b6ea14749f1201fb1624a0a95efc32e3",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "99f43588701cea51a5f4a28dff2406dfa3cc95976ac18bf5e64d6a69e0c6252d",
-          "packages/chord": "faaebf80cd52e574a35dc40dadd3b79147f8e637586a95d15a8c8d23b534dcee",
+          "packages/chord": "d499314523dbf67adc106a1223be06edcd97cdc3ae40bd0f0a3fac03ba6c43ae",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "124843ef4a38d3283e640189be687db217bffd83f460e6d363345e13fca2be8f",
           "packages/env": "6ca482475174c6fb20bef7be128e046ff27d3a8cf76d338cb24a374ebb20a34c",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "0432703d5b13c69e57481e8ff835d0714694a64a2ea8c650aeacc1b68e783381"
+        "sha256": "4d6dcdeabb2a04aa2e0c13b45988eb486b21108237b8163b48f24203586532a3"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-14T03:40:47.743Z",
-      "reviewNote": "Reviewed 77bd9026..985a1a9d: 41 commits; only four touch watched packages, all Chord (e28c0874, fba756d9, f8403088, 39d54a05). They intentionally make JSON member/derive watch() wait through failures before its first value, add end/recheck handling, and mark the semantic change breaking; signatures, exports/manifests, SQLite/context and every watched Pi package are unchanged. FortiPi installs exact Chord/Pi 1.6.0 with Agents 0.34.0, imports Chord only for context and SQLite types, and its Pi/public projection watches use Pi Durable's own Watch mounts, not Chord Source/list/react watchables. These commits are untagged and absent from npm 1.10.0; no published cohort contains them, while Agents 0.34.0 requires ~1.6.0 peers. The two commits after 85c30617 are P4-only and watched hashes are identical. SAFE_RETAIN exact 1.6.0; do not partial-backport; require first-failure heal/end/abort and public recovery/routing/list qualification before future adoption."
+      "reviewedAt": "2026-12-14T09:22:06.010Z",
+      "reviewNote": "Reviewed 985a1a9d..a72730a7: 54 commits; only ef518276 and 34d97374 touch watched Chord. They add optional host.accept admittedOrigin, expose it as ctx.admittedOrigin only for calls arriving on that link, preserve it through ctx.trace, exclude it from principal/sharing keys and ctx.get, and never relay it; the second commit exports AcceptOptions. FortiPi pins exact Pi/Chord 1.6.0 with Agents 0.34.0, imports Chord only via context and SQLite, uses Pi Durable Watch/SQLite and Agents WebSockets—not Chord Host or HTTP links—and independently validates HTTP/WebSocket Origin. The live deployment qualification retry changes only FortiPi HTTP createConversation/configuration evidence and is unaffected. Changes are post-v1.10.0 and absent from published Chord 1.10.0; no coherent Agents/Pi cohort carries them. SAFE_RETAIN 1.6.0; do not backport. Reassess a published cohort with Chord link-origin, Ctx compile, PiHarness recovery, public Origin, and deployed retry qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-14T03:40:47.743Z",
+        "basisReviewedAt": "2026-12-14T09:22:06.010Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,7 +324,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 985a1a9d: the unreleased Chord first-failure watch semantic is not installed or reachable through FortiPi's consumed context/SQLite types or Pi Durable Watch mounts; later commits are P4-only. Provider auth, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through a72730a7: unreleased Chord first-failure watches and link-admitted-origin host APIs are not installed or reachable through FortiPi's consumed context/SQLite types or Pi Durable mounts. Provider auth, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",

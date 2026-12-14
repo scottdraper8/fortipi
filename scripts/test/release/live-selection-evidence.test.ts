@@ -19,6 +19,7 @@ import {
   assertSelectionOwnership,
   awaitPhaseConfiguration,
   cleanupSelectionResources,
+  createConversationWithRetry,
   createSelectionOwnership,
   SelectionJournal,
   type SelectionOwnership,
@@ -212,6 +213,164 @@ const writerScope = {
   tools: [],
   actions: ["workspace.read", "workspace.write", "workspaces.read"],
 };
+test("conversation setup retries only validated idempotent transient failures", async (t) => {
+  const attempts: unknown[] = [],
+    received: unknown[] = [];
+  let calls = 0;
+  const server = createServer(async (request, response) => {
+    calls++;
+    let body = "";
+    for await (const chunk of request) body += String(chunk);
+    received.push(JSON.parse(body));
+    response.setHeader("content-type", "application/json");
+    if (calls === 1) {
+      response.statusCode = 503;
+      response.end(
+        JSON.stringify({
+          error: {
+            code: "unavailable",
+            message: "provider detail must not enter custody",
+            requestId: "8b7d54d9-1022-4604-a014-5159f4362111",
+            retryable: true,
+            details: { retryAfterMs: 1 },
+          },
+        }),
+      );
+      return;
+    }
+    response.statusCode = 200;
+    response.end(
+      JSON.stringify({
+        conversationId: "conversation",
+        agentId: "agent",
+        title: "selection-preferred-b",
+        revision: "revision",
+        createdAt: Date.now(),
+        taskState: { state: "idle" },
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const request = {
+      operationId: "createConversation" as const,
+      path: { agentId: "agent" },
+      query: {},
+      body: {
+        requestId: "9e5e07f2-c7f4-49ee-a46f-f1e49b5f170f",
+        title: "selection-preferred-b",
+      },
+    },
+    result = await createConversationWithRetry(
+      new RoleContext(`http://127.0.0.1:${address.port}`, admin),
+      request,
+      "preferred-b",
+      async (attempt) => void attempts.push(attempt),
+      { wait: async () => {} },
+    );
+  assert.equal(result.conversationId, "conversation");
+  assert.equal(calls, 2);
+  assert.deepEqual(received, [request.body, request.body]);
+  assert.deepEqual(
+    attempts.map((value) => {
+      const row = value as { outcome: string; status: number | null; code: string | null };
+      return [row.outcome, row.status, row.code];
+    }),
+    [
+      ["unknown", null, null],
+      ["retryable-failure", 503, "unavailable"],
+      ["unknown", null, null],
+      ["success", null, null],
+    ],
+  );
+  assert.ok(!JSON.stringify(attempts).includes("provider detail"));
+});
+
+test("conversation setup rejects authorization and over-deadline hints without retry", async () => {
+  const request = {
+    operationId: "createConversation" as const,
+    path: { agentId: "agent" },
+    query: {},
+    body: {
+      requestId: "fda19f05-5e96-4f5e-9819-db1e1dcb9923",
+      title: "selection-preferred-b",
+    },
+  };
+  for (const failure of [
+    new CoordinatorHttpFailure("createConversation", 401),
+    new CoordinatorHttpFailure("createConversation", 429, {
+      code: "rate_limited",
+      retryable: true,
+      retryAfterMs: 60000,
+    }),
+  ]) {
+    let calls = 0;
+    const records: unknown[] = [],
+      roles = {
+        call: async () => {
+          calls++;
+          throw failure;
+        },
+      } as Pick<RoleContext, "call">;
+    await assert.rejects(
+      createConversationWithRetry(
+        roles,
+        request,
+        "preferred-b",
+        async (attempt) => void records.push(attempt),
+        { deadlineMs: 60000, wait: async () => assert.fail("must not wait") },
+      ),
+      (error) => error === failure,
+    );
+    assert.equal(calls, 1);
+    assert.equal((records.at(-1) as { outcome: string }).outcome, "terminal-failure");
+  }
+});
+
+test("conversation setup retries one ambiguous lost response with the same request", async () => {
+  const requests: unknown[] = [],
+    records: unknown[] = [],
+    request = {
+      operationId: "createConversation" as const,
+      path: { agentId: "agent" },
+      query: {},
+      body: {
+        requestId: "d8e66ffc-ddec-40c8-87a0-b3cc6cb937a3",
+        title: "selection-preferred-b",
+      },
+    },
+    expectedRequest = structuredClone(request);
+  let calls = 0;
+  const roles = {
+    call: async (input: unknown) => {
+      calls++;
+      requests.push(structuredClone(input));
+      if (calls === 1) throw new TypeError("response lost");
+      return { conversationId: "conversation" };
+    },
+  } as Pick<RoleContext, "call">;
+  await createConversationWithRetry(
+    roles,
+    request,
+    "preferred-b",
+    async (attempt) => {
+      records.push(attempt);
+      if (records.length === 1) request.body.title = "mutated-after-pre-send-custody";
+    },
+    { wait: async () => {} },
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(requests, [expectedRequest, expectedRequest]);
+  assert.equal((records[1] as { category: string }).category, "transport");
+  assert.equal((records[1] as { outcome: string }).outcome, "retryable-failure");
+});
+
 test("acknowledged admission before any approval/job remains independently cancellable; lost send stays unknown without retry", async (t) => {
   const directory = await privateControlDirectory("selection-admission-");
   t.after(() => rm(directory, { recursive: true, force: true }));
