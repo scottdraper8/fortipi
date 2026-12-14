@@ -9,6 +9,7 @@ import type {
   OperationId,
   OperationRequest,
   OperationValue,
+  ProtocolError,
   RevocationReceipt,
 } from "../../packages/fortipi-contract/dist/index.js";
 import { routeCatalog, wireLimits } from "../../packages/fortipi-contract/dist/index.js";
@@ -75,10 +76,24 @@ export function projectCleanupDiagnostic(value: unknown): CleanupDiagnostic | nu
 export class CoordinatorHttpFailure extends Error {
   readonly operationId: OperationId;
   readonly status: number;
-  constructor(operationId: OperationId, status: number) {
+  readonly code: ProtocolError["code"] | null;
+  readonly retryable: boolean | null;
+  readonly retryAfterMs: number | null;
+  constructor(
+    operationId: OperationId,
+    status: number,
+    details?: {
+      code: ProtocolError["code"];
+      retryable: boolean;
+      retryAfterMs: number | null;
+    },
+  ) {
     super(`Trusted public coordinator operation failed: ${operationId} (${status})`);
     this.operationId = operationId;
     this.status = status;
+    this.code = details?.code ?? null;
+    this.retryable = details?.retryable ?? null;
+    this.retryAfterMs = details?.retryAfterMs ?? null;
   }
 }
 class CleanupFailure extends Error {
@@ -118,6 +133,32 @@ function rateLimitWait(response: Response, value: unknown): number | undefined {
   const headerMs = Number(header) * 1000;
   if (!Number.isSafeInteger(headerMs) || headerMs > 86400000) return undefined;
   return Math.max(delay, headerMs);
+}
+async function coordinatorFailureDetails(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{
+  code: ProtocolError["code"];
+  retryable: boolean;
+  retryAfterMs: number | null;
+} | null> {
+  try {
+    const bytes = await readBounded(response, wireLimits.jsonBytes, signal);
+    const value: unknown = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+    );
+    receiptValidation.assert("ErrorBody", value);
+    const { error } = value as ErrorBody;
+    const retryAfterMs = error.details?.retryAfterMs;
+    return {
+      code: error.code,
+      retryable: error.retryable,
+      retryAfterMs:
+        retryAfterMs !== undefined && Number.isSafeInteger(retryAfterMs) ? retryAfterMs : null,
+    };
+  } catch {
+    return null;
+  }
 }
 /** Trusted coordinator only. Never pass this object/admin to a client child. */
 export class RoleContext {
@@ -183,7 +224,12 @@ export class RoleContext {
       } else void response.body?.cancel().catch(() => {});
       throw new CleanupFailure("http-non-ok", response.status, retryAfterMs);
     }
-    if (!response.ok) throw new CoordinatorHttpFailure(input.operationId, response.status);
+    if (!response.ok)
+      throw new CoordinatorHttpFailure(
+        input.operationId,
+        response.status,
+        (await coordinatorFailureDetails(response, signal)) ?? undefined,
+      );
     let value: unknown;
     try {
       value =

@@ -17,6 +17,8 @@ import {
   type Job,
   type MessageSubmit,
   manifestDigest,
+  type OperationRequest,
+  type OperationValue,
   type ResourceScope,
   schemaRefs,
   schemaRegistry,
@@ -140,6 +142,18 @@ export interface SelectionOwnedAdmission {
   receipt?: AdmissionReceipt;
   task?: Task;
 }
+export interface SelectionSetupAttempt {
+  operation: "createConversation";
+  case: SelectionCase;
+  attempt: number;
+  startedAt: string;
+  completedAt?: string;
+  category: "pending" | "success" | "http" | "transport";
+  outcome: "unknown" | "success" | "retryable-failure" | "terminal-failure";
+  status: number | null;
+  code: "rate_limited" | "unavailable" | null;
+  retryAfterMs: number | null;
+}
 export interface SelectionOwnership {
   schemaVersion: 1;
   sourceCommit: string;
@@ -161,6 +175,7 @@ export interface SelectionOwnership {
     agentId?: string;
     workspaceId?: string;
     conversations: Partial<Record<SelectionCase, string>>;
+    setupAttempts?: SelectionSetupAttempt[];
     phases: {
       phase: "a" | "b" | "f";
       target: TargetDescriptor;
@@ -339,7 +354,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "executorRevocations",
       "nativeClosure",
     ],
-    ["agentId", "workspaceId", "cleanup", "issuanceDeployment"],
+    ["agentId", "workspaceId", "cleanup", "issuanceDeployment", "setupAttempts"],
   );
   assertTarget(body.reviewedTarget);
   assert.ok(body.mode === "perform" || body.mode === "verify-existing");
@@ -353,6 +368,59 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
   const ids = body.executorIds;
   assert.ok(Array.isArray(ids) && ids.length === 2 && ids[0] !== ids[1]);
   for (const id of ids) assert.match(id, /^[a-zA-Z0-9_-]{1,128}$/);
+  if (body.setupAttempts !== undefined) {
+    assert.ok(
+      Array.isArray(body.setupAttempts) && body.setupAttempts.length <= selectionCases.length * 3,
+    );
+    const seen = new Set<string>();
+    for (const attempt of body.setupAttempts as SelectionSetupAttempt[]) {
+      rawObject(
+        attempt,
+        [
+          "operation",
+          "case",
+          "attempt",
+          "startedAt",
+          "category",
+          "outcome",
+          "status",
+          "code",
+          "retryAfterMs",
+        ],
+        ["completedAt"],
+      );
+      assert.equal(attempt.operation, "createConversation");
+      assert.ok(selectionCases.includes(attempt.case));
+      assert.ok(
+        Number.isSafeInteger(attempt.attempt) && attempt.attempt >= 1 && attempt.attempt <= 3,
+      );
+      assert.ok(!Number.isNaN(Date.parse(attempt.startedAt)));
+      if (attempt.completedAt !== undefined)
+        assert.ok(!Number.isNaN(Date.parse(attempt.completedAt)));
+      assert.ok(["pending", "success", "http", "transport"].includes(attempt.category));
+      assert.ok(
+        ["unknown", "success", "retryable-failure", "terminal-failure"].includes(attempt.outcome),
+      );
+      assert.ok(
+        attempt.status === null ||
+          (Number.isSafeInteger(attempt.status) && attempt.status >= 100 && attempt.status <= 599),
+      );
+      assert.ok(
+        attempt.code === null || attempt.code === "rate_limited" || attempt.code === "unavailable",
+      );
+      assert.ok(
+        attempt.retryAfterMs === null ||
+          (Number.isSafeInteger(attempt.retryAfterMs) &&
+            attempt.retryAfterMs >= 1 &&
+            attempt.retryAfterMs <= 60000),
+      );
+      assert.equal(attempt.category === "pending", attempt.outcome === "unknown");
+      assert.equal(attempt.outcome === "unknown", attempt.completedAt === undefined);
+      const key = `${attempt.case}:${attempt.attempt}`;
+      assert.ok(!seen.has(key));
+      seen.add(key);
+    }
+  }
   assert.ok(Array.isArray(body.roles) && body.roles.length === roleNames.length);
   assert.deepEqual(
     body.roles.map((r) => r.name),
@@ -835,6 +903,89 @@ function adminKey() {
   assert.ok(key && key.length >= 32);
   return key;
 }
+function ambiguousCoordinatorFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    error instanceof SyntaxError ||
+    (error instanceof DOMException &&
+      (error.name === "AbortError" || error.name === "TimeoutError"))
+  );
+}
+export async function createConversationWithRetry(
+  roles: Pick<RoleContext, "call">,
+  input: OperationRequest<"createConversation">,
+  name: SelectionCase,
+  record: (attempt: SelectionSetupAttempt) => Promise<void>,
+  options: {
+    attempts?: number;
+    deadlineMs?: number;
+    now?: () => number;
+    wait?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<OperationValue<"createConversation">> {
+  const attempts = options.attempts ?? 3,
+    deadlineMs = options.deadlineMs ?? 95000,
+    now = options.now ?? Date.now,
+    wait = options.wait ?? delay;
+  assert.ok(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 3);
+  assert.ok(Number.isSafeInteger(deadlineMs) && deadlineMs >= 30000 && deadlineMs <= 95000);
+  const request = structuredClone(input),
+    deadline = now() + deadlineMs;
+  let ambiguousRetried = false;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const row: SelectionSetupAttempt = {
+      operation: "createConversation",
+      case: name,
+      attempt,
+      startedAt: new Date(now()).toISOString(),
+      category: "pending",
+      outcome: "unknown",
+      status: null,
+      code: null,
+      retryAfterMs: null,
+    };
+    await record(structuredClone(row));
+    try {
+      const value = await roles.call(request, deadline);
+      row.completedAt = new Date(now()).toISOString();
+      row.category = "success";
+      row.outcome = "success";
+      await record(structuredClone(row));
+      return value;
+    } catch (error) {
+      let retryAfterMs: number | null = null;
+      if (error instanceof CoordinatorHttpFailure) {
+        row.category = "http";
+        row.status = error.status;
+        row.code =
+          error.code === "rate_limited" || error.code === "unavailable" ? error.code : null;
+        if (
+          ((error.status === 429 && error.code === "rate_limited") ||
+            (error.status === 503 && error.code === "unavailable")) &&
+          error.retryable === true &&
+          error.retryAfterMs !== null &&
+          Number.isSafeInteger(error.retryAfterMs) &&
+          error.retryAfterMs >= 1 &&
+          error.retryAfterMs <= 60000
+        )
+          retryAfterMs = error.retryAfterMs;
+      } else if (!ambiguousRetried && ambiguousCoordinatorFailure(error)) {
+        row.category = "transport";
+        retryAfterMs = 1000;
+        ambiguousRetried = true;
+      } else row.category = "transport";
+      const enoughTime =
+        retryAfterMs !== null && attempt < attempts && now() + retryAfterMs + 30000 <= deadline;
+      row.completedAt = new Date(now()).toISOString();
+      row.retryAfterMs = retryAfterMs;
+      row.outcome = enoughTime ? "retryable-failure" : "terminal-failure";
+      await record(structuredClone(row));
+      if (!enoughTime || retryAfterMs === null) throw error;
+      await wait(retryAfterMs);
+    }
+  }
+  throw new Error(failure);
+}
 export async function awaitPhaseConfiguration(
   deployment: DeploymentIdentity,
   read: () => Promise<Configuration>,
@@ -901,6 +1052,7 @@ export function createSelectionOwnership(
         selectionCases.map((name) => [name, randomUUID()]),
       ) as Record<SelectionCase, string>,
       conversations: {},
+      setupAttempts: [],
       phases: [],
       stages: [],
       jobs: [],
@@ -1136,12 +1288,26 @@ export async function operateSelection(input: {
     owned.body.agentId = agent.agentId;
     await journal.save();
     for (const name of selectionCases) {
-      const conversation = await roles.call({
-        operationId: "createConversation",
-        path: { agentId: agent.agentId },
-        query: {},
-        body: { requestId: owned.body.conversationRequestIds[name], title: `selection-${name}` },
-      });
+      const conversation = await createConversationWithRetry(
+        roles,
+        {
+          operationId: "createConversation",
+          path: { agentId: agent.agentId },
+          query: {},
+          body: { requestId: owned.body.conversationRequestIds[name], title: `selection-${name}` },
+        },
+        name,
+        async (attempt) => {
+          if (!owned.body.setupAttempts) owned.body.setupAttempts = [];
+          const setupAttempts = owned.body.setupAttempts,
+            index = setupAttempts.findIndex(
+              (saved) => saved.case === attempt.case && saved.attempt === attempt.attempt,
+            );
+          if (index === -1) setupAttempts.push(attempt);
+          else setupAttempts[index] = attempt;
+          await journal.save();
+        },
+      );
       owned.body.conversations[name] = conversation.conversationId;
       await journal.save();
     }
