@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "9b3e8aa7cfa5da8f2408c4461634c42ca2f05310",
-        "version": "v1.20261211.1",
-        "sha256": "e056e933ae7e0f83ecacea4901858caf056b54ebe27373d9d1e369c46ce3663e",
+        "commit": "ffaa53f0ccb9bcabf1730caa256dc64538acbe80",
+        "version": "v1.20261213.1",
+        "sha256": "1bf2107ea62c8bf53b69c505ecb7aaec5508ae79d610900c218ad4600a035598",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-13T15:35:13.809Z",
-      "reviewNote": "Reviewed 4a278a0c..9b3e8aa7 for v1.20261211.1. Cap'n Proto advances b91d8061..65dc927f (archive SHA-256 24427e99354e0310b0a5dfc23030b85d13654bf1cc99ee0051488f0167854dbf), retains all eight recorded GHSA fixes, and improves RPC pipeline/membrane lifetime handling. Workerd also hardens reachable Durable Object alarm races, RPC failures and hangs, socket close, and stream re-entrancy; no WebSocket compression or RSV1 path changed. Attested 1.20261210.1 workerd/native packages now exist, but no matching Miniflare/Wrangler cohort does. The 1.20261211.1 run passed Windows but failed macOS arm64, skipped npm/native publication, and has no adoptable cohort. Retain Wrangler 4.172.1, Miniflare/workerd 20261207.1, no_web_socket_compression, closed extension forwarding and exact deployed proof; reassess only a fully published, attested cohort."
+      "reviewedAt": "2026-12-14T18:24:01.603Z",
+      "reviewNote": "Reviewed workerd 9b3e8aa7..ffaa53f0 for v1.20261213.1. No WebSocket frame parser, compression negotiation, hibernatable WebSocket or Cap'n Proto HTTP/WebSocket code changed; existing no_web_socket_compression, closed extension forwarding and malformed-RSV1 deployed proof remain mandatory. Changes include RPC cancellation/memory/abort ordering, bounded small-body scheduling, container-start cancellation, standalone multithread/DO alarm work and unconditional DOMException/MIME/native-operation refactors. The new AbortSignal RPC flag defaults in 2027 and is inactive at compatibility date 2026-11-10. Workerd 1.20261211.1 is now published and attested, but no matching Miniflare/Wrangler cohort exists; v1.20261213.1 publication failed with no npm/native artifacts. SAFE_RETAIN exact Wrangler 4.172.1 and Miniflare/workerd 20261207.1; require a coherent published cohort plus deployed protocol, DO recovery, RPC cancellation, stream, timer and container-race qualification before adoption."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
