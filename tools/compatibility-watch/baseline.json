@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "55477557bc2176e0e3594ebf31af04a4fe88a48c",
+        "commit": "12ea84e7decb910af94d6b662d41ad308f8b1fd9",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "666c8ad4b9da9f8ade62e7c4064887344360f83129805ae764e25b3b965bd3d6",
-          "packages/chord": "461f2ca3cd2cec12a6cf3d5746574f955810c75ccf098b7567e8e1df4f6137cb",
+          "packages/chord": "12c0b40ccf17205ee9799b3f94c22be2da70930a343784487c261f9acabd5f44",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "41625240b609da4fc440db1cc445eee6e0637cd9748064f169047c067458e19c",
-          "packages/env": "51bc6486d0e55031c70023acf18b49c46501649c0cbb1d0ba81ef757818109ba",
+          "packages/durable": "e8a846f226c8f95294e243c2d19668c9c830821e4fd0e3561eb5cdbb911eaa5b",
+          "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
-          "packages/durable/package.json": "92c7ea5912e1ff73981eb158f1c25bcdddd11f824459c70f1d4e7ec4346b7023"
+          "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "9deecec95af2bc648e7b1286d4e09293e446d202207e63c2d301551241306ff8"
+        "sha256": "d72acabb21866272b898e1bded0feec19c0477189259e6db08922b8fc3d636b1"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-15T21:25:45.706Z",
-      "reviewNote": "Reviewed Pi c3a9c85a..55477557 at manifests still 1.10.0. Watched drift removes Pi AI's source JSON declaration, adds a pi-env daemon cache, adds Clef 2/per-model image limits, and changes unreleased provider catalogs by dropping corrections for models upstream no longer lists; agent, Chord, codemode, durable, MCP, schema, telemetry and TUI are byte-identical. FortiPi does not depend on pi-env and exact 1.6.0 cannot reach these catalog changes. The cache can bypass Cargo with unauthenticated executable bytes under an incomplete source-derived key, so cache hits cannot qualify source evidence. Signed/provenanced npm 1.10.0 remains the earlier tag, not this head. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; prohibit partial adoption. Require a published attested peer-coherent cohort plus provider-auth/catalog and model-limit tests, fresh private daemon builds, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-15T22:50:05.080Z",
+      "reviewNote": "Reviewed Pi c3a9c85a..12ea84e7 at manifests still 1.10.0. Drift changes unreleased AI provider catalogs/Clef limits, adds a pi-env daemon cache, test isolation, and Durable abort custody: abort returns atomically withdrawn queued inputs copied from its commit, while failed-run withdrawal and abort cascades do not copy them. FortiPi exact 1.6.0 cannot reach this; its abort callers discard the result, and it does not depend on pi-env. The cache can bypass Cargo with unauthenticated bytes under an incomplete source key, so cache hits cannot qualify source evidence. Signed/provenanced npm 1.10.0 remains the earlier tag, not this head. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; prohibit partial adoption. Require a published attested peer cohort plus provider-auth/catalog/model-limit tests, fresh private daemon builds, withdrawn-input custody, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
