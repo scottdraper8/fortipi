@@ -461,9 +461,15 @@ test("preauthenticated native candidate custody rejects changed metadata bytes b
 });
 
 test("native job custody rejects mismatched, stale, completed and ambiguous jobs", async (context) => {
+  const runnerLabel =
+    process.platform === "linux"
+      ? "ubuntu-26.04"
+      : process.platform === "darwin"
+        ? "macos-26"
+        : "windows-2025";
   fixtureEnvironment(context, {
     RUNNER_NAME: "synthetic-native-runner",
-    FORTIPI_NATIVE_RUNNER_LABEL: "macos-26",
+    FORTIPI_NATIVE_RUNNER_LABEL: runnerLabel,
   });
   const c = candidate();
   const candidateSha256 = "c".repeat(64);
@@ -481,10 +487,10 @@ test("native job custody rejects mismatched, stale, completed and ambiguous jobs
     head_sha: c.sourceCommit,
     status: "in_progress",
     conclusion: null,
-    name: "native (macos-26)",
+    name: `native (${runnerLabel})`,
     runner_id: 80,
     runner_name: "synthetic-native-runner",
-    labels: ["macos-26"],
+    labels: [runnerLabel],
     started_at: new Date(Date.now() - 60_000).toISOString(),
   };
   const current = (
@@ -506,7 +512,7 @@ test("native job custody rejects mismatched, stale, completed and ambiguous jobs
     jobId: 70,
     runnerId: 80,
     runnerName: "synthetic-native-runner",
-    label: "macos-26",
+    label: runnerLabel,
     startedAt: base.started_at,
   });
   const changed = (updates: Record<string, unknown>) => ({ ...base, ...updates });
@@ -516,8 +522,8 @@ test("native job custody rejects mismatched, stale, completed and ambiguous jobs
     [changed({ status: "queued" })],
     [changed({ conclusion: "success" })],
     [changed({ runner_name: "other-runner" })],
-    [changed({ labels: ["macos-15"] })],
-    [changed({ labels: ["macos-26", "self-hosted"] })],
+    [changed({ labels: ["unsupported-runner"] })],
+    [changed({ labels: [runnerLabel, "self-hosted"] })],
     [changed({ started_at: new Date(Date.now() - 46 * 60_000).toISOString() })],
     [base, changed({ id: 71 })],
   ]) {
