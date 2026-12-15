@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "545662f6166bfc7a2445aaa03a0abccd13953aa6",
-        "version": "0.36.3",
+        "commit": "c0b41c0c2c0b839eb3232860bf87afc0134960d6",
+        "version": "0.37.0",
         "paths": {
-          "packages/agents": "ff59affea320cb4e502398ab1ffa901ce1147d2770f1f0d908d1b9c739b99780",
-          "packages/agents/package.json": "26d6e0e164286cf175abf20c86197cf124d5be91899911a24b5c3de89c5c02ff",
-          "docs/agents/harnesses/pi.md": "73d1e64f73a4573788907cd94144c36964fddfb7f585b5b6901e10d160654dea"
+          "packages/agents": "9e9859e8cc0ffac7ec87dd65645a75e8abf1c00cdb64c4f615d761a00abfe3f4",
+          "packages/agents/package.json": "cce8dcad2b4a1387ad3069deea67aa9389dc765a9b2d127beadd44f70eabcc9c",
+          "docs/agents/harnesses/pi.md": "2db16494f2017dcf83f1bede5e57207e55bbe02fa682b2353e3a6b82261ffe8a"
         },
-        "sha256": "39cdcd2c1d86e946bb95150fe85b08440b077d156ee7d8fd51b0579d1e365c2f"
+        "sha256": "fbe7dbb19e0f67d0b6ea3de178cc93967bc9751dd55e7eb86628ff6c32bb568e"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-15T18:11:50.259Z",
-      "reviewNote": "Reviewed cloudflare/agents ddeafedc..545662f6 at manifest 0.36.3. The range is one version-packaging commit: watched runtime changes are only CHANGELOG.md and package.json; PiHarness, Lifecycle, models/pi-ai, WebSockets and Pi harness docs are unchanged. The release packages previously reviewed readonly-chat/tool-call custody hardening that FortiPi cannot reach: it imports only PiHarness, Lifecycle, WebSockets and models/pi-ai, sets protocol:false and owns validated commands, approvals and tool execution. Built-in chat remains prohibited. Agents 0.36.3 peers require Pi 1.9/1.10, so partial adoption is prohibited. SAFE_RETAIN exact Agents 0.34.0 with Pi/Chord 1.6.0; require a coherent published peer cohort and full deployed qualification before migration."
+      "reviewedAt": "2026-12-15T21:12:34.049Z",
+      "reviewNote": "Reviewed cloudflare/agents 545662f6..c0b41c0c, now manifest 0.37.0 but absent from npm. OTLP tracing and bounded export change Pi observability; FortiPi-used PiHarness execution, Lifecycle, WebSockets and models/pi-ai are unchanged. Tracing defaults messages, instructions, tool definitions/payloads and error text on: it is not secret-safe or an authoritative audit, and failure/pressure drops spans. Export caps four ingest calls and 12 MiB serialized payload, but timed-out calls retain slots and runtime/sink copies are outside the bound. FortiPi has no tracing/OTLP binding, imports no Think/AIChat, and extends DurableObject rather than the changed Agent path. Built-in chat stays prohibited; FortiPi owns validated commands, approvals and tools. Peers require Pi/Chord 1.9/1.10. SAFE_RETAIN exact Agents 0.34.0 with Pi/Chord 1.6.0; require a published attested coherent cohort and deployed lifecycle/storage/recovery, content:false non-disclosure and exporter-noninterference qualification."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "c3a9c85a8fce2f43a88a699a84a58873c93d1ffa",
+        "commit": "36e0805df272aa268da23f285d982950e8db3535",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
-          "packages/ai": "6558e78dd61240749d3619b6e64e472ade2d72817d940eb6e0d2a9f3f65f968e",
+          "packages/ai": "bbc677f481ca28a03ffb640fa241748070db62c6d38047dbc7da22e035c99c96",
           "packages/chord": "461f2ca3cd2cec12a6cf3d5746574f955810c75ccf098b7567e8e1df4f6137cb",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "41625240b609da4fc440db1cc445eee6e0637cd9748064f169047c067458e19c",
-          "packages/env": "195c5ce549ece598e3bf5ab8ce7c2ba1299da640489b5884dd69f607982e9ff3",
+          "packages/env": "51bc6486d0e55031c70023acf18b49c46501649c0cbb1d0ba81ef757818109ba",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "92c7ea5912e1ff73981eb158f1c25bcdddd11f824459c70f1d4e7ec4346b7023"
         },
-        "sha256": "7de7b6aa72030680bff58c1a8efef8ea3279a89f544d3547cf060ffaada2bbd3"
+        "sha256": "218c2c2cfb7374a54420f3d303182cc4b6d08c3e96b47d2c3dc21ad506ba854c"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-15T18:11:50.259Z",
-      "reviewNote": "Reviewed Pi 9a28285a..c3a9c85a at manifests still labeled 1.10.0. The watched drift is unreleased: authenticated npm 1.10.0 artifacts resolve to an earlier tagged commit, not this head. Durable now returns atomically withdrawn queued inputs from Conversation.abort; FortiPi and its Agents adapter discard that result. Chord changes host/plugin/remote/worker-build and file-watcher surfaces, not FortiPi-consumed context/SQLite paths; AI changes OpenRouter catalog personalization, while env remote HTTP and MCP injectable fetch are not FortiPi dependencies. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0. Do not partially adopt; require a published attested peer-coherent cohort plus seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-15T21:12:34.049Z",
+      "reviewNote": "Reviewed Pi c3a9c85a..36e0805d at manifests still 1.10.0. Watched drift removes Pi AI's source JSON declaration, adds a pi-env daemon cache, and changes unreleased classifier catalog/runtime for Cloudflare Clef 2, models.dev base URLs and per-model image limits; agent, Chord, codemode, durable, MCP, schema, telemetry and TUI are byte-identical. FortiPi neither depends on pi-env nor selects these new classifier definitions. The cache can bypass Cargo with unauthenticated executable bytes under an incomplete source-derived key, so cache hits cannot qualify source evidence. Signed/provenanced npm 1.10.0 remains the earlier tag, not this head. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; prohibit partial adoption. Require a published attested peer-coherent cohort plus provider-auth/catalog tests, fresh private daemon builds, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
