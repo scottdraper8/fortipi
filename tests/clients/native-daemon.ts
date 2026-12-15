@@ -10,6 +10,11 @@ import { parse as parseYaml } from "yaml";
 import type { ExecutionIdentity, Job, Task } from "../../packages/fortipi-contract/dist/index.js";
 import type { Profile } from "../../packages/fortipi-executor/dist/index.js";
 import { nodeCommand } from "../../packages/fortipi-executor/test/fixtures/daemon.ts";
+import {
+  type NativeJobReference,
+  nativeRunnerLabel,
+  nativeRunnerRange,
+} from "../../scripts/native-runner-support.ts";
 import { type CandidateReadContext, execute } from "../../scripts/prepare-release.ts";
 import { object, REPOSITORY, REPOSITORY_ID, sha256 } from "../../scripts/verify-release-gates.ts";
 import type { Installed } from "../distribution/install.ts";
@@ -74,12 +79,15 @@ function assertLeaseObservation(
  * VM freshness is an inference from the authenticated job/workflow plus the
  * provider contract; OS identity and absent/empty product state are observed. */
 async function freshDarwinRunner(installed: Installed, context?: CandidateReadContext) {
+  const runnerLabel = nativeRunnerLabel();
+  assert.ok(runnerLabel === "macos-15" || runnerLabel === "macos-26");
   assert.ok(
-    context?.kind === "current",
-    "Darwin native evidence requires actual current Actions read context",
+    context?.kind === "preauthenticated",
+    "Darwin native evidence requires preauthenticated Actions custody",
   );
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_JOB, "native");
+  assert.equal(process.env.GITHUB_TOKEN, undefined);
   assert.equal(process.env.GITHUB_SERVER_URL, "https://github.com");
   assert.equal(process.env.GITHUB_REPOSITORY, REPOSITORY);
   assert.equal(process.env.GITHUB_REPOSITORY_ID, String(REPOSITORY_ID));
@@ -116,39 +124,32 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
   assert.equal(native.container, undefined);
   const matrix = object(object(native.strategy).matrix);
   assert.deepEqual(Object.keys(matrix), ["os"]);
-  assert.deepEqual(matrix.os, ["ubuntu-24.04", "macos-26", "windows-2025"]);
-  const jobs: Record<string, unknown>[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const response = object(
-      await context.request(
-        `/repos/${REPOSITORY}/actions/runs/${context.reference.runId}/attempts/${context.reference.runAttempt}/jobs?per_page=100&page=${page}`,
-      ),
-    );
-    assert.ok(Array.isArray(response.jobs) && response.jobs.length <= 100);
-    assert.ok(Number.isSafeInteger(response.total_count) && Number(response.total_count) <= 2000);
-    jobs.push(...response.jobs.map(object));
-    if (jobs.length >= Number(response.total_count)) {
-      assert.equal(jobs.length, response.total_count);
-      break;
-    }
-    assert.ok(response.jobs.length === 100 && page < 20, "Native job pagination is incomplete");
-  }
-  const matching = jobs.filter((job) => job.name === "native (macos-26)");
-  assert.equal(matching.length, 1, "Actual current macos-26 native job must be unique");
-  const job = matching[0];
-  assert.ok(job);
-  assert.equal(job.run_id, context.reference.runId);
-  assert.equal(job.head_sha, installed.candidate.sourceCommit);
-  assert.equal(job.status, "in_progress");
-  assert.equal(job.conclusion, null);
-  assert.equal(job.runner_name, runnerName);
-  assert.ok(Number.isSafeInteger(job.id) && Number(job.id) > 0);
-  assert.ok(Number.isSafeInteger(job.runner_id) && Number(job.runner_id) > 0);
-  assert.ok(Array.isArray(job.labels) && job.labels.includes("macos-26"));
-  assert.ok(
-    !job.labels.some((label) => typeof label !== "string" || label.toLowerCase() === "self-hosted"),
-  );
-  const started = Date.parse(String(job.started_at));
+  assert.deepEqual(matrix.os, [...nativeRunnerRange]);
+  const job = object(
+    JSON.parse(String(process.env.FORTIPI_NATIVE_JOB_REFERENCE)),
+  ) as unknown as NativeJobReference;
+  assert.deepEqual(Object.keys(job), [
+    "candidateSha256",
+    "jobId",
+    "label",
+    "runAttempt",
+    "runId",
+    "runnerId",
+    "runnerName",
+    "schemaVersion",
+    "sourceCommit",
+    "startedAt",
+  ]);
+  assert.equal(job.schemaVersion, 1);
+  assert.equal(job.runId, context.reference.runId);
+  assert.equal(job.runAttempt, context.reference.runAttempt);
+  assert.equal(job.sourceCommit, installed.candidate.sourceCommit);
+  assert.equal(job.candidateSha256, installed.hash);
+  assert.equal(job.runnerName, runnerName);
+  assert.equal(job.label, runnerLabel);
+  assert.ok(Number.isSafeInteger(job.jobId) && job.jobId > 0);
+  assert.ok(Number.isSafeInteger(job.runnerId) && job.runnerId > 0);
+  const started = Date.parse(job.startedAt);
   assert.ok(Number.isFinite(started) && started <= Date.now() && Date.now() - started < 45 * 60000);
 
   // Only now inspect fixed product paths. Never open a user's auth/profile
@@ -163,7 +164,10 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
     timeout: 10000,
     maxBuffer: 1024,
   });
-  assert.match(version.stdout.trim(), /^15\.\d+(?:\.\d+)?$/);
+  assert.match(
+    version.stdout.trim(),
+    new RegExp(`^${runnerLabel.slice("macos-".length)}\\.\\d+(?:\\.\\d+)?$`),
+  );
   const user = userInfo();
   assert.ok(user.uid > 0 && process.getuid?.() === user.uid && process.geteuid?.() === user.uid);
   assert.ok(isAbsolute(user.homedir));
@@ -205,9 +209,9 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
     }
   }
   return {
-    nativeJobId: job.id,
-    runnerId: job.runner_id,
-    label: "macos-26",
+    nativeJobId: job.jobId,
+    runnerId: job.runnerId,
+    label: runnerLabel,
     macosVersion: version.stdout.trim(),
     osUid: user.uid,
     homeMatchesOsUserRecord: true,

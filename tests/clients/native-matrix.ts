@@ -5,8 +5,17 @@ import { release, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { nodeCommand } from "../../packages/fortipi-executor/test/fixtures/daemon.ts";
+import { nativeRunnerLabel } from "../../scripts/native-runner-support.ts";
 import type { Installed } from "../distribution/install.ts";
 import { observeNativeEvidenceFailure } from "./native-evidence-observation.ts";
+
+function nativeRunnerMetadata() {
+  if (!process.env.FORTIPI_NATIVE_RUNNER_LABEL) return {};
+  const runnerImageOs = process.env.FORTIPI_RUNNER_IMAGE_OS ?? process.env.ImageOS;
+  const runnerImageVersion = process.env.FORTIPI_RUNNER_IMAGE_VERSION ?? process.env.ImageVersion;
+  assert.ok(runnerImageOs && runnerImageVersion, "Hosted runner image metadata is required");
+  return { runnerLabel: nativeRunnerLabel(), runnerImageOs, runnerImageVersion };
+}
 
 async function until(read: () => Promise<boolean>, timeout = 10000) {
   const end = Date.now() + timeout;
@@ -213,6 +222,7 @@ export async function nativePlatformPort(
         platform: process.platform,
         architecture: process.arch,
         kernel: release(),
+        ...nativeRunnerMetadata(),
         filesystemType: filesystem.type,
         actualCaseBehavior: a.identity.caseBehavior,
         manifestCasePolicyMatchedActualFilesystem: true,

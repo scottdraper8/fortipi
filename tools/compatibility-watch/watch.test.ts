@@ -82,7 +82,7 @@ test("required-current preserves unresolved installed lookahead and the full-wat
 
 test("required-current refuses every current policy or release-reference drift", () => {
   const current = sources.filter((source) => !installedWatchIds.includes(source.id));
-  assert.equal(current.length, 12);
+  assert.equal(current.length, 13);
   for (const source of current) {
     const rows = outcomeInventory();
     const row = rows.find((item) => item.id === source.id);

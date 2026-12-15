@@ -364,7 +364,7 @@ test("actual evidence child environment carries producer metadata and only the l
   );
 });
 
-test("only trusted candidate setup receives GitHub context and ordinary client children strip it", async () => {
+test("native installed-product evidence receives authenticated custody without a GitHub token", async () => {
   const c = candidate();
   const reference: ArtifactReference = {
     runId: c.producer.runId,
@@ -374,17 +374,31 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
     artifactDigest: `sha256:${sha256("fixture")}`,
     candidateSha256: sha256("candidate"),
   };
+  const nativeJob = {
+    schemaVersion: 1,
+    runId: reference.runId,
+    runAttempt: reference.runAttempt,
+    sourceCommit: c.sourceCommit,
+    candidateSha256: reference.candidateSha256,
+    jobId: 7,
+    runnerId: 8,
+    runnerName: "synthetic-native-runner",
+    label: "macos-26",
+    startedAt: "2026-12-15T12:00:00.000Z",
+  };
   const code = `
     const {evidenceEnvironment,childEnvironment,execute}=await import(${JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href)});
     const trusted=evidenceEnvironment(${JSON.stringify(c.producer)},'native',{
       kind:'current',reference:${JSON.stringify(reference)},request:()=>{throw Error('No API call in environment test')}
-    });
+    },${JSON.stringify(nativeJob)});
     const result=await execute(process.execPath,['--input-type=module','-e',
-      "const {childEnvironment,execute}=await import("+${JSON.stringify(JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href))}+"); const result=await execute(process.execPath,['-e', 'console.log(JSON.stringify({github:!!process.env.GITHUB_TOKEN,reference:!!process.env.FORTIPI_CANDIDATE_REFERENCE,runnerName:!!process.env.RUNNER_NAME,admin:!!process.env.FORTIPI_ADMIN_TOKEN,cf:!!process.env.CLOUDFLARE_API_TOKEN,npm:!!process.env.NPM_TOKEN,model:!!process.env.OPENAI_API_KEY}))'],process.cwd(),childEnvironment());if(result.code!==0)throw Error('client failed');console.log(JSON.stringify({trustedGithub:!!process.env.GITHUB_TOKEN,runnerName:process.env.RUNNER_NAME,operation:process.env.OPERATION,reference:JSON.parse(process.env.FORTIPI_CANDIDATE_REFERENCE),client:JSON.parse(result.stdout)}));"
+      "const {childEnvironment,execute,resolveCandidateReadContext}=await import("+${JSON.stringify(JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href))}+"); const context=await resolveCandidateReadContext('unused'); const result=await execute(process.execPath,['-e', 'console.log(JSON.stringify({github:!!process.env.GITHUB_TOKEN,reference:!!process.env.FORTIPI_CANDIDATE_REFERENCE,runnerName:!!process.env.RUNNER_NAME,admin:!!process.env.FORTIPI_ADMIN_TOKEN,cf:!!process.env.CLOUDFLARE_API_TOKEN,npm:!!process.env.NPM_TOKEN,model:!!process.env.OPENAI_API_KEY}))'],process.cwd(),childEnvironment());if(result.code!==0)throw Error('client failed');console.log(JSON.stringify({trustedGithub:!!process.env.GITHUB_TOKEN,contextKind:context.kind,preauthenticated:!!process.env.FORTIPI_CANDIDATE_PREAUTHENTICATED,nativeJob:JSON.parse(process.env.FORTIPI_NATIVE_JOB_REFERENCE),runnerName:process.env.RUNNER_NAME,runnerLabel:process.env.FORTIPI_NATIVE_RUNNER_LABEL,imageOs:process.env.FORTIPI_RUNNER_IMAGE_OS,imageVersion:process.env.FORTIPI_RUNNER_IMAGE_VERSION,operation:process.env.OPERATION,reference:JSON.parse(process.env.FORTIPI_CANDIDATE_REFERENCE),client:JSON.parse(result.stdout)}));"
     ],${JSON.stringify(repository)},trusted);
     if(result.code!==0)throw Error('trusted setup failed');process.stdout.write(result.stdout);`;
   const result = await execute(process.execPath, ["--input-type=module", "-e", code], repository, {
     PATH: process.env.PATH,
+    GITHUB_ACTIONS: "true",
+    GITHUB_JOB: "native",
     GITHUB_TOKEN: "synthetic-github-role",
     RUNNER_NAME: "synthetic-native-runner",
     CLOUDFLARE_API_TOKEN: "synthetic-cloudflare-role",
@@ -392,11 +406,20 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
     OPENAI_API_KEY: "synthetic-model-role",
     FORTIPI_ADMIN_TOKEN: "synthetic-admin-role",
     OPERATION: "candidate",
+    FORTIPI_NATIVE_RUNNER_LABEL: "macos-26",
+    ImageOS: "macos26",
+    ImageVersion: "20261215.1",
   });
   assert.equal(result.code, 0, result.stdout);
   assert.deepEqual(JSON.parse(result.stdout), {
-    trustedGithub: true,
+    trustedGithub: false,
+    contextKind: "preauthenticated",
+    preauthenticated: true,
+    nativeJob,
     runnerName: "synthetic-native-runner",
+    runnerLabel: "macos-26",
+    imageOs: "macos26",
+    imageVersion: "20261215.1",
     operation: "candidate",
     reference,
     client: {
@@ -1107,7 +1130,10 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
       path: "release.yml",
       jobs: [
         "native (ubuntu-24.04)",
+        "native (ubuntu-26.04)",
+        "native (macos-15)",
         "native (macos-26)",
+        "native (windows-2022)",
         "native (windows-2025)",
         "native-receipt",
       ],

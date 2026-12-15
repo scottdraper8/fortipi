@@ -34,9 +34,19 @@ function fixture(release = false): PolicyCase {
       permissions: { contents: "read", actions: "read", checks: "read" },
       strategy: {
         "fail-fast": false,
-        matrix: { os: ["ubuntu-24.04", "macos-26", "windows-2025"] },
+        matrix: {
+          os: [
+            "ubuntu-24.04",
+            "ubuntu-26.04",
+            "macos-15",
+            "macos-26",
+            "windows-2022",
+            "windows-2025",
+          ],
+        },
       },
       "runs-on": "$" + "{{ matrix.os }}",
+      env: { FORTIPI_NATIVE_RUNNER_LABEL: "$" + "{{ matrix.os }}" },
       steps: [
         {
           uses: `step-security/harden-runner@${"a".repeat(40)}`,
@@ -71,10 +81,19 @@ test("native audit policy accepts only the two fixed hosted matrices and scoped 
   validate(folded);
   const release = fixture(true);
   const values = steps(release);
-  values.splice(3, 0, {
-    run: 'node scripts/prepare-release.ts evidence --mode native --candidate "$RUNNER_TEMP/candidate/candidate.json" --fixture "$FORTIPI_EVIDENCE_FIXTURE" --out dist/evidence/native',
-    env: { GITHUB_TOKEN: token },
-  });
+  values.splice(
+    3,
+    0,
+    {
+      run: 'node scripts/prepare-release.ts evidence --mode native --candidate "$RUNNER_TEMP/candidate/candidate.json" --fixture "$FORTIPI_EVIDENCE_FIXTURE" --out dist/evidence/native',
+      env: { GITHUB_TOKEN: token },
+    },
+    {
+      uses: `actions/upload-artifact@${"c".repeat(40)}`,
+      if: 'contains(fromJSON(\'["ubuntu-26.04","macos-26","windows-2025"]\'), matrix.os)',
+      with: { name: "native-${{ matrix.os }}" },
+    },
+  );
   release.job.steps = values;
   validate(release);
 });
@@ -164,6 +183,9 @@ test("native audit policy rejects matrix substitutions, changed mode expressions
       record(c.job.strategy)["fail-fast"] = true;
     },
     (c) => {
+      record(c.job.env).FORTIPI_NATIVE_RUNNER_LABEL = "macos-latest";
+    },
+    (c) => {
       record(step(c, 0).with)["egress-policy"] = "audit";
     },
     (c) => {
@@ -193,6 +215,23 @@ test("native audit policy rejects matrix substitutions, changed mode expressions
     fault(c);
     assert.throws(() => validate(c));
   }
+  const release = fixture(true);
+  const values = steps(release);
+  values.splice(
+    3,
+    0,
+    {
+      run: 'node scripts/prepare-release.ts evidence --mode native --candidate "$RUNNER_TEMP/candidate/candidate.json" --fixture "$FORTIPI_EVIDENCE_FIXTURE" --out dist/evidence/native',
+      env: { GITHUB_TOKEN: token },
+    },
+    {
+      uses: `actions/upload-artifact@${"c".repeat(40)}`,
+      if: 'contains(fromJSON(\'["ubuntu-24.04","macos-15","windows-2022"]\'), matrix.os)',
+      with: { name: "native-${{ matrix.os }}" },
+    },
+  );
+  release.job.steps = values;
+  assert.throws(() => validate(release));
 });
 
 test("credentialed publication jobs keep literal block and cannot borrow the native exception", () => {

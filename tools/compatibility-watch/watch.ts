@@ -292,7 +292,7 @@ export async function check(
     assert.deepEqual(Object.keys(entries).sort(), catalog.map((s) => s.id).sort());
     assert.ok(
       catalog.length > 0 &&
-        catalog.length <= 16 &&
+        catalog.length <= 17 &&
         new Set(catalog.map((s) => s.id)).size === catalog.length,
     );
   } catch {

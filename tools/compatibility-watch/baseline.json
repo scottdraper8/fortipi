@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "e82622ac5a8b5015cf41a4bf2ab60bb2e934643d",
+        "commit": "eb49a34b1c96bb20f2a186826465910862217e93",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "29c1a98f3abed52efa2e188b7401191ca88f803a2d30d5f507e3061500003438"
+          "src/content/compatibility-flags": "71f68d68d6c48cc1b424a02f2119ffc65351d98ffb7219d10355415b44c18ce6"
         },
-        "sha256": "43ee93e3fee9cdea8ca32d934670abb634bdfa8f1af057f6fd784a0027ea7193"
+        "sha256": "0712ec9875dd56db11a3f8929465639af180632ae50fc483a63c9b1e588c1c58"
       },
       "pins": {},
-      "reviewedAt": "2026-12-15T09:08:40.687Z",
-      "reviewNote": "Reviewed cloudflare-docs compatibility catalog 33a5d542..e82622ac. Watched additions are node_events_args_standard / node_events_args_legacy (2027-01-12 Node-compatible node:events argument validation) and node_assert_loose_equality / no_node_assert_loose_equality (2027-01-26 Node-compatible loose equality for non-strict node:assert helpers). FortiPi uses compatibility date 2026-11-10 and none of these flags, so behavior is unchanged. Retain explicit nodejs_compat, enable_request_signal and request_signal_passthrough policy; review again before advancing the date or enabling either new behavior."
+      "reviewedAt": "2026-12-15T12:01:31.436Z",
+      "reviewNote": "Reviewed cloudflare-docs compatibility catalog e82622ac..eb49a34b. The only watched addition is zlib_string_utf8_standard / zlib_string_utf8_legacy, defaulting on 2027-01-19, which changes one-shot node:zlib and crc32 string encoding from legacy WTF-8 handling to Node-compatible UTF-8 replacement of lone surrogates. FortiPi uses compatibility date 2026-11-10, sets neither flag, and deployed source does not use node:zlib. Retain nodejs_compat, enable_request_signal, request_signal_passthrough and no_web_socket_compression; review before advancing the date or enabling the flag."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -102,32 +102,32 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "2198c75c29ac3219d3ade1cc0fa2aacf74a9cf83",
+        "commit": "ddeafedcc9878ba36f7ad63342d4872ab2c73a5d",
         "version": "0.36.2",
         "paths": {
-          "packages/agents": "de0f0dc45a7a4dc3e624570a28e1d8d33a2277dfd76029ecc861d39947105fc5",
+          "packages/agents": "56d3d25f01f215889358f1606f80d1885ac88b968a7b22342cd149af68cc6822",
           "packages/agents/package.json": "95a93e40ced3ce468e0ac956a5ca93dc0da3a671095d3367a71c745576484622",
           "docs/agents/harnesses/pi.md": "73d1e64f73a4573788907cd94144c36964fddfb7f585b5b6901e10d160654dea"
         },
-        "sha256": "1e2682f381950fead534b621f6715072ec92353a0cd2b7b85a780f6c9eb95e27"
+        "sha256": "a227ecb628d1f41600f737461f7fe3a83d4473d9b492d33fdb4ecdf180563f4c"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-15T01:45:57.129Z",
-      "reviewNote": "Reviewed Agents 4d40001a..2198c75c at manifest 0.36.2. Two unreleased commits harden readonly built-in chat updates and @cloudflare/think approval decisions. FortiPi imports neither chat-host nor Think, disables the built-in Agent protocol, and uses its own validated socket/approval paths. PiHarness, Lifecycle, SQLite, WebSockets and pi-ai model surfaces consumed by FortiPi are unchanged. Published agents 0.36.2 is provenance-bound to 4d40001a and requires Pi peers 1.9/1.10, while FortiPi exact-pins Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN the installed cohort; adopt only a published attested release with a coherent Pi peer cohort and full deployed PiHarness/recovery/approval qualification."
+      "reviewedAt": "2026-12-15T12:01:31.436Z",
+      "reviewNote": "Reviewed Agents 2198c75c..ddeafedc at manifest 0.36.2. The sole runtime change hardens built-in AIChatAgent transcript/tool-call custody against client-created, mutated, reopened or stale approved calls. FortiPi imports neither AIChatAgent, ai-chat, Think nor chat-host, disables the built-in protocol, validates its own string-only message commands and owns approval/tool execution. PiHarness, Lifecycle, SQLite, WebSockets and wake/recovery are unchanged. SAFE_RETAIN Agents 0.34.0 with Pi/Chord 1.6.0; built-in chat remains prohibited until a fixed published peer-coherent cohort is qualified."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "1e4c12da9abb462b03c75a471a58d60f463d4cae",
+        "commit": "9a28285a0bc53b65e113d7f1f0249ddade9f128a",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "fd45e83881a5c7affb91d57c4f6208bec2faeb9644ebfcfc76efcd7677648bf2",
-          "packages/chord": "d76b1dc5cf6824fcd6906a9f42c07d7d17eabbd9a629f7cf93ab91b34f66c670",
+          "packages/chord": "a72c2094a0c070669da2070c78be3e3815704e309502add222c0733f469d8efe",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "c10524f84d0e4858afce58a6f4afe7bb830db58a48287d2d641f3f8d68bcaa77",
+          "packages/durable": "ab8dcfae63fe40bcad9cf156cfaba343ddcfd46155977d38c799367024330d5b",
           "packages/env": "a0a664ee1f6018f84168c58f1601ef32814034d0cf9c9fef6e1158379b756205",
           "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "add09aca5c18b165d0f73378df17b266f3f3a0e1084558c843ba5788070f680e"
+        "sha256": "ba9b2d293a1eddcf891d85e6028db5b2a621c23c22d346bb74e769adaeeb0f6c"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-15T08:53:25.531Z",
-      "reviewNote": "Reviewed Pi 306940fe..1e4c12da at manifest 1.10.0. Watched source changes are confined to Chord host-routine follower subscription/open-watch sequencing and related tests/docs; Pi Durable, AI, Agent, Code Mode, schema, telemetry, TUI and Chord context/SQLite are unchanged. The fixed self.on/onLive host-routine race is unreachable because FortiPi imports only Chord context and SQLite and its built worker contains no Chord host or routine implementation. SAFE_RETAIN the exact qualified Pi/Chord 1.6.0 plus Agents 0.34.0 cohort; block partial adoption and require coherent published peer, seeded SQLite migration, PiHarness wake/reopen/recovery, cancellation, provider and deployed projection qualification before migration."
+      "reviewedAt": "2026-12-15T12:01:31.436Z",
+      "reviewNote": "Reviewed Pi 1e4c12da..9a28285a at manifest 1.10.0. Chord runtime context/SQLite bytes are unchanged; watched Chord changes are tests/docs. Pi Durable adds an unreleased onRunEnd observer and follow-up fixes to its newly introduced run-end note, retained-summary and held afterRun machinery. FortiPi registers no onRunEnd callback, and no independent retained-version defect requires adoption. The new machinery touches FortiPi-consumed PiHarness after-run paths and is unreleased, so partial adoption is prohibited. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; require a published peer-coherent cohort plus seeded SQLite, held afterRun, wake/reopen, ordering, cancellation and deployed projection qualification before migration."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "5306ea188effec96cd78ca759d5035cfc2a8b604",
+        "commit": "d5787f7f25b4a280b25fc124b3bcc4f27f5775d8",
         "version": "4.173.1",
         "paths": {
-          "packages/wrangler": "714e6a9ad15afc32e7662db2d84ccea14a2c61bd338ab321df0827baff60b98a",
+          "packages/wrangler": "878608c65de057bbf98bee9f6cffbdd5ccd59c3c248ca404d4b8afbfba97e18d",
           "packages/wrangler/package.json": "f7446eea30644266ed88c60b2aa8da49003a4bd6f3353e57e4105cc1bcee3f52"
         },
-        "sha256": "0acb2a4acfb983cffe612ef8f874f89516aa5d98ec41f2110af1eecfee943ef5"
+        "sha256": "6487a8e0b12af03701d0ff49ca083c98a0a8c1d5eee99047fca3eac0f23b19f7"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-14T16:42:28.563Z",
-      "reviewNote": "Reviewed Wrangler source 4bdaacb4..5306ea18 at manifest version 4.173.1. Nested-entry mainModuleName bridging preserves Wrangler's existing basename and does not change FortiPi's no_bundle single-file upload or exact dry-run byte check. Tail sampling validation is outside FortiPi's allowed command surface. Remote OIDC/federated development changes and the final trust-setup additions are test-only. No Durable Object, migration, container/image schema, secret flow, output record or FortiPi release-authority change warrants moving off exact patched 4.172.1. SAFE_RETAIN; do not partial-backport the deploy-helper bridge without its paired source cohort."
+      "reviewedAt": "2026-12-15T12:01:31.436Z",
+      "reviewNote": "Reviewed workers-sdk Wrangler 5306ea18..d5787f7f at manifest 4.173.1. New source changes add Basin SQL jurisdiction and Flagship has/not_has operators plus tests; FortiPi permits only login, deploy and secret commands, so these paths are unreachable. The earlier dependency/fallback-date changes remain irrelevant because FortiPi supplies an explicit compatibility date and retains its authenticated 4.172.1 cohort. Deployment, config, secrets, Durable Object migrations, container/image and output-record paths are unchanged. SAFE_RETAIN exact Wrangler 4.172.1; re-review a published release or relevant path change."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -269,6 +269,20 @@
       },
       "reviewedAt": "2026-11-12T03:10:28.983Z",
       "reviewNote": "Reviewed official latest stable 1.12.1 release (empty notes), annotated tag958d178 to source70598bb, original meson.py/coredata.py (Python3.10+), pinned archive/entrypoint and Apache-2.0 COPYING identities. Retain exact source/archive/license pins. GitHub tag verification remains false/bad_email; no verified-signature or security claim. Release identity is a watch pointer; Python identity, build-option/API compatibility and actual FUSE rebuild/replacement/relink I/O remain separate acceptance."
+    },
+    "github-hosted-runners": {
+      "catalogSha256": "fc3eeb8ab8526faea25db5f5c098064c863fdccf7f7f7f5ae9471c04d04e7ff9",
+      "snapshot": {
+        "commit": "106c7fdcaabe811e1d729457a761ca9ffe17d01e",
+        "version": null,
+        "paths": {
+          "README.md": "0e8ab5be97a4adf823166d3a0eadfb2839823ec483736f01882c12d547e91d7f"
+        },
+        "sha256": "fdbfcd96e058f4bd0b345291b60b12bcfd0ce2551a24be84c138634f0d0e7341"
+      },
+      "pins": {},
+      "reviewedAt": "2026-12-15T12:00:56.267Z",
+      "reviewNote": "Reviewed the official GitHub-hosted runner catalog. The conservative supported range is Ubuntu 24.04 LTS and 26.04, macOS 15 and 26 arm64, and Windows Server 2022 and 2025. The newest explicit labels equal the advertised ubuntu-latest, macos-latest and windows-latest generations. Floating latest labels remain prohibited; a catalog change requires source review, matrix advancement and fresh native release evidence."
     }
   },
   "releaseReference": {

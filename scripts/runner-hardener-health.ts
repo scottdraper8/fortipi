@@ -8,6 +8,7 @@ import {
   powershellArgs,
   windowsUtilityEnvironment,
 } from "../packages/fortipi-executor/src/platform/windows.ts";
+import { nativeRunnerLabel } from "./native-runner-support.ts";
 
 const execute = promisify(execFile);
 const windowsProcessFailures = {
@@ -193,7 +194,7 @@ export function assertNoRunnerFailureAnnotations(value: unknown): void {
   for (const annotation of value) {
     assert.ok(annotation && typeof annotation === "object");
     const level = (annotation as { annotation_level?: unknown }).annotation_level;
-    assert.ok(level === "notice" || level === "warning", "Runner reported a failure annotation");
+    assert.equal(level, "notice", "Runner reported a warning or failure annotation");
   }
 }
 
@@ -250,8 +251,8 @@ async function currentJobWindow(): Promise<JobWindow> {
   assert.ok(process.env.GITHUB_TOKEN, "Current-job read token is required");
   const job = process.env.GITHUB_JOB;
   assert.ok(job === "native-executor" || job === "native");
-  const os = process.platform === "darwin" ? "macos-26" : "windows-2025";
-  const name = `${job} (${os})`;
+  const label = nativeRunnerLabel();
+  const name = `${job} (${label})`;
   const runnerName = process.env.RUNNER_NAME;
   assert.ok(typeof runnerName === "string" && runnerName.trim().length > 0);
   let phase = "job-metadata";

@@ -111,6 +111,16 @@ export const sources: Source[] = [
     ],
   ),
   {
+    id: "github-hosted-runners",
+    repo: "actions/runner-images",
+    ref: "main",
+    paths: ["README.md"],
+    pins: [],
+    review:
+      "Review GitHub-hosted runner generations and latest-label mappings. Keep every explicitly supported generation from the conservative minimum through the advertised latest; never follow a floating latest label without source review.",
+    links: ["https://github.com/actions/runner-images#available-images"],
+  },
+  {
     id: "computer-fuse",
     repo: "cloudflare/computer",
     ref: "main",
