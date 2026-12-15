@@ -29,7 +29,9 @@ import {
 } from "../../operator-free-plan.ts";
 import {
   assertEvidenceReceipt,
+  type CandidateReadContext,
   childEnvironment,
+  currentNativeJobReference,
   evidenceProducer,
   execute,
   loadCandidate,
@@ -76,6 +78,7 @@ import {
   deviceProducerJobs,
   directoryArchive,
   fact,
+  fixtureEnvironment,
   httpFixture,
   jsonArchive,
   metadataArchive,
@@ -432,6 +435,98 @@ test("native installed-product evidence receives authenticated custody without a
       model: false,
     },
   });
+});
+
+test("preauthenticated native candidate custody rejects changed metadata bytes before payload access", async () => {
+  const directory = await temporary("fortipi-preauthenticated-candidate-");
+  try {
+    const c = candidate();
+    const path = resolve(directory, "candidate.json");
+    await writeFile(path, `${canonicalJson(c)}\n`);
+    const reference: ArtifactReference = {
+      runId: 20,
+      runAttempt: 3,
+      artifactId: 40,
+      artifactName: `candidate-${source}-release-fixture-20-3`,
+      artifactDigest: `sha256:${"d".repeat(64)}`,
+      candidateSha256: "c".repeat(64),
+    };
+    await assert.rejects(
+      loadCandidate(path, { kind: "preauthenticated", reference }),
+      /Preauthenticated candidate hash differs/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("native job custody rejects mismatched, stale, completed and ambiguous jobs", async (context) => {
+  fixtureEnvironment(context, {
+    RUNNER_NAME: "synthetic-native-runner",
+    FORTIPI_NATIVE_RUNNER_LABEL: "macos-26",
+  });
+  const c = candidate();
+  const candidateSha256 = "c".repeat(64);
+  const reference: ArtifactReference = {
+    runId: 20,
+    runAttempt: 3,
+    artifactId: 40,
+    artifactName: `candidate-${source}-release-fixture-20-3`,
+    artifactDigest: `sha256:${"d".repeat(64)}`,
+    candidateSha256,
+  };
+  const base = {
+    id: 70,
+    run_id: reference.runId,
+    head_sha: c.sourceCommit,
+    status: "in_progress",
+    conclusion: null,
+    name: "native (macos-26)",
+    runner_id: 80,
+    runner_name: "synthetic-native-runner",
+    labels: ["macos-26"],
+    started_at: new Date(Date.now() - 60_000).toISOString(),
+  };
+  const current = (
+    jobs: Record<string, unknown>[],
+    total_count = jobs.length,
+  ): CandidateReadContext => ({
+    kind: "current",
+    reference,
+    request: Object.assign(async () => ({ jobs, total_count }), {
+      verifyArtifact: async () => undefined,
+    }),
+  });
+  assert.deepEqual(await currentNativeJobReference(c, candidateSha256, current([base])), {
+    schemaVersion: 1,
+    runId: 20,
+    runAttempt: 3,
+    sourceCommit: c.sourceCommit,
+    candidateSha256,
+    jobId: 70,
+    runnerId: 80,
+    runnerName: "synthetic-native-runner",
+    label: "macos-26",
+    startedAt: base.started_at,
+  });
+  const changed = (updates: Record<string, unknown>) => ({ ...base, ...updates });
+  for (const jobs of [
+    [changed({ run_id: 21 })],
+    [changed({ head_sha: "f".repeat(40) })],
+    [changed({ status: "queued" })],
+    [changed({ conclusion: "success" })],
+    [changed({ runner_name: "other-runner" })],
+    [changed({ labels: ["macos-15"] })],
+    [changed({ labels: ["macos-26", "self-hosted"] })],
+    [changed({ started_at: new Date(Date.now() - 46 * 60_000).toISOString() })],
+    [base, changed({ id: 71 })],
+  ]) {
+    await assert.rejects(currentNativeJobReference(c, candidateSha256, current(jobs)));
+  }
+  await assert.rejects(
+    currentNativeJobReference(c, candidateSha256, current([base], 101)),
+    /Native job pagination is incomplete/,
+  );
 });
 
 test("workflow operations refuse a missing artifact reference before opening candidate payloads", async () => {

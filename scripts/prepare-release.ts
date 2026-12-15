@@ -718,7 +718,7 @@ export async function evidenceProducer(
   return result;
 }
 
-async function currentNativeJobReference(
+export async function currentNativeJobReference(
   candidate: CandidateManifest,
   candidateSha256: string,
   context: CandidateReadContext,
@@ -1459,7 +1459,14 @@ async function authenticateCandidateRead(
   loaded: { candidate: CandidateManifest; hash: string },
   context?: CandidateReadContext,
 ): Promise<void> {
-  if (context?.kind === "preauthenticated") return;
+  if (context?.kind === "preauthenticated") {
+    assert.equal(
+      loaded.hash,
+      context.reference.candidateSha256,
+      "Preauthenticated candidate hash differs",
+    );
+    return;
+  }
   if (context?.kind === "current")
     await verifyCurrentCandidateRead(
       loaded.candidate,
