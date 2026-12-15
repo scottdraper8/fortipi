@@ -1107,7 +1107,7 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
       path: "release.yml",
       jobs: [
         "native (ubuntu-24.04)",
-        "native (macos-15)",
+        "native (macos-26)",
         "native (windows-2025)",
         "native-receipt",
       ],

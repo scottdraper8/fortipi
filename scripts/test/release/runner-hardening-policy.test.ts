@@ -34,7 +34,7 @@ function fixture(release = false): PolicyCase {
       permissions: { contents: "read", actions: "read", checks: "read" },
       strategy: {
         "fail-fast": false,
-        matrix: { os: ["ubuntu-24.04", "macos-15", "windows-2025"] },
+        matrix: { os: ["ubuntu-24.04", "macos-26", "windows-2025"] },
       },
       "runs-on": "$" + "{{ matrix.os }}",
       steps: [
@@ -155,7 +155,7 @@ test("native audit policy rejects matrix substitutions, changed mode expressions
       record(step(c, 0).with)["allowed-endpoints"] = "github.com:443\napi.github.com:443";
     },
     (c) => {
-      record(record(c.job.strategy).matrix).os = ["ubuntu-24.04", "macos-15"];
+      record(record(c.job.strategy).matrix).os = ["ubuntu-24.04", "macos-26"];
     },
     (c) => {
       record(record(c.job.strategy).matrix).include = [{ os: "self-hosted" }];

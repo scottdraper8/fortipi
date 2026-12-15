@@ -216,7 +216,7 @@ const policy: Record<GateKind, { workflow: string; jobs: string[]; hours: number
   integrated: { workflow: "ci.yml", jobs: ["policy-and-integration"], hours: 24 },
   native: {
     workflow: "release.yml",
-    jobs: ["native (ubuntu-24.04)", "native (macos-15)", "native (windows-2025)", "native-receipt"],
+    jobs: ["native (ubuntu-24.04)", "native (macos-26)", "native (windows-2025)", "native-receipt"],
     hours: 24,
   },
   access: { workflow: "access-preflight.yml", jobs: ["cloudflare", "npm"], hours: 24 },

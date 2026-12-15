@@ -254,7 +254,7 @@ test("current-job metadata must identify one unfinished job on the actual runner
   const expected = {
     repository: "owner/repo",
     runId: 19,
-    name: "native (macos-15)",
+    name: "native (macos-26)",
     runnerName: "runner-1",
   };
   const row = {

@@ -116,7 +116,7 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
   assert.equal(native.container, undefined);
   const matrix = object(object(native.strategy).matrix);
   assert.deepEqual(Object.keys(matrix), ["os"]);
-  assert.deepEqual(matrix.os, ["ubuntu-24.04", "macos-15", "windows-2025"]);
+  assert.deepEqual(matrix.os, ["ubuntu-24.04", "macos-26", "windows-2025"]);
   const jobs: Record<string, unknown>[] = [];
   for (let page = 1; page <= 20; page++) {
     const response = object(
@@ -133,8 +133,8 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
     }
     assert.ok(response.jobs.length === 100 && page < 20, "Native job pagination is incomplete");
   }
-  const matching = jobs.filter((job) => job.name === "native (macos-15)");
-  assert.equal(matching.length, 1, "Actual current macos-15 native job must be unique");
+  const matching = jobs.filter((job) => job.name === "native (macos-26)");
+  assert.equal(matching.length, 1, "Actual current macos-26 native job must be unique");
   const job = matching[0];
   assert.ok(job);
   assert.equal(job.run_id, context.reference.runId);
@@ -144,7 +144,7 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
   assert.equal(job.runner_name, runnerName);
   assert.ok(Number.isSafeInteger(job.id) && Number(job.id) > 0);
   assert.ok(Number.isSafeInteger(job.runner_id) && Number(job.runner_id) > 0);
-  assert.ok(Array.isArray(job.labels) && job.labels.includes("macos-15"));
+  assert.ok(Array.isArray(job.labels) && job.labels.includes("macos-26"));
   assert.ok(
     !job.labels.some((label) => typeof label !== "string" || label.toLowerCase() === "self-hosted"),
   );
@@ -207,7 +207,7 @@ async function freshDarwinRunner(installed: Installed, context?: CandidateReadCo
   return {
     nativeJobId: job.id,
     runnerId: job.runner_id,
-    label: "macos-15",
+    label: "macos-26",
     macosVersion: version.stdout.trim(),
     osUid: user.uid,
     homeMatchesOsUserRecord: true,

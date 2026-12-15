@@ -250,7 +250,7 @@ async function currentJobWindow(): Promise<JobWindow> {
   assert.ok(process.env.GITHUB_TOKEN, "Current-job read token is required");
   const job = process.env.GITHUB_JOB;
   assert.ok(job === "native-executor" || job === "native");
-  const os = process.platform === "darwin" ? "macos-15" : "windows-2025";
+  const os = process.platform === "darwin" ? "macos-26" : "windows-2025";
   const name = `${job} (${os})`;
   const runnerName = process.env.RUNNER_NAME;
   assert.ok(typeof runnerName === "string" && runnerName.trim().length > 0);

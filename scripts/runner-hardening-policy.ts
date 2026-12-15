@@ -102,7 +102,7 @@ export function assertRunnerHardeningPolicy(
   assert.equal(job["runs-on"], "$" + "{{ matrix.os }}");
   assert.deepEqual(job.strategy, {
     "fail-fast": false,
-    matrix: { os: ["ubuntu-24.04", "macos-15", "windows-2025"] },
+    matrix: { os: ["ubuntu-24.04", "macos-26", "windows-2025"] },
   });
   for (const key of ["environment", "secrets", "uses", "container", "services"])
     assert.ok(
