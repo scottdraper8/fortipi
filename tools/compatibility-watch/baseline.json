@@ -120,11 +120,11 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "36e0805df272aa268da23f285d982950e8db3535",
+        "commit": "55477557bc2176e0e3594ebf31af04a4fe88a48c",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
-          "packages/ai": "bbc677f481ca28a03ffb640fa241748070db62c6d38047dbc7da22e035c99c96",
+          "packages/ai": "666c8ad4b9da9f8ade62e7c4064887344360f83129805ae764e25b3b965bd3d6",
           "packages/chord": "461f2ca3cd2cec12a6cf3d5746574f955810c75ccf098b7567e8e1df4f6137cb",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
           "packages/durable": "41625240b609da4fc440db1cc445eee6e0637cd9748064f169047c067458e19c",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "92c7ea5912e1ff73981eb158f1c25bcdddd11f824459c70f1d4e7ec4346b7023"
         },
-        "sha256": "218c2c2cfb7374a54420f3d303182cc4b6d08c3e96b47d2c3dc21ad506ba854c"
+        "sha256": "9deecec95af2bc648e7b1286d4e09293e446d202207e63c2d301551241306ff8"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-15T21:12:34.049Z",
-      "reviewNote": "Reviewed Pi c3a9c85a..36e0805d at manifests still 1.10.0. Watched drift removes Pi AI's source JSON declaration, adds a pi-env daemon cache, and changes unreleased classifier catalog/runtime for Cloudflare Clef 2, models.dev base URLs and per-model image limits; agent, Chord, codemode, durable, MCP, schema, telemetry and TUI are byte-identical. FortiPi neither depends on pi-env nor selects these new classifier definitions. The cache can bypass Cargo with unauthenticated executable bytes under an incomplete source-derived key, so cache hits cannot qualify source evidence. Signed/provenanced npm 1.10.0 remains the earlier tag, not this head. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; prohibit partial adoption. Require a published attested peer-coherent cohort plus provider-auth/catalog tests, fresh private daemon builds, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-15T21:25:45.706Z",
+      "reviewNote": "Reviewed Pi c3a9c85a..55477557 at manifests still 1.10.0. Watched drift removes Pi AI's source JSON declaration, adds a pi-env daemon cache, adds Clef 2/per-model image limits, and changes unreleased provider catalogs by dropping corrections for models upstream no longer lists; agent, Chord, codemode, durable, MCP, schema, telemetry and TUI are byte-identical. FortiPi does not depend on pi-env and exact 1.6.0 cannot reach these catalog changes. The cache can bypass Cargo with unauthenticated executable bytes under an incomplete source-derived key, so cache hits cannot qualify source evidence. Signed/provenanced npm 1.10.0 remains the earlier tag, not this head. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; prohibit partial adoption. Require a published attested peer-coherent cohort plus provider-auth/catalog and model-limit tests, fresh private daemon builds, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
