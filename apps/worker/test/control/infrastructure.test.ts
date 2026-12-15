@@ -14,20 +14,23 @@ test("competing reservations, stable identity, pessimistic storage and exact set
       bytes: 4096,
       admissionSlots: 1,
     };
-    const contenders = await Promise.all([
-      h.cp.reserveCapacity(admin, input),
-      h.cp.reserveCapacity(admin, { ...input, operationId: uuid() }),
-    ]);
-    assert.equal(contenders.filter((r) => r.ok).length, 1);
+    const contenderInputs = [input, { ...input, operationId: uuid() }];
+    const contenders = await Promise.all(
+      contenderInputs.map((contender) => h.cp.reserveCapacity(admin, contender)),
+    );
+    assert.equal(contenders.filter((result) => result.ok).length, 1);
+    const winnerIndex = contenders.findIndex((result) => result.ok);
+    const winningInput = contenderInputs[winnerIndex];
     const reservation = value(
-      contenders[0] ?? {
+      contenders[winnerIndex] ?? {
         ok: false,
         code: "internal",
         requestId: "test",
-        message: "Missing result",
+        message: "Missing successful reservation",
         retryable: false,
       },
     );
+    assert.ok(winningInput, "Successful reservation must have a matching input");
     const api = h.cp as unknown as Pick<ControlPlaneRpc, "handleApi">;
     const health = value(await api.handleApi(admin, request("getAdminHealth", undefined)));
     if (health.status !== 200) assert.fail("No health observation");
@@ -38,10 +41,10 @@ test("competing reservations, stable identity, pessimistic storage and exact set
       "health must expose real outstanding claims",
     );
     assert.equal(
-      value(await h.cp.reserveCapacity(admin, input)).reservationId,
+      value(await h.cp.reserveCapacity(admin, winningInput)).reservationId,
       reservation.reservationId,
     );
-    assert.equal((await h.cp.reserveCapacity(admin, { ...input, bytes: 8192 })).ok, false);
+    assert.equal((await h.cp.reserveCapacity(admin, { ...winningInput, bytes: 8192 })).ok, false);
     assert.equal(
       (
         await h.cp.settleCapacity(admin, {
