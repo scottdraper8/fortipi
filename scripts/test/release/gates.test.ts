@@ -29,7 +29,9 @@ import {
 } from "../../operator-free-plan.ts";
 import {
   assertEvidenceReceipt,
+  type CandidateReadContext,
   childEnvironment,
+  currentNativeJobReference,
   evidenceProducer,
   execute,
   loadCandidate,
@@ -76,6 +78,7 @@ import {
   deviceProducerJobs,
   directoryArchive,
   fact,
+  fixtureEnvironment,
   httpFixture,
   jsonArchive,
   metadataArchive,
@@ -364,7 +367,7 @@ test("actual evidence child environment carries producer metadata and only the l
   );
 });
 
-test("only trusted candidate setup receives GitHub context and ordinary client children strip it", async () => {
+test("native installed-product evidence receives authenticated custody without a GitHub token", async () => {
   const c = candidate();
   const reference: ArtifactReference = {
     runId: c.producer.runId,
@@ -374,17 +377,31 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
     artifactDigest: `sha256:${sha256("fixture")}`,
     candidateSha256: sha256("candidate"),
   };
+  const nativeJob = {
+    schemaVersion: 1,
+    runId: reference.runId,
+    runAttempt: reference.runAttempt,
+    sourceCommit: c.sourceCommit,
+    candidateSha256: reference.candidateSha256,
+    jobId: 7,
+    runnerId: 8,
+    runnerName: "synthetic-native-runner",
+    label: "macos-26",
+    startedAt: "2026-12-15T12:00:00.000Z",
+  };
   const code = `
     const {evidenceEnvironment,childEnvironment,execute}=await import(${JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href)});
     const trusted=evidenceEnvironment(${JSON.stringify(c.producer)},'native',{
       kind:'current',reference:${JSON.stringify(reference)},request:()=>{throw Error('No API call in environment test')}
-    });
+    },${JSON.stringify(nativeJob)});
     const result=await execute(process.execPath,['--input-type=module','-e',
-      "const {childEnvironment,execute}=await import("+${JSON.stringify(JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href))}+"); const result=await execute(process.execPath,['-e', 'console.log(JSON.stringify({github:!!process.env.GITHUB_TOKEN,reference:!!process.env.FORTIPI_CANDIDATE_REFERENCE,runnerName:!!process.env.RUNNER_NAME,admin:!!process.env.FORTIPI_ADMIN_TOKEN,cf:!!process.env.CLOUDFLARE_API_TOKEN,npm:!!process.env.NPM_TOKEN,model:!!process.env.OPENAI_API_KEY}))'],process.cwd(),childEnvironment());if(result.code!==0)throw Error('client failed');console.log(JSON.stringify({trustedGithub:!!process.env.GITHUB_TOKEN,runnerName:process.env.RUNNER_NAME,operation:process.env.OPERATION,reference:JSON.parse(process.env.FORTIPI_CANDIDATE_REFERENCE),client:JSON.parse(result.stdout)}));"
+      "const {childEnvironment,execute,resolveCandidateReadContext}=await import("+${JSON.stringify(JSON.stringify(pathToFileURL(resolve(repository, "scripts/prepare-release.ts")).href))}+"); const context=await resolveCandidateReadContext('unused'); const result=await execute(process.execPath,['-e', 'console.log(JSON.stringify({github:!!process.env.GITHUB_TOKEN,reference:!!process.env.FORTIPI_CANDIDATE_REFERENCE,runnerName:!!process.env.RUNNER_NAME,admin:!!process.env.FORTIPI_ADMIN_TOKEN,cf:!!process.env.CLOUDFLARE_API_TOKEN,npm:!!process.env.NPM_TOKEN,model:!!process.env.OPENAI_API_KEY}))'],process.cwd(),childEnvironment());if(result.code!==0)throw Error('client failed');console.log(JSON.stringify({trustedGithub:!!process.env.GITHUB_TOKEN,contextKind:context.kind,preauthenticated:!!process.env.FORTIPI_CANDIDATE_PREAUTHENTICATED,nativeJob:JSON.parse(process.env.FORTIPI_NATIVE_JOB_REFERENCE),runnerName:process.env.RUNNER_NAME,runnerLabel:process.env.FORTIPI_NATIVE_RUNNER_LABEL,imageOs:process.env.FORTIPI_RUNNER_IMAGE_OS,imageVersion:process.env.FORTIPI_RUNNER_IMAGE_VERSION,operation:process.env.OPERATION,reference:JSON.parse(process.env.FORTIPI_CANDIDATE_REFERENCE),client:JSON.parse(result.stdout)}));"
     ],${JSON.stringify(repository)},trusted);
     if(result.code!==0)throw Error('trusted setup failed');process.stdout.write(result.stdout);`;
   const result = await execute(process.execPath, ["--input-type=module", "-e", code], repository, {
     PATH: process.env.PATH,
+    GITHUB_ACTIONS: "true",
+    GITHUB_JOB: "native",
     GITHUB_TOKEN: "synthetic-github-role",
     RUNNER_NAME: "synthetic-native-runner",
     CLOUDFLARE_API_TOKEN: "synthetic-cloudflare-role",
@@ -392,11 +409,20 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
     OPENAI_API_KEY: "synthetic-model-role",
     FORTIPI_ADMIN_TOKEN: "synthetic-admin-role",
     OPERATION: "candidate",
+    FORTIPI_NATIVE_RUNNER_LABEL: "macos-26",
+    ImageOS: "macos26",
+    ImageVersion: "20261215.1",
   });
   assert.equal(result.code, 0, result.stdout);
   assert.deepEqual(JSON.parse(result.stdout), {
-    trustedGithub: true,
+    trustedGithub: false,
+    contextKind: "preauthenticated",
+    preauthenticated: true,
+    nativeJob,
     runnerName: "synthetic-native-runner",
+    runnerLabel: "macos-26",
+    imageOs: "macos26",
+    imageVersion: "20261215.1",
     operation: "candidate",
     reference,
     client: {
@@ -409,6 +435,104 @@ test("only trusted candidate setup receives GitHub context and ordinary client c
       model: false,
     },
   });
+});
+
+test("preauthenticated native candidate custody rejects changed metadata bytes before payload access", async () => {
+  const directory = await temporary("fortipi-preauthenticated-candidate-");
+  try {
+    const c = candidate();
+    const path = resolve(directory, "candidate.json");
+    await writeFile(path, `${canonicalJson(c)}\n`);
+    const reference: ArtifactReference = {
+      runId: 20,
+      runAttempt: 3,
+      artifactId: 40,
+      artifactName: `candidate-${source}-release-fixture-20-3`,
+      artifactDigest: `sha256:${"d".repeat(64)}`,
+      candidateSha256: "c".repeat(64),
+    };
+    await assert.rejects(
+      loadCandidate(path, { kind: "preauthenticated", reference }),
+      /Preauthenticated candidate hash differs/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("native job custody rejects mismatched, stale, completed and ambiguous jobs", async (context) => {
+  const runnerLabel =
+    process.platform === "linux"
+      ? "ubuntu-26.04"
+      : process.platform === "darwin"
+        ? "macos-26"
+        : "windows-2025";
+  fixtureEnvironment(context, {
+    RUNNER_NAME: "synthetic-native-runner",
+    FORTIPI_NATIVE_RUNNER_LABEL: runnerLabel,
+  });
+  const c = candidate();
+  const candidateSha256 = "c".repeat(64);
+  const reference: ArtifactReference = {
+    runId: 20,
+    runAttempt: 3,
+    artifactId: 40,
+    artifactName: `candidate-${source}-release-fixture-20-3`,
+    artifactDigest: `sha256:${"d".repeat(64)}`,
+    candidateSha256,
+  };
+  const base = {
+    id: 70,
+    run_id: reference.runId,
+    head_sha: c.sourceCommit,
+    status: "in_progress",
+    conclusion: null,
+    name: `native (${runnerLabel})`,
+    runner_id: 80,
+    runner_name: "synthetic-native-runner",
+    labels: [runnerLabel],
+    started_at: new Date(Date.now() - 60_000).toISOString(),
+  };
+  const current = (
+    jobs: Record<string, unknown>[],
+    total_count = jobs.length,
+  ): CandidateReadContext => ({
+    kind: "current",
+    reference,
+    request: Object.assign(async () => ({ jobs, total_count }), {
+      verifyArtifact: async () => undefined,
+    }),
+  });
+  assert.deepEqual(await currentNativeJobReference(c, candidateSha256, current([base])), {
+    schemaVersion: 1,
+    runId: 20,
+    runAttempt: 3,
+    sourceCommit: c.sourceCommit,
+    candidateSha256,
+    jobId: 70,
+    runnerId: 80,
+    runnerName: "synthetic-native-runner",
+    label: runnerLabel,
+    startedAt: base.started_at,
+  });
+  const changed = (updates: Record<string, unknown>) => ({ ...base, ...updates });
+  for (const jobs of [
+    [changed({ run_id: 21 })],
+    [changed({ head_sha: "f".repeat(40) })],
+    [changed({ status: "queued" })],
+    [changed({ conclusion: "success" })],
+    [changed({ runner_name: "other-runner" })],
+    [changed({ labels: ["unsupported-runner"] })],
+    [changed({ labels: [runnerLabel, "self-hosted"] })],
+    [changed({ started_at: new Date(Date.now() - 46 * 60_000).toISOString() })],
+    [base, changed({ id: 71 })],
+  ]) {
+    await assert.rejects(currentNativeJobReference(c, candidateSha256, current(jobs)));
+  }
+  await assert.rejects(
+    currentNativeJobReference(c, candidateSha256, current([base], 101)),
+    /Native job pagination is incomplete/,
+  );
 });
 
 test("workflow operations refuse a missing artifact reference before opening candidate payloads", async () => {
@@ -1107,7 +1231,10 @@ test("complete API/ZIP proof set requires all three target rows with distinct ac
       path: "release.yml",
       jobs: [
         "native (ubuntu-24.04)",
+        "native (ubuntu-26.04)",
         "native (macos-15)",
+        "native (macos-26)",
+        "native (windows-2022)",
         "native (windows-2025)",
         "native-receipt",
       ],

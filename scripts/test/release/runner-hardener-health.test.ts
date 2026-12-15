@@ -254,7 +254,7 @@ test("current-job metadata must identify one unfinished job on the actual runner
   const expected = {
     repository: "owner/repo",
     runId: 19,
-    name: "native (macos-15)",
+    name: "native (macos-26)",
     runnerName: "runner-1",
   };
   const row = {
@@ -293,7 +293,8 @@ test("current-job metadata must identify one unfinished job on the actual runner
 
 test("a successful action cannot hide a reported installer failure", () => {
   assertNoRunnerFailureAnnotations([]);
-  assertNoRunnerFailureAnnotations([{ annotation_level: "warning" }]);
+  assertNoRunnerFailureAnnotations([{ annotation_level: "notice" }]);
+  assert.throws(() => assertNoRunnerFailureAnnotations([{ annotation_level: "warning" }]));
   assert.throws(() => assertNoRunnerFailureAnnotations([{ annotation_level: "failure" }]));
   assert.throws(() => assertNoRunnerFailureAnnotations([{ annotation_level: "unknown" }]));
   assert.throws(() =>

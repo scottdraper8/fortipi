@@ -198,7 +198,10 @@ jobs:
       matrix:
         os:
           - ubuntu-24.04
+          - ubuntu-26.04
           - macos-15
+          - macos-26
+          - windows-2022
           - windows-2025
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -250,6 +253,7 @@ jobs:
           node scripts/prepare-release.ts evidence --mode native --candidate "$RUNNER_TEMP/candidate/candidate.json"
           --fixture "$FORTIPI_EVIDENCE_FIXTURE" --out dist/evidence/native
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: contains(fromJSON('["ubuntu-26.04","macos-26","windows-2025"]'), matrix.os)
         with:
           name:
             native-${{ matrix.os }}-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt
@@ -264,6 +268,7 @@ jobs:
           FORTIPI_RUNNER_HARDENING_MODE: ${{ runner.os == 'Linux' && 'block' || 'audit' }}
         run: node scripts/verify-foundation.ts --egress
     env:
+      FORTIPI_NATIVE_RUNNER_LABEL: ${{ matrix.os }}
       npm_config_node_gyp: ${{ github.workspace }}/node_modules/node-gyp/bin/node-gyp.js
       npm_config_build_from_source: "true"
     permissions:

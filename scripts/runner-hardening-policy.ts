@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { latestNativeRunners, nativeRunnerRange } from "./native-runner-support.ts";
 
 const nativeMode = "$" + "{{ runner.os == 'Linux' && 'block' || 'audit' }}";
 const readToken = "$" + "{{ github.token }}";
@@ -102,7 +103,7 @@ export function assertRunnerHardeningPolicy(
   assert.equal(job["runs-on"], "$" + "{{ matrix.os }}");
   assert.deepEqual(job.strategy, {
     "fail-fast": false,
-    matrix: { os: ["ubuntu-24.04", "macos-15", "windows-2025"] },
+    matrix: { os: [...nativeRunnerRange] },
   });
   for (const key of ["environment", "secrets", "uses", "container", "services"])
     assert.ok(
@@ -113,6 +114,7 @@ export function assertRunnerHardeningPolicy(
   assert.deepEqual(Object.keys(inputs).sort(), ["allowed-endpoints", "egress-policy"]);
   publicInputs(workflowEnv);
   publicInputs(job.env);
+  assert.equal(record(job.env).FORTIPI_NATIVE_RUNNER_LABEL, "$" + "{{ matrix.os }}");
   const { steps: _steps, ...options } = job;
   publicValues(options);
 
@@ -126,6 +128,18 @@ export function assertRunnerHardeningPolicy(
     FORTIPI_RUNNER_HARDENING_MODE: nativeMode,
   });
   assert.equal(steps.filter((step) => step.run === healthCommand).length, 1);
+  if (path === ".github/workflows/release.yml") {
+    assert.equal(steps.filter((step) => step.run === evidenceCommand).length, 1);
+    const upload = steps.find(
+      (step) => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@"),
+    );
+    assert.ok(upload, "Native authority upload is required");
+    assert.equal(
+      upload.if,
+      `contains(fromJSON('${JSON.stringify(latestNativeRunners)}'), matrix.os)`,
+      "Only explicit latest runner generations may emit aggregate authority inputs",
+    );
+  }
   for (const step of steps) {
     assert.equal(step["continue-on-error"] ?? false, false);
     const tokenAllowed =

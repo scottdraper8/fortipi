@@ -50,6 +50,7 @@ import {
   materializeSourceKitInventory,
   verifySourceKit,
 } from "./image-source-distribution.ts";
+import { type NativeJobReference, nativeRunnerLabel } from "./native-runner-support.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
 import { rewritePublishNames } from "./rewrite-publish-names.ts";
 import { collectRuntimeClosure, createRuntimeBundle } from "./runtime-closure.ts";
@@ -716,21 +717,91 @@ export async function evidenceProducer(
   assertProducer(result);
   return result;
 }
+
+export async function currentNativeJobReference(
+  candidate: CandidateManifest,
+  candidateSha256: string,
+  context: CandidateReadContext,
+): Promise<NativeJobReference> {
+  assert.ok(context.kind === "current", "Current native read context required");
+  const label = nativeRunnerLabel();
+  const runnerName = string(process.env.RUNNER_NAME);
+  const jobs: Record<string, unknown>[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const response = object(
+      await context.request(
+        `/repos/${REPOSITORY}/actions/runs/${context.reference.runId}/attempts/${context.reference.runAttempt}/jobs?per_page=100&page=${page}`,
+      ),
+    );
+    assert.ok(Array.isArray(response.jobs) && response.jobs.length <= 100);
+    const total = integer(response.total_count);
+    assert.ok(total <= 2000);
+    jobs.push(...response.jobs.map(object));
+    if (jobs.length >= total) {
+      assert.equal(jobs.length, total);
+      break;
+    }
+    assert.ok(response.jobs.length === 100 && page < 20, "Native job pagination is incomplete");
+  }
+  const matching = jobs.filter((job) => job.name === `native (${label})`);
+  assert.equal(matching.length, 1, "Current native job must be unique");
+  const job = matching[0];
+  assert.ok(job);
+  assert.equal(job.run_id, context.reference.runId);
+  assert.equal(job.head_sha, candidate.sourceCommit);
+  assert.equal(job.status, "in_progress");
+  assert.equal(job.conclusion, null);
+  assert.equal(job.runner_name, runnerName);
+  assert.ok(Array.isArray(job.labels) && job.labels.includes(label));
+  assert.ok(
+    !job.labels.some((value) => typeof value !== "string" || value.toLowerCase() === "self-hosted"),
+  );
+  const startedAt = string(job.started_at);
+  const started = Date.parse(startedAt);
+  assert.ok(Number.isFinite(started) && started <= Date.now() && Date.now() - started < 45 * 60000);
+  return {
+    schemaVersion: 1,
+    runId: context.reference.runId,
+    runAttempt: context.reference.runAttempt,
+    sourceCommit: candidate.sourceCommit,
+    candidateSha256,
+    jobId: integer(job.id),
+    runnerId: integer(job.runner_id),
+    runnerName,
+    label,
+    startedAt,
+  };
+}
+
 export function evidenceEnvironment(
   producer: Producer,
   mode: "local" | "native" | "live",
   context?: CandidateReadContext,
+  nativeJob?: NativeJobReference,
 ) {
+  const nativeCurrent = mode === "native" && context?.kind === "current";
+  if (nativeCurrent) assert.ok(nativeJob, "Authenticated native job reference required");
   return childEnvironment({
     FORTIPI_EVIDENCE_PRODUCER: canonicalJson(producer),
     ...(mode === "live" ? { FORTIPI_ADMIN_TOKEN: process.env.FORTIPI_ADMIN_TOKEN } : {}),
-    ...(mode === "native" && context?.kind === "current"
-      ? { RUNNER_NAME: process.env.RUNNER_NAME }
+    ...(nativeCurrent
+      ? {
+          RUNNER_NAME: process.env.RUNNER_NAME,
+          FORTIPI_NATIVE_RUNNER_LABEL: process.env.FORTIPI_NATIVE_RUNNER_LABEL,
+          FORTIPI_NATIVE_JOB_REFERENCE: canonicalJson(nativeJob),
+          FORTIPI_RUNNER_IMAGE_OS: string(process.env.ImageOS),
+          FORTIPI_RUNNER_IMAGE_VERSION: string(process.env.ImageVersion),
+        }
       : {}),
     ...(context
       ? {
-          GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+          ...(!nativeCurrent ? { GITHUB_TOKEN: process.env.GITHUB_TOKEN } : {}),
           FORTIPI_CANDIDATE_REFERENCE: canonicalJson(context.reference),
+          ...(nativeCurrent
+            ? {
+                FORTIPI_CANDIDATE_PREAUTHENTICATED: sha256(canonicalJson(context.reference)),
+              }
+            : {}),
           OPERATION: process.env.OPERATION,
           SOURCE_SHA: process.env.SOURCE_SHA,
           RELEASE_VERSION: process.env.RELEASE_VERSION,
@@ -1317,6 +1388,7 @@ async function sourceCandidatePlans(
 }
 export type CandidateReadContext =
   | { kind: "current" | "retained"; reference: ArtifactReference; request: GitHubRequest }
+  | { kind: "preauthenticated"; reference: ArtifactReference }
   | { kind?: undefined; reference: ArtifactReference; request: GitHubRequest };
 
 /** Metadata is data only; this function grants no package archive authority. */
@@ -1339,6 +1411,16 @@ async function candidateMetadata(
 export async function resolveCandidateReadContext(
   path: string,
 ): Promise<CandidateReadContext | undefined> {
+  if (process.env.FORTIPI_CANDIDATE_PREAUTHENTICATED) {
+    assert.equal(process.env.GITHUB_ACTIONS, "true");
+    assert.equal(process.env.GITHUB_JOB, "native");
+    assert.equal(process.env.GITHUB_TOKEN, undefined);
+    const reference = object(
+      JSON.parse(string(process.env.FORTIPI_CANDIDATE_REFERENCE, 60000)),
+    ) as unknown as ArtifactReference;
+    assert.equal(process.env.FORTIPI_CANDIDATE_PREAUTHENTICATED, sha256(canonicalJson(reference)));
+    return { kind: "preauthenticated", reference };
+  }
   if (
     process.env.GITHUB_ACTIONS === "true" &&
     (process.env.GITHUB_JOB === "native" || process.env.GITHUB_JOB === "native-receipt")
@@ -1377,6 +1459,14 @@ async function authenticateCandidateRead(
   loaded: { candidate: CandidateManifest; hash: string },
   context?: CandidateReadContext,
 ): Promise<void> {
+  if (context?.kind === "preauthenticated") {
+    assert.equal(
+      loaded.hash,
+      context.reference.candidateSha256,
+      "Preauthenticated candidate hash differs",
+    );
+    return;
+  }
   if (context?.kind === "current")
     await verifyCurrentCandidateRead(
       loaded.candidate,
@@ -1403,7 +1493,8 @@ export async function loadCandidate(
     try {
       return await action();
     } catch (error) {
-      if (context?.kind === "current") observeNativeEvidenceFailure(phase, error);
+      if (context?.kind === "current" || context?.kind === "preauthenticated")
+        observeNativeEvidenceFailure(phase, error);
       throw error;
     }
   };
@@ -1453,7 +1544,8 @@ export async function loadCandidate(
     }
   });
   await verifyPayload(directory, candidate.files, ["candidate.json"], (phase, error) => {
-    if (context?.kind === "current") observeNativeEvidenceFailure(phase, error);
+    if (context?.kind === "current" || context?.kind === "preauthenticated")
+      observeNativeEvidenceFailure(phase, error);
   });
   await observed("candidate-package-archive", async () => {
     for (const p of candidate.packages) {
@@ -2253,6 +2345,13 @@ export async function runEvidence(
   const expectedProducer = await observed("evidence-producer", () =>
     evidenceProducer(repository, loaded.candidate, mode),
   );
+  const nativeJob =
+    mode === "native"
+      ? await observed("native-job-reference", () => {
+          assert.ok(context);
+          return currentNativeJobReference(loaded.candidate, loaded.hash, context);
+        })
+      : undefined;
   await regularBytes(resolve(repository, "tests/clients/run-evidence.ts"));
   assert.ok(
     resolve(fixture).startsWith(`${resolve(repository, "tests/clients/fixtures")}${sep}`) &&
@@ -2260,7 +2359,11 @@ export async function runEvidence(
     "Evidence fixture must be a trusted source descriptor",
   );
   await observed("evidence-fixture", () => regularBytes(resolve(fixture)));
-  const env = evidenceEnvironment(expectedProducer, mode, context);
+  const env = evidenceEnvironment(expectedProducer, mode, context, nativeJob);
+  if (mode === "native") {
+    assert.equal(env.GITHUB_TOKEN, undefined);
+    delete process.env.GITHUB_TOKEN;
+  }
   const devicesPath = devices ? resolve(dirname(out), `${basename(out)}.devices.json`) : undefined;
   if (devicesPath) await saveJson(devicesPath, devices);
   const selectionPath = selection
