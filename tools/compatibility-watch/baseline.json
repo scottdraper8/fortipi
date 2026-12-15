@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "4d40001ad511419974e28b040f2b36bc5c5dda41",
+        "commit": "2198c75c29ac3219d3ade1cc0fa2aacf74a9cf83",
         "version": "0.36.2",
         "paths": {
-          "packages/agents": "fe1935e114609c1e152b48b401cc8e2b2e2162b9fd55365456c6a022ef0a93e4",
+          "packages/agents": "de0f0dc45a7a4dc3e624570a28e1d8d33a2277dfd76029ecc861d39947105fc5",
           "packages/agents/package.json": "95a93e40ced3ce468e0ac956a5ca93dc0da3a671095d3367a71c745576484622",
           "docs/agents/harnesses/pi.md": "73d1e64f73a4573788907cd94144c36964fddfb7f585b5b6901e10d160654dea"
         },
-        "sha256": "614b67728ac878ebb2070c17aee03e9456d2cb219f732a373c756f41fe89e80c"
+        "sha256": "1e2682f381950fead534b621f6715072ec92353a0cd2b7b85a780f6c9eb95e27"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-14T16:42:28.563Z",
-      "reviewNote": "Reviewed Agents 0.36.0..0.36.2 through 4d40001a. PiHarness, Lifecycle, SQLite, wake and recovery paths used by FortiPi are unchanged. The queued AgentClient RPC fix is unreachable because FortiPi disables the built-in protocol and uses its own validated request/ack flow. Agents 0.36.2 requires coordinated Pi peers in the 1.9.x or 1.10.x family, while FortiPi exact-pins Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN the installed cohort; a standalone bump is incoherent and no reachable security or durability fix requires backport."
+      "reviewedAt": "2026-12-15T01:45:57.129Z",
+      "reviewNote": "Reviewed Agents 4d40001a..2198c75c at manifest 0.36.2. Two unreleased commits harden readonly built-in chat updates and @cloudflare/think approval decisions. FortiPi imports neither chat-host nor Think, disables the built-in Agent protocol, and uses its own validated socket/approval paths. PiHarness, Lifecycle, SQLite, WebSockets and pi-ai model surfaces consumed by FortiPi are unchanged. Published agents 0.36.2 is provenance-bound to 4d40001a and requires Pi peers 1.9/1.10, while FortiPi exact-pins Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN the installed cohort; adopt only a published attested release with a coherent Pi peer cohort and full deployed PiHarness/recovery/approval qualification."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "036562183b721649f49af098cf492a97a2acd72f",
+        "commit": "823aa5e788e56f4341853f4ef98f880d4ee335c3",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
-          "packages/ai": "99f43588701cea51a5f4a28dff2406dfa3cc95976ac18bf5e64d6a69e0c6252d",
+          "packages/ai": "fd45e83881a5c7affb91d57c4f6208bec2faeb9644ebfcfc76efcd7677648bf2",
           "packages/chord": "674fe4c4825fff7b4a56f4eb18795ac0f8ca50df0e16d7bf9c56d64915f670e2",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "124843ef4a38d3283e640189be687db217bffd83f460e6d363345e13fca2be8f",
-          "packages/env": "6ca482475174c6fb20bef7be128e046ff27d3a8cf76d338cb24a374ebb20a34c",
+          "packages/durable": "123e868a4b4b2c2578d2346aa7b6f2ab966c19b27c38c9d04c936396fe1c7d9b",
+          "packages/env": "a0a664ee1f6018f84168c58f1601ef32814034d0cf9c9fef6e1158379b756205",
           "packages/mcp": "8d36d43276aff9ee61eff618c15587ba51d10547f2ce2f66503ebb38f99a7ee6",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "77dfa203b1a287e5c3399bb59f5cfd63ccaa65869060cbc9f588914875d0154a"
         },
-        "sha256": "29ab82b4e56f3c3ecc869ded242220144bc4fa9419d5d6a2066d4d1c828ecb3b"
+        "sha256": "2a648e10b2436db61b8f01b85cf154e82108ef2eff4c031385ebbb806ea1ace4"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-14T16:42:28.563Z",
-      "reviewNote": "Reviewed a72730a7..03656218 (223 commits); only 87b05877, dd88f1ad, 9f793c03 and 56b3d59b touch packages/chord. 87b05877 adds HttpRequest.framer to Chord Node HTTP. dd88f1ad/9f793c03 replace plugin hot-reload dirty tracking with Node file snapshot/watch/compare records; 56b3d59b is documentation. No Chord manifest/export, lock, context, delta/json/watch/output, SQLite, Pi Durable, Pi AI/schema/codemode/telemetry/TUI source changed. FortiPi exact-pins Pi/Chord 1.6.0 and Agents 0.34.0; Agents peers require ~1.6.0. FortiPi imports Chord only through context/sqlite, not /http, /plugins or /app, and owns Worker HTTP/WebSocket Origin validation. Head is 1040 commits past v1.10.0 and absent from npm latest 1.10.0. SAFE_RETAIN 1.6.0; do not backport/adopt. Reassess a published matching Agents/Pi cohort with PiHarness/SQLite/recovery and Origin qualification."
+      "reviewedAt": "2026-12-15T01:45:57.129Z",
+      "reviewNote": "Reviewed Pi 03656218..823aa5e7 at manifest 1.10.0. Reachable watched changes are limited to an unused ConversationTranscript gap/concurrency fix, export of existing recordUsage(), and relocation of a built-in model-data timestamp export; Chord, schema, codemode, telemetry and TUI source are unchanged. FortiPi pages entries through its own projection and does not import ConversationTranscript, recordUsage or providers/all. Head is unreleased and well beyond v1.10.0; npm 1.10.0 does not contain this exact drift. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0. Block partial adoption; reassess only a published exact peer cohort with seeded SQLite migration, PiHarness wake/reopen/recovery, cancellation, provider and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -293,7 +293,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-14T16:42:28.563Z",
+        "basisReviewedAt": "2026-12-15T01:45:57.129Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -324,19 +324,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 03656218: unreleased Chord Node HTTP/plugin watcher work is outside FortiPi's consumed context/SQLite and Pi Durable paths. Provider auth, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 823aa5e7: unreleased transcript, usage-export and model-timestamp changes are outside FortiPi's consumed storage/projection paths. Provider auth, seeded SQLite migration, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-14T16:42:28.563Z",
+        "basisReviewedAt": "2026-12-15T01:45:57.129Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents ACK: exact 0.34.0 remains installed with Pi/Chord 1.6.0. Reviewed through Agents 0.36.2: AgentClient queued-RPC behavior is unreachable because FortiPi disables the built-in protocol, while adoption would require a coherent Pi 1.9/1.10 peer migration. PiHarness, Lifecycle, SQLite, wake, recovery and deployed behavior remain exact-candidate gates."
+        "limitation": "Agents ACK: exact 0.34.0 remains installed with Pi/Chord 1.6.0. Reviewed through 2198c75c: unreleased readonly chat/Think approval hardening is outside FortiPi's disabled built-in protocol and independent approval path. Adoption requires a published attested release and coherent Pi 1.9/1.10 peer cohort; PiHarness/Lifecycle/SQLite/recovery and deployed behavior remain exact-candidate gates."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
