@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "7deb7dc73e2862132b77d4730653aaa3a07c6add",
+        "commit": "6f66956d90171d9764dd625f307bda4502e6e188",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "193c98b8db167b2071116d388bc9b02dcb7dc7b470c28596a536089cddd9cebf",
-          "packages/chord": "30a316d33570e50b7795059c90be8ce3bfe0b4989d04573698e9e0c006fa85f0",
+          "packages/chord": "3f6089a159d7da3129a82a2a700c00df90c011d9b769bf5771ddce3517dffb75",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "1ac37c936b62cbb57d64397d31b23b488804c0bb887fecc5dce1855e7f77ae3f",
           "packages/env": "134367892e5fd8d0c883caf67550f1019d1e101e265913066d8162cff2781034",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "e9fa269aa09f08df5395ae3093a35b05d9352e038dba3ec5cf56357c658ce1c7"
+        "sha256": "6d8346b0cdf6539949440fde6beb48b3da632a6ffd43879ca1b0bca978771642"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T18:58:38.204Z",
-      "reviewNote": "Reviewed Pi a6ff9876..7deb7dc7 (45 commits). The only watched runtime change is pi-env moving uploads to Pi's platform data folder and lower-casing its family subfolder names; Pi Durable, agent, AI, Chord, codemode, MCP, schema, telemetry and TUI are byte-identical. FortiPi retains exact Pi/Chord 1.6.0 and does not consume pi-env upload paths. SAFE_RETAIN; filesystem-layout adoption would require migration and cross-platform qualification."
+      "reviewedAt": "2026-12-16T20:24:47.670Z",
+      "reviewNote": "Reviewed Pi 7deb7dc7..6f66956d (40 commits). The only watched runtime change is a Chord export-lock test correction: it now distinguishes a worker running after the archive is atomically in place but before export cleanup resolves. Chord production, Pi Durable, agent, AI, codemode, env, MCP, schema, telemetry and TUI are byte-identical. FortiPi retains exact Pi/Chord 1.6.0. SAFE_RETAIN; no installed or deployed behavior is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T18:58:38.204Z",
+        "basisReviewedAt": "2026-12-16T20:24:47.670Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 7deb7dc7; only unused pi-env upload folder naming changed while Durable, agent and Chord are byte-identical. Provider auth, durable storage, replay/idempotency, recovery, cancellation and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 6f66956d; only a Chord export-lock test changed while all watched production runtime paths are byte-identical. Provider auth, durable storage, replay/idempotency, recovery, cancellation and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
