@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { chmod, link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { validateRelativePath } from "fortipi-contract/executor";
-import { adapter, defaults, privateRead, privateWrite } from "../dist/config.js";
+import {
+  adapter,
+  ConcurrentProtectedFileReplacement,
+  defaults,
+  privateRead,
+  privateWrite,
+} from "../dist/config.js";
 import { childEnvironment } from "../dist/platform/types.js";
 import { checkManifest, scan } from "../dist/workspace/manifest.js";
 import { eventually, fixture, fixtureChild, nodeCommand } from "./fixtures/daemon.ts";
@@ -47,6 +54,38 @@ test("native state protection, no-follow links, hardlinks, replacement and porta
       "e\u0301",
     ])
       assert.throws(() => validateRelativePath(path), path);
+  } finally {
+    await f.cleanup();
+  }
+});
+test("private reads retry replacement and reauthenticate the returned inode", async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.directory, "published.json"),
+      base = adapter();
+    await privateWrite(path, "first", base);
+    let checks = 0;
+    const observing = {
+      ...base,
+      async verifyProtection(selected: string, directory: boolean) {
+        await base.verifyProtection(selected, directory);
+        if (selected !== path || directory) return;
+        checks++;
+        if (checks === 1) await privateWrite(path, "second", base);
+        if (checks === 2) await privateWrite(path, "third", base);
+      },
+    };
+    assert.equal(await privateRead(path, observing), "third");
+    assert.equal(checks, 4, "The stable replacement must be protected before use");
+
+    const changing = {
+      ...base,
+      async verifyProtection(selected: string, directory: boolean) {
+        await base.verifyProtection(selected, directory);
+        if (selected === path && !directory) await privateWrite(path, randomUUID(), base);
+      },
+    };
+    await assert.rejects(privateRead(path, changing), ConcurrentProtectedFileReplacement);
   } finally {
     await f.cleanup();
   }

@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Assignment, ExecutionObservation, ExecutorFrame } from "fortipi-contract/executor";
 import { manifestDigest } from "fortipi-contract/executor";
-import { adapter, loadProfile, privateWrite } from "../dist/config.js";
+import {
+  adapter,
+  ConcurrentProtectedFileReplacement,
+  loadProfile,
+  privateWrite,
+} from "../dist/config.js";
 import { ExecutorRuntime } from "../dist/daemon.js";
 import { Ledger } from "../dist/ledger.js";
 import { approvalKey, hash } from "../dist/policy.js";
@@ -61,6 +66,108 @@ function approvalObservation(
   assert.equal(observed.identity.executionId, a.identity.executionId);
   assert.equal(observed.identity.assignmentDigest, a.identity.assignmentDigest);
 }
+
+test("atomic protected policy publication cannot revoke a healthy runtime", async () => {
+  const f = await fixture();
+  try {
+    const runtime = nativeRuntime(f),
+      profilePath = join(f.directory, "reload-profile.json");
+    await privateWrite(profilePath, JSON.stringify(f.profile));
+    runtime.reloadProfile = () => loadProfile(profilePath, adapter(), true);
+    await runtime.initialize();
+    let publishing = true;
+    const ticker = (async () => {
+      while (publishing) await runtime.tick();
+    })();
+    try {
+      for (let version = 2; version <= 101; version++)
+        await privateWrite(
+          profilePath,
+          JSON.stringify({
+            ...f.profile,
+            policy: { ...f.profile.policy, version, requireConfinement: version % 2 === 0 },
+          }),
+        );
+    } finally {
+      publishing = false;
+    }
+    await ticker;
+    await runtime.tick();
+    assert.equal(runtime.revoked, false);
+    assert.equal(runtime.profile.policy.version, 101);
+    runtime.reloadProfile = async () => {
+      throw new ConcurrentProtectedFileReplacement("synthetic publication still changing");
+    };
+    await runtime.tick();
+    assert.equal(runtime.revoked, false, "Transient publication exhaustion must pause, not revoke");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("protected policy versions cannot roll back or conflict", async () => {
+  const f = await fixture();
+  try {
+    const runtime = nativeRuntime(f),
+      profilePath = join(f.directory, "versioned-profile.json"),
+      current = structuredClone(f.profile);
+    current.policy.version = 10;
+    runtime.profile.policy = structuredClone(current.policy);
+    await privateWrite(profilePath, JSON.stringify(current));
+    runtime.reloadProfile = () => loadProfile(profilePath, adapter(), true);
+    await runtime.initialize();
+    await privateWrite(
+      profilePath,
+      JSON.stringify({
+        ...current,
+        policy: { ...current.policy, version: 9, requireConfinement: false },
+      }),
+    );
+    await runtime.tick();
+    assert.equal(runtime.revoked, true);
+    assert.equal(runtime.profile.policy.version, 10);
+
+    const second = nativeRuntime(f);
+    second.profile = { ...f.profile, policy: structuredClone(current.policy) };
+    second.reloadProfile = async () => ({
+      ...second.profile,
+      policy: { ...current.policy, requireConfinement: !current.policy.requireConfinement },
+    });
+    await second.tick();
+    assert.equal(second.revoked, true);
+    assert.deepEqual(second.profile.policy, current.policy);
+
+    const malformed = nativeRuntime(f),
+      malformedPath = join(f.directory, "malformed-version-profile.json");
+    malformed.profile = { ...f.profile, policy: structuredClone(current.policy) };
+    await privateWrite(
+      malformedPath,
+      JSON.stringify({ ...malformed.profile, policy: { ...current.policy, version: "10" } }),
+    );
+    malformed.reloadProfile = () => loadProfile(malformedPath, adapter(), true);
+    await malformed.tick();
+    assert.equal(malformed.revoked, true);
+    assert.deepEqual(malformed.profile.policy, current.policy);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a stably missing protected profile revokes instead of masquerading as publication", async () => {
+  const f = await fixture();
+  try {
+    const runtime = nativeRuntime(f),
+      profilePath = join(f.directory, "removed-profile.json");
+    await privateWrite(profilePath, JSON.stringify(f.profile));
+    runtime.reloadProfile = () => loadProfile(profilePath, adapter(), true);
+    await rm(profilePath);
+    await runtime.tick();
+    assert.equal(runtime.revoked, true);
+    assert.equal(runtime.http.revoked, true);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("durable local approval survives 30 real seconds and reconnect despite a lost pending frame; denial starts no child", async () => {
   const f = await fixture(),

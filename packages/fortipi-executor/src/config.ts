@@ -178,20 +178,26 @@ export async function privateRead(
 ): Promise<string> {
   return (await privateBytes(path, platform, limit)).toString("utf8");
 }
-export async function privateBytes(
-  path: string,
-  platform = adapter(),
-  limit = 1048576,
-): Promise<Buffer> {
-  await platform.verifyProtection(dirname(path), true);
-  if ((await realpath(dirname(path))) !== resolve(dirname(path)))
-    throw new Error("private parent alias");
-  await platform.verifyProtection(path, false);
-  return readRegularBytes(path, limit);
+export class ConcurrentProtectedFileReplacement extends Error {}
+
+function sameSnapshot(a: Stats, b: Stats): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.nlink === 1 &&
+    b.nlink === 1 &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
 }
-/** Bounded coherent regular-file read for nonsecret DEVICE input; privateBytes adds secret protection. */
-export async function readRegularBytes(path: string, limit = 1048576): Promise<Buffer> {
+
+async function readRegularSnapshot(
+  path: string,
+  limit: number,
+): Promise<{ bytes: Buffer; stat: Stats }> {
   const before = await lstat(path);
+  if (before.nlink === 0) throw new ConcurrentProtectedFileReplacement("profile replacement");
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)
     throw new Error("input must be a regular unlinked file");
   if (before.size > limit) throw new Error("profile size");
@@ -201,8 +207,8 @@ export async function readRegularBytes(path: string, limit = 1048576): Promise<B
   );
   try {
     const opened = await fd.stat();
-    if (opened.ino !== before.ino || opened.dev !== before.dev || opened.nlink !== 1)
-      throw new Error("profile replacement");
+    if (!sameSnapshot(opened, before))
+      throw new ConcurrentProtectedFileReplacement("profile replacement");
     const value = Buffer.alloc(Math.min(limit, opened.size) + 1);
     let length = 0;
     while (length < value.length) {
@@ -215,20 +221,79 @@ export async function readRegularBytes(path: string, limit = 1048576): Promise<B
     if (
       length !== opened.size ||
       length > limit ||
-      final.size !== opened.size ||
-      final.ctimeMs !== opened.ctimeMs ||
-      final.nlink !== 1 ||
-      after.nlink !== 1 ||
-      after.ino !== opened.ino ||
-      after.dev !== opened.dev ||
-      after.mtimeMs !== opened.mtimeMs ||
-      after.size !== opened.size
+      !sameSnapshot(final, opened) ||
+      !sameSnapshot(after, opened)
     )
-      throw new Error("profile changed");
-    return value.subarray(0, length);
+      throw new ConcurrentProtectedFileReplacement("profile changed");
+    return { bytes: value.subarray(0, length), stat: after };
   } finally {
     await fd.close();
   }
+}
+
+function concurrentReplacement(error: unknown): boolean {
+  return (
+    error instanceof ConcurrentProtectedFileReplacement ||
+    (error instanceof Error && "code" in error && error.code === "ENOENT")
+  );
+}
+
+async function verifyStableProtection(path: string, platform: PlatformAdapter): Promise<Stats> {
+  const before = await lstat(path);
+  if (before.nlink === 0) throw new ConcurrentProtectedFileReplacement("profile replacement");
+  try {
+    await platform.verifyProtection(path, false);
+  } catch (error) {
+    const after = await lstat(path).catch(() => undefined);
+    if (!after || !sameSnapshot(before, after))
+      throw new ConcurrentProtectedFileReplacement(
+        "profile changed during protection verification",
+      );
+    throw error;
+  }
+  const after = await lstat(path);
+  if (!sameSnapshot(before, after))
+    throw new ConcurrentProtectedFileReplacement("profile changed during protection verification");
+  return after;
+}
+
+export async function privateBytes(
+  path: string,
+  platform = adapter(),
+  limit = 1048576,
+): Promise<Buffer> {
+  await platform.verifyProtection(dirname(path), true);
+  if ((await realpath(dirname(path))) !== resolve(dirname(path)))
+    throw new Error("private parent alias");
+  let last: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const protectedBefore = await verifyStableProtection(path, platform);
+      const value = await readRegularSnapshot(path, limit);
+      if (!sameSnapshot(protectedBefore, value.stat))
+        throw new ConcurrentProtectedFileReplacement(
+          "profile replaced after protection verification",
+        );
+      const protectedAfter = await verifyStableProtection(path, platform);
+      if (!sameSnapshot(value.stat, protectedAfter))
+        throw new ConcurrentProtectedFileReplacement("profile replaced after protected read");
+      return value.bytes;
+    } catch (error) {
+      last = error;
+      if (!concurrentReplacement(error)) throw error;
+    }
+  }
+  try {
+    await lstat(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") throw error;
+  }
+  if (last instanceof ConcurrentProtectedFileReplacement) throw last;
+  throw new ConcurrentProtectedFileReplacement("protected file replacement did not stabilize");
+}
+/** Bounded coherent regular-file read for nonsecret DEVICE input; privateBytes adds secret protection. */
+export async function readRegularBytes(path: string, limit = 1048576): Promise<Buffer> {
+  return (await readRegularSnapshot(path, limit)).bytes;
 }
 export async function loadProfile(
   path: string,
@@ -238,11 +303,58 @@ export async function loadProfile(
   let p: Profile;
   try {
     p = JSON.parse(await privateRead(path, platform)) as Profile;
-  } catch {
+  } catch (error) {
+    if (error instanceof ConcurrentProtectedFileReplacement) throw error;
     throw new Error("invalid or unsafe protected executor profile");
   }
   return validateProfile(p, path, local);
 }
+function validLocalPolicy(policy: unknown): policy is LocalPolicy {
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) return false;
+  const value = policy as Record<string, unknown>;
+  if (
+    Object.keys(value).some(
+      (key) => !["consent", "requireConfinement", "rules", "trustedHost", "version"].includes(key),
+    ) ||
+    !Number.isSafeInteger(value.version) ||
+    (value.version as number) < 1 ||
+    typeof value.trustedHost !== "boolean" ||
+    typeof value.requireConfinement !== "boolean" ||
+    !Array.isArray(value.rules) ||
+    value.rules.length > 100
+  )
+    return false;
+  for (const rule of value.rules) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) return false;
+    const record = rule as Record<string, unknown>;
+    if (
+      Object.keys(record).sort().join(",") !== "argumentDigest,rootBindingId,tool,workspaceId" ||
+      typeof record.workspaceId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(record.workspaceId) ||
+      typeof record.rootBindingId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(record.rootBindingId) ||
+      record.tool !== "shell" ||
+      typeof record.argumentDigest !== "string" ||
+      !/^[a-f0-9]{64}$/.test(record.argumentDigest)
+    )
+      return false;
+  }
+  if (value.consent === undefined) return true;
+  if (!value.consent || typeof value.consent !== "object" || Array.isArray(value.consent))
+    return false;
+  const consent = value.consent as Record<string, unknown>;
+  return (
+    Object.keys(consent).sort().join(",") === "acceptedAt,disclosure,osUser" &&
+    Number.isSafeInteger(consent.acceptedAt) &&
+    (consent.acceptedAt as number) > 0 &&
+    consent.disclosure === "daemon-user-files-and-network" &&
+    typeof consent.osUser === "string" &&
+    consent.osUser.length > 0 &&
+    consent.osUser.length <= 512 &&
+    !consent.osUser.includes("\0")
+  );
+}
+
 export async function validateProfile(p: Profile, path: string, local = false): Promise<Profile> {
   if (
     p.version !== 1 ||
@@ -256,7 +368,7 @@ export async function validateProfile(p: Profile, path: string, local = false): 
     p.bindings.length > 100 ||
     !p.credential ||
     !p.resources ||
-    !p.policy
+    !validLocalPolicy(p.policy)
   )
     throw new Error("invalid executor profile");
   p.origin = validateOrigin(p.origin, local);
