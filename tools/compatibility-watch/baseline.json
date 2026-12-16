@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "d974c3f452f3343ee87d282ab1b3e2736a2c3b3d",
+        "commit": "ad224e730343e270122c327c6a2d7ac3d19a91bf",
         "version": "1.10.0",
         "paths": {
-          "packages/agent": "572606a883d823a197856f9b2830cbbc24690d63f90bb19fdd1df8f77ceb84e0",
-          "packages/ai": "d72dd85e621a22872b2519bd94ccfdbe312b96156a2189ebd30848110d14035f",
+          "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
+          "packages/ai": "58ae16245125d4e07836ccb37ad715c8bf3715d49a16a0476d3fcf3edc83adf9",
           "packages/chord": "915570c5bd8486672c1b6ad093ef2388761aa5b59a55aa8c81c03f586098d0b3",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
-          "packages/durable": "427d126f8d1ca68bea4d3e0cee18576b9ad87b1e203ad1d4559a80b97146625b",
+          "packages/durable": "1ac37c936b62cbb57d64397d31b23b488804c0bb887fecc5dce1855e7f77ae3f",
           "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "7e1bb031af732ef838e160814b097dd06ffbb97d5c23f65c0f01619c46778ca7"
+        "sha256": "be7e748cf4426d66428aaf705a8c6c6cb7d0c9dd10004b2e29d5d334cee914bd"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T07:30:28.205Z",
-      "reviewNote": "Reviewed Pi fc738be3..d974c3f4 (77 commits; manifests remain 1.10.0 and the changes are unreleased). Relevant drift adds optional direct-call guidance for codemode, Durable HookApi.agent() used by that diagnostic-only hook, and Chord PluginRoot.only. FortiPi registers neither upstream Durable's codemode extension nor Chord's Node plugin discovery/watcher. The range changes no consumed durable schema, SQLite adapter, scheduling, wake/reopen, abort, replay, provider-auth, model or PiHarness behavior. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; a future upgrade still requires a published attested coherent peer cohort and exact-candidate durable/deployed qualification."
+      "reviewedAt": "2026-12-16T07:35:44.089Z",
+      "reviewNote": "Reviewed Pi fc738be3..ad224e73 (78 commits; manifests remain 1.10.0 and the changes are unreleased). Drift adds codemode direct-call diagnostics, Durable HookApi.agent(), Chord PluginRoot.only, and a ClientIdentity.client token appended to provider User-Agent values; Durable defaults it to pi-durable over a Models-level client. Exact Pi/Chord 1.6.0 and Agents 0.34.0 are unchanged. FortiPi registers neither changed plugin path. Retain; future adoption must set and qualify intentional FortiPi identity, provider requests, and a published attested coherent peer cohort through exact-candidate durable/deployed gates."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T07:30:28.205Z",
+        "basisReviewedAt": "2026-12-16T07:35:44.089Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through d974c3f4: unreleased codemode diagnostic guidance, Durable HookApi.agent(), Chord PluginRoot.only, P4 test work and Git-hook isolation do not alter FortiPi's consumed durable loop or plugin paths. Provider auth, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through ad224e73: unreleased codemode guidance, Durable HookApi.agent(), Chord PluginRoot.only and default client User-Agent tokens are not adopted. Future adoption must set intentional FortiPi identity and qualify provider requests. Provider auth, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
