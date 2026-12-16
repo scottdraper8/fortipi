@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "4697acfe53df70244b4338dd6a194031f964117b",
+        "commit": "bac57f8f5ccf445340c784ece57386df6eb1b791",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
           "packages/ai": "d72dd85e621a22872b2519bd94ccfdbe312b96156a2189ebd30848110d14035f",
-          "packages/chord": "12c0b40ccf17205ee9799b3f94c22be2da70930a343784487c261f9acabd5f44",
+          "packages/chord": "8c51052ad608b0fe1c8709e98f8181ef988d0590866c8c0a88261327f7386eda",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "e8a846f226c8f95294e243c2d19668c9c830821e4fd0e3561eb5cdbb911eaa5b",
+          "packages/durable": "71b5dad3127600887c890874af5b45854e65dd5688993eb6fc12ce769d854c37",
           "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "d98805beedc7781b58045d507440eacd86041e7422c8d70de15baca73661c992"
+        "sha256": "24823f7eab509d6ed652613ef640634f52e39cac11d569d3734066c1a48bbd63"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T00:06:21.769Z",
-      "reviewNote": "Reviewed Pi c3a9c85a..4697acfe at manifests still 1.10.0. Drift changes unreleased AI catalogs/Clef limits and adds classifier/image API discovery, pi-env daemon caching, test isolation, and Durable abort custody: abort returns atomically withdrawn queued inputs copied from its commit; failed-run withdrawal and cascades do not. FortiPi exact 1.6 cannot reach these APIs, discards abort results, and does not use pi-env. Cache hits cannot qualify source evidence because bytes are unauthenticated and the key omits build inputs. Signed/provenanced npm 1.10.0 remains an earlier tag. SAFE_RETAIN Pi/Chord 1.6 with Agents 0.34; prohibit partial adoption. Require a published attested peer cohort plus provider-auth/catalog/model-limit/classifier tests, fresh private daemon builds, withdrawn-input custody, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-16T01:26:21.844Z",
+      "reviewNote": "Reviewed Pi c3a9c85a..bac57f8f at manifests still 1.10.0. Drift changes unreleased AI catalogs/Clef limits and classifier/image API discovery, adds pi-env daemon caching and Durable abort custody, and adjusts only Chord/Durable test isolation support after 4697acfe. Abort returns atomically withdrawn queued inputs copied from its commit; failed-run withdrawal and cascades do not. FortiPi exact 1.6 cannot reach the new APIs, discards abort results, and does not use pi-env. Cache hits cannot qualify source evidence because bytes are unauthenticated and the key omits build inputs. Signed/provenanced npm 1.10.0 remains an earlier tag. SAFE_RETAIN Pi/Chord 1.6 with Agents 0.34; prohibit partial adoption. Require a published attested peer cohort plus provider-auth/catalog/model-limit/classifier tests, fresh private daemon builds, withdrawn-input custody, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
