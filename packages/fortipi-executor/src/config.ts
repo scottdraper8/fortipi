@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { CredentialRef, TransferDescriptor } from "fortipi-contract/executor";
 import { linux } from "./platform/linux.js";
 import { macos } from "./platform/macos.js";
@@ -135,6 +136,24 @@ export async function secureDirectory(path: string, platform = adapter()): Promi
   await platform.verifyProtection(absolute, true);
   if ((await realpath(absolute)) !== absolute) throw new Error("state path alias");
 }
+async function replacePrivateFile(source: string, target: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        process.platform !== "win32" ||
+        !["EACCES", "EBUSY", "EPERM"].includes(code ?? "") ||
+        attempt === 31
+      )
+        throw error;
+      await delay(5);
+    }
+  }
+}
+
 export async function privateWrite(
   path: string,
   data: string | Uint8Array,
@@ -158,7 +177,19 @@ export async function privateWrite(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    await rename(target, path);
+    try {
+      await replacePrivateFile(target, path);
+    } catch (error) {
+      try {
+        await unlink(target);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          "protected file replacement and cleanup failed",
+        );
+      }
+      throw error;
+    }
   }
   await syncDirectory(dirname(path));
 }
