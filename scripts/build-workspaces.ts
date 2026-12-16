@@ -407,8 +407,9 @@ export async function main(command: string | undefined): Promise<void> {
       return;
     case "test:executor": {
       const windowsCi = process.platform === "win32" && process.env.GITHUB_ACTIONS === "true";
-      // Allow CI host variation across the complete suite; case deadlines stay local.
-      await tests(["packages/fortipi-executor/test"], false, windowsCi ? 25 * 60_000 : undefined, {
+      // Isolated Windows deadline owners extend wall time without extending any
+      // authority or child-process oracle. Bound the complete native suite separately.
+      await tests(["packages/fortipi-executor/test"], false, windowsCi ? 35 * 60_000 : undefined, {
         windowsMetrics: windowsCi,
       });
       return;
