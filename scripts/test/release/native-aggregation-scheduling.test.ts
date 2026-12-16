@@ -170,7 +170,7 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
   }
 });
 
-test("Windows executor preclaim authority runs without unrelated file contention", async () => {
+test("Windows executor files run without unrelated file contention", async () => {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-windows-executor-schedule-"));
   try {
     const root = "packages/fortipi-executor/test",
