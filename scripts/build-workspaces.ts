@@ -138,13 +138,17 @@ export async function tests(
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
+  // Native Windows filesystem instrumentation makes security deadlines meaningful.
+  // Keep the preclaim authority suite free from unrelated file-level I/O contention.
+  const preclaim = join(directory, "packages/fortipi-executor/test/preclaim.test.ts");
   const parallel = [...paths].filter(
     (path) =>
       path !== gates &&
       path !== provenance &&
       path !== renderer &&
       path !== profiler &&
-      path !== startup,
+      path !== startup &&
+      !(windowsMetrics && path === preclaim),
   );
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
@@ -156,6 +160,7 @@ export async function tests(
   // separate; shared-context mutation stays last.
   for (const selected of [
     parallel,
+    windowsMetrics && paths.has(preclaim) ? [preclaim] : [],
     paths.has(renderer) ? [renderer] : [],
     paths.has(profiler) ? [profiler] : [],
     paths.has(startup) ? [startup] : [],

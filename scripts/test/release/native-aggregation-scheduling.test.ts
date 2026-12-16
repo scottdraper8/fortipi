@@ -170,6 +170,40 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
   }
 });
 
+test("Windows executor preclaim authority runs without unrelated file contention", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "fortipi-windows-executor-schedule-"));
+  try {
+    const root = "packages/fortipi-executor/test",
+      preclaim = join(directory, root, "preclaim.test.ts"),
+      ordinary = join(directory, root, "ordinary.test.ts"),
+      calls: string[][] = [];
+    await mkdir(dirname(preclaim), { recursive: true });
+    await writeFile(preclaim, "");
+    await writeFile(ordinary, "");
+    await tests([root], false, 10_000, {
+      directory,
+      windowsMetrics: true,
+      execute: async (_command, args, cwd, timeout) => {
+        assert.equal(cwd, directory);
+        assert.ok(timeout !== undefined && timeout > 0);
+        calls.push(args);
+      },
+    });
+    assert.equal(calls.length, 2);
+    for (const args of calls)
+      assert.deepEqual(args.slice(0, 4), [
+        "--require",
+        join(directory, "scripts/windows-executor-metrics.ts"),
+        "--test",
+        "--test-reporter=tap",
+      ]);
+    assert.deepEqual(calls[0]?.slice(4), [ordinary]);
+    assert.deepEqual(calls[1]?.slice(4), [preclaim]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("ordinary or gates child failure blocks every later lane", { timeout: 15000 }, async () => {
   for (const failure of ["ordinary", "gates"] as const) {
     const f = await fixture(failure);
