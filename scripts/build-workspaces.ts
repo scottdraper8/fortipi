@@ -138,17 +138,27 @@ export async function tests(
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
+  const windowsDeadlineOwners = new Set([
+    join(directory, "packages/fortipi-executor/test/preclaim.test.ts"),
+    join(directory, "packages/fortipi-executor/test/provision.test.ts"),
+  ]);
   const parallel = [...paths].filter(
     (path) =>
       path !== gates &&
       path !== provenance &&
       path !== renderer &&
       path !== profiler &&
-      path !== startup,
+      path !== startup &&
+      !(windowsMetrics && windowsDeadlineOwners.has(path)),
   );
-  // Instrumented native Windows files own wall-clock authority and subprocess
-  // deadlines. Preserve those oracles by removing unrelated file-level contention.
-  const primary = windowsMetrics ? parallel.map((path) => [path]) : [parallel];
+  // These files assert wall-clock approval and child-process deadlines. Keep
+  // them free from unrelated instrumented Windows I/O without changing a deadline.
+  const primary = [
+    parallel,
+    ...(windowsMetrics
+      ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
+      : []),
+  ];
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics

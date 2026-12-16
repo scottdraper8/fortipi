@@ -170,15 +170,17 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
   }
 });
 
-test("Windows executor files run without unrelated file contention", async () => {
+test("Windows executor deadline owners run without unrelated file contention", async () => {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-windows-executor-schedule-"));
   try {
     const root = "packages/fortipi-executor/test",
       preclaim = join(directory, root, "preclaim.test.ts"),
+      provision = join(directory, root, "provision.test.ts"),
       ordinary = join(directory, root, "ordinary.test.ts"),
       calls: string[][] = [];
     await mkdir(dirname(preclaim), { recursive: true });
     await writeFile(preclaim, "");
+    await writeFile(provision, "");
     await writeFile(ordinary, "");
     await tests([root], false, 10_000, {
       directory,
@@ -189,7 +191,7 @@ test("Windows executor files run without unrelated file contention", async () =>
         calls.push(args);
       },
     });
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     for (const args of calls)
       assert.deepEqual(args.slice(0, 4), [
         "--require",
@@ -199,6 +201,7 @@ test("Windows executor files run without unrelated file contention", async () =>
       ]);
     assert.deepEqual(calls[0]?.slice(4), [ordinary]);
     assert.deepEqual(calls[1]?.slice(4), [preclaim]);
+    assert.deepEqual(calls[2]?.slice(4), [provision]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
