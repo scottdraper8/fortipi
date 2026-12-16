@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "0a4d8b37a890f23768a58588697032b47981a06b",
+        "commit": "3367047221758d7bc19014997f1edfeb02dc8722",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "193c98b8db167b2071116d388bc9b02dcb7dc7b470c28596a536089cddd9cebf",
-          "packages/chord": "3c5a4b688a7611db3170b5dbb437cad0456d7ca4df8a2ee13c022655d3446763",
+          "packages/chord": "0002656e3cd9f3253e115bd33ff553f63b26d76f0b3bfc05f62ff4d4afee5d51",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "1ac37c936b62cbb57d64397d31b23b488804c0bb887fecc5dce1855e7f77ae3f",
-          "packages/env": "bfa1e07462a86a01924f16f9bbc05b0631aa388b46250125ae043e34a3172a4d",
+          "packages/env": "24af5ee337f212cb18a9a84347327215b16b42bad340cf61ee6dbe7f012bad95",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "07eb10ba332ea4eb84dfbe04da2d4129ecdd03eacf2f674eda0ac2fe21f78469"
+        "sha256": "637c097e23ab094e23572e2bb30846b04d50acaba6eccb865a243cd2c93da4c9"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T10:06:55.998Z",
-      "reviewNote": "Reviewed Pi ad224e73..0a4d8b37 (80 commits; head remains unsigned, untagged 1.10.0 source). Net package drift exports pi-ai mergeHeaders(), hardens Chord thrown/crossed error handling, and adds Chord plugin fetch, selection and stacked-root behavior; P4 adds provider/config/plugin-source work and sets its harness identity to pi-roam. FortiPi's directly imported pi-ai/models change is additive; Chord context/sqlite, Pi Durable, agent, codemode, schema, telemetry and TUI trees are unchanged, and FortiPi does not consume Chord's Node plugin/worker subsystem or P4. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; any adoption still requires a published attested coherent cohort and deployed durable/storage/recovery/provider qualification."
+      "reviewedAt": "2026-12-16T12:32:31.948Z",
+      "reviewNote": "Reviewed Pi 0a4d8b37..33670472 (112 commits; head remains unreleased 1.10.0 source). Watched drift is limited to Chord's plugin applyOnly implementation, tests and docs plus pi-env documentation; Pi Durable, agent, AI, codemode, MCP, schema, telemetry and TUI are byte-identical. FortiPi retains exact Pi/Chord 1.6.0, imports only Chord context/sqlite, and does not consume Chord's plugin subsystem or pi-env. SAFE_RETAIN; adopting later Chord or source head still requires a published attested coherent cohort and exact-candidate durable/storage/recovery qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "8b0d7108a4bf9dd63d1127f31a61c80212642989",
+        "commit": "c4d973161e142489a24438aa75a10ffb7064667a",
         "version": "4.174.0",
         "paths": {
-          "packages/wrangler": "7d3d0e79e62c775ced8dce922a3058f8da55ffa786ecf78d33b6cae54b09250a",
+          "packages/wrangler": "cc97620a624a07e9a7ac6811c57a5857730dcfb62d2e290864c81f9be2d08ca0",
           "packages/wrangler/package.json": "3ab4682e36ec2150146a9ecf01e5b6b10292bf6294385513ce148601907b604a"
         },
-        "sha256": "a0f06f311f390a494b7b1d39a8e77da7ef13a70e69d9f7a9fe0083d6ef1a43b2"
+        "sha256": "5ca08e4c2368b90ef9bc2d5065317572d20f89c90abd0921e5f1126d518dff40"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-16T10:06:55.998Z",
-      "reviewNote": "Reviewed workers-sdk Wrangler 74b35d59..8b0d7108 (one verified commit) at manifest 4.174.0. The change routes secret and settings reads through dispatch-namespace endpoints for wrangler deploy --dispatch-namespace, preserves account-level endpoints otherwise, skips remote-secret lookup for a Worker proven new, and adds coverage plus patch changesets. FortiPi invokes exact patched Wrangler 4.172.1 with explicit wrangler.json, no --dispatch-namespace, and templates declare no dispatch namespace; no dependency, Miniflare, workerd or undici bytes changed. Retain Wrangler 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 overrides. SAFE_RETAIN; reassess a published cohort or any change affecting FortiPi's account-level deploy, secret, config, image or output paths."
+      "reviewedAt": "2026-12-16T12:32:31.948Z",
+      "reviewNote": "Reviewed workers-sdk 8b0d7108..c4d97316 (five verified commits); Wrangler manifest remains 4.174.0. The sole packages/wrangler change adds exec: [\"yarn\"] to a test mock. No Wrangler production, dependency, Miniflare, workerd, undici or lockfile bytes changed; other drift is confined to Vite, autoconfig, C3 and workers-utils behavior. Retain FortiPi's exact patched Wrangler 4.172.1 cohort. SAFE_RETAIN; adoption still requires an aged attested coherent cohort and exact-candidate deploy, secret, migration, container-schema and output-authority qualification."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T10:06:55.998Z",
+        "basisReviewedAt": "2026-12-16T12:32:31.948Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through 0a4d8b37: additive pi-ai header export, Chord error hardening and unconsumed plugin/P4 changes are not adopted. Current head is unsigned, untagged 1.10.0 source. Provider auth, durable storage, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 33670472: Chord plugin applyOnly and pi-env documentation are outside FortiPi's context/sqlite and durable paths; all other watched Pi runtime packages are byte-identical. Provider auth, durable storage, replay/idempotency, recovery, cancellation and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -371,7 +371,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T10:06:55.998Z",
+        "basisReviewedAt": "2026-12-16T12:32:31.948Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -406,7 +406,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 overrides remain installed. Reviewed through 8b0d7108: dispatch-namespace secret/settings fixes are outside FortiPi's account-level deploy flow. Adoption still requires an aged attested coherent cohort and exact-candidate prepare/deploy, secret, migration, container-schema and output-authority qualification."
+        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 remain installed. Reviewed through c4d97316: only a Wrangler test mock changed; Vite/autoconfig/workers-utils drift is not adopted. Later releases still require aged attested coherent-candidate deployment and output-authority qualification."
       }
     }
   }
