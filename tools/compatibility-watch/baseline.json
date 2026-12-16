@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "cc4aaf5c0f5d4f0cef61a1433e51765e9724d83e",
+        "commit": "34a360b80e226148db5e13483ef90ca4b185d671",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "d84c2aae02d7f66cfa2df968abe7fa0efe2369968a69e475cc2c71c004b53f2a",
+          "src/content/docs/workers/platform": "d9781a63cb9789badd13a838e109f37c67e4d3af4a7e18b0704f76ac5eff328f",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "63a3238e88e283f2963412930fe9da40cd7fced7ea513eed7ed266fedccde3a0"
+        "sha256": "e2b6d960e474c66641bc87ca849c7930545422f7590f71908c0c818834d2f07a"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T00:06:21.769Z",
-      "reviewNote": "Reviewed the complete watched Workers policy tree through cc4aaf5. The new limits text says the dashboard prompts an upgrade from Workers Free to Workers Paid for some limits; it changes no numeric ceiling, default, binding, pricing, request-body, wall-time, compute, storage or egress rule. The prior R2 Standard storage increase remains reviewed: $0.0185 per GB-month from January 1, 2027, existing pay-as-you-go subscriptions from March 15, 2027, with the 10 GB-month Free allowance and operation/egress terms unchanged. FortiPi declares no R2 binding, keeps conservative account-bound Free defaults and explicit paid capability gates, and must not infer paid authority from an upgrade prompt. SAFE_RETAIN current deployment, admission and budget policy."
+      "reviewedAt": "2026-12-16T10:06:55.998Z",
+      "reviewNote": "Reviewed eb49a34b..34a360b across the complete watched Workers policy tree. The limits page adds dashboard upgrade guidance, while the beta list adds inbound TCP/UDP traffic. No numeric request, CPU, memory, transfer, storage, egress or pricing limit changed. FortiPi has no Spectrum/UDP capability, retains conservative account-bound Free defaults and explicit paid gates, and must not infer paid authority from upgrade prompts. SAFE_RETAIN."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "eb49a34b1c96bb20f2a186826465910862217e93",
+        "commit": "34a360b80e226148db5e13483ef90ca4b185d671",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "71f68d68d6c48cc1b424a02f2119ffc65351d98ffb7219d10355415b44c18ce6"
+          "src/content/compatibility-flags": "99eee0957f6309203f5c6c4214bb647c81e103d168406740b7eb1d38e88f3bca"
         },
-        "sha256": "0712ec9875dd56db11a3f8929465639af180632ae50fc483a63c9b1e588c1c58"
+        "sha256": "cbacfaa3b85f6762e6673665d59b2bc03c7d949518378110812bf6a80810ecf1"
       },
       "pins": {},
-      "reviewedAt": "2026-12-15T12:01:31.436Z",
-      "reviewNote": "Reviewed cloudflare-docs compatibility catalog e82622ac..eb49a34b. The only watched addition is zlib_string_utf8_standard / zlib_string_utf8_legacy, defaulting on 2027-01-19, which changes one-shot node:zlib and crc32 string encoding from legacy WTF-8 handling to Node-compatible UTF-8 replacement of lone surrogates. FortiPi uses compatibility date 2026-11-10, sets neither flag, and deployed source does not use node:zlib. Retain nodejs_compat, enable_request_signal, request_signal_passthrough and no_web_socket_compression; review before advancing the date or enabling the flag."
+      "reviewedAt": "2026-12-16T10:06:55.998Z",
+      "reviewNote": "Reviewed eb49a34b..34a360b across the complete watched compatibility paths. The only watched change moves the udp_ingress default transition from 2026-11-26 to 2026-12-16 and clarifies UDP flow/datagram semantics. FortiPi pins 2026-11-10, declares neither UDP flag nor a connect() handler, and retains its existing compatibility flags. UDP ingress remains disabled; review before changing the date or flags. SAFE_RETAIN."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "ad224e730343e270122c327c6a2d7ac3d19a91bf",
+        "commit": "0a4d8b37a890f23768a58588697032b47981a06b",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "58ae16245125d4e07836ccb37ad715c8bf3715d49a16a0476d3fcf3edc83adf9",
-          "packages/chord": "915570c5bd8486672c1b6ad093ef2388761aa5b59a55aa8c81c03f586098d0b3",
+          "packages/ai": "193c98b8db167b2071116d388bc9b02dcb7dc7b470c28596a536089cddd9cebf",
+          "packages/chord": "3c5a4b688a7611db3170b5dbb437cad0456d7ca4df8a2ee13c022655d3446763",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "1ac37c936b62cbb57d64397d31b23b488804c0bb887fecc5dce1855e7f77ae3f",
-          "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
+          "packages/env": "bfa1e07462a86a01924f16f9bbc05b0631aa388b46250125ae043e34a3172a4d",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "be7e748cf4426d66428aaf705a8c6c6cb7d0c9dd10004b2e29d5d334cee914bd"
+        "sha256": "07eb10ba332ea4eb84dfbe04da2d4129ecdd03eacf2f674eda0ac2fe21f78469"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,26 +147,26 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T07:35:44.089Z",
-      "reviewNote": "Reviewed Pi fc738be3..ad224e73 (78 commits; manifests remain 1.10.0 and the changes are unreleased). Drift adds codemode direct-call diagnostics, Durable HookApi.agent(), Chord PluginRoot.only, and a ClientIdentity.client token appended to provider User-Agent values; Durable defaults it to pi-durable over a Models-level client. Exact Pi/Chord 1.6.0 and Agents 0.34.0 are unchanged. FortiPi registers neither changed plugin path. Retain; future adoption must set and qualify intentional FortiPi identity, provider requests, and a published attested coherent peer cohort through exact-candidate durable/deployed gates."
+      "reviewedAt": "2026-12-16T10:06:55.998Z",
+      "reviewNote": "Reviewed Pi ad224e73..0a4d8b37 (80 commits; head remains unsigned, untagged 1.10.0 source). Net package drift exports pi-ai mergeHeaders(), hardens Chord thrown/crossed error handling, and adds Chord plugin fetch, selection and stacked-root behavior; P4 adds provider/config/plugin-source work and sets its harness identity to pi-roam. FortiPi's directly imported pi-ai/models change is additive; Chord context/sqlite, Pi Durable, agent, codemode, schema, telemetry and TUI trees are unchanged, and FortiPi does not consume Chord's Node plugin/worker subsystem or P4. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0; any adoption still requires a published attested coherent cohort and deployed durable/storage/recovery/provider qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "74b35d59f41f5bccb09046b4720d2fdefab29b09",
+        "commit": "8b0d7108a4bf9dd63d1127f31a61c80212642989",
         "version": "4.174.0",
         "paths": {
-          "packages/wrangler": "8cca182da010e5b69235f1ce27d8af680ebfea82bbf04c5d495692a3d93d2bd2",
+          "packages/wrangler": "7d3d0e79e62c775ced8dce922a3058f8da55ffa786ecf78d33b6cae54b09250a",
           "packages/wrangler/package.json": "3ab4682e36ec2150146a9ecf01e5b6b10292bf6294385513ce148601907b604a"
         },
-        "sha256": "5d94f3c231d5a4f2a61e5cc0a54a60b7508aedc7ec3bdce5df8cfb210051f804"
+        "sha256": "a0f06f311f390a494b7b1d39a8e77da7ef13a70e69d9f7a9fe0083d6ef1a43b2"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-15T18:11:50.259Z",
-      "reviewNote": "Reviewed workers-sdk Wrangler d5787f7f..74b35d59 at manifest 4.174.0. The range has no changes under packages/wrangler/src: the watched Wrangler tree changes only CHANGELOG.md and package.json version; source changes are workspace-root/Vite autoconfig, Vite development and Miniflare request-header handling. FortiPi supplies explicit wrangler.json/no_bundle bytes, fixed Durable Object migrations and container Dockerfile/build_context, and permits only login, deploy and secret commands; deployment, configuration, secret, image and output-record paths are unchanged. Wrangler 4.174.0 is not a published adoption candidate. SAFE_RETAIN exact patched 4.172.1; re-review a published release or any relevant deployment, configuration, secret, image, schema or output path change."
+      "reviewedAt": "2026-12-16T10:06:55.998Z",
+      "reviewNote": "Reviewed workers-sdk Wrangler 74b35d59..8b0d7108 (one verified commit) at manifest 4.174.0. The change routes secret and settings reads through dispatch-namespace endpoints for wrangler deploy --dispatch-namespace, preserves account-level endpoints otherwise, skips remote-secret lookup for a Worker proven new, and adds coverage plus patch changesets. FortiPi invokes exact patched Wrangler 4.172.1 with explicit wrangler.json, no --dispatch-namespace, and templates declare no dispatch namespace; no dependency, Miniflare, workerd or undici bytes changed. Retain Wrangler 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 overrides. SAFE_RETAIN; reassess a published cohort or any change affecting FortiPi's account-level deploy, secret, config, image or output paths."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T07:35:44.089Z",
+        "basisReviewedAt": "2026-12-16T10:06:55.998Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through ad224e73: unreleased codemode guidance, Durable HookApi.agent(), Chord PluginRoot.only and default client User-Agent tokens are not adopted. Future adoption must set intentional FortiPi identity and qualify provider requests. Provider auth, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through 0a4d8b37: additive pi-ai header export, Chord error hardening and unconsumed plugin/P4 changes are not adopted. Current head is unsigned, untagged 1.10.0 source. Provider auth, durable storage, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -371,7 +371,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-14T16:42:28.563Z",
+        "basisReviewedAt": "2026-12-16T10:06:55.998Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -406,7 +406,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler ACK: exact patched 4.172.1 remains installed. Reviewed 4.173.1 source through 5306ea18: nested-entry bridging, tail validation and federated-development tests do not change FortiPi's allowed deploy/secret surface, no_bundle byte custody, Durable Object migrations, container image schema or output authority. Installed CLI prepare/deploy equivalence remains an exact-candidate gate."
+        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 overrides remain installed. Reviewed through 8b0d7108: dispatch-namespace secret/settings fixes are outside FortiPi's account-level deploy flow. Adoption still requires an aged attested coherent cohort and exact-candidate prepare/deploy, secret, migration, container-schema and output-authority qualification."
       }
     }
   }
