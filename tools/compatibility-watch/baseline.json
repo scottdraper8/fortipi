@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "30425d873aebedf781761c9566537b2a49244e51",
+        "commit": "2021eea402e8e2e59fff08c6f2a63e2d5e8f6bcd",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "b5c517c0fb15599098a1c8e9c1823881bf61ff37bf9fe3cf87f9c243ebb3390a",
+          "src/content/docs/workers/platform": "ddc4470bbeeaa65ba4148e2f47d8cda01f3ae961fda060cbb76ebf7250218290",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "9fdde0445f115da1238cc50086317e09e02ce238b9fdefdd97be121f5eabf4da"
+        "sha256": "d833f4f332aea5349624c18f5bd84e9c686cfabe0e68498502e02f077ac272e9"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T15:31:58.809Z",
-      "reviewNote": "Reviewed Cloudflare docs 34a360b..30425d87 across the complete watched Workers policy tree. The only change lists federated credentials and OIDC tokens as public beta; no numeric request, CPU, memory, transfer, storage, egress, plan or pricing limit changed. FortiPi adopts no beta binding, retains conservative account-bound Free defaults and explicit paid gates, and continues using server-side model secrets. SAFE_RETAIN."
+      "reviewedAt": "2026-12-16T22:36:45.359Z",
+      "reviewNote": "Reviewed Cloudflare docs 30425d87..2021eea across the watched Workers policy tree. Changes add federated/OIDC public-beta rows and clarify direct API uploads, migration object shape, security caveats and observability APIs; no numeric request, CPU, memory, transfer, storage, egress, plan or pricing limit changed. FortiPi uses Wrangler-governed migrations, no Python Worker, no beta credential binding, conservative account-bound Free defaults and explicit paid gates. SAFE_RETAIN."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "34a360b80e226148db5e13483ef90ca4b185d671",
+        "commit": "2021eea402e8e2e59fff08c6f2a63e2d5e8f6bcd",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "99eee0957f6309203f5c6c4214bb647c81e103d168406740b7eb1d38e88f3bca"
+          "src/content/compatibility-flags": "126a1b6b133a216e40cc5b2ff5e9338007c27e7850aa4e59258e5fe3670b9b56"
         },
-        "sha256": "cbacfaa3b85f6762e6673665d59b2bc03c7d949518378110812bf6a80810ecf1"
+        "sha256": "c725e8c44c398169c1da4eaf3da283d75f6903ce5f5e681754259d0a99387a76"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T10:06:55.998Z",
-      "reviewNote": "Reviewed eb49a34b..34a360b across the complete watched compatibility paths. The only watched change moves the udp_ingress default transition from 2026-11-26 to 2026-12-16 and clarifies UDP flow/datagram semantics. FortiPi pins 2026-11-10, declares neither UDP flag nor a connect() handler, and retains its existing compatibility flags. UDP ingress remains disabled; review before changing the date or flags. SAFE_RETAIN."
+      "reviewedAt": "2026-12-16T22:36:45.359Z",
+      "reviewNote": "Reviewed Cloudflare docs 34a360b..2021eea across the watched compatibility tree. The global_fetch_strictly_public text now precisely states that explicit enablement sends same-zone global fetch through Cloudflare's public front door, while absence sends it directly to the zone origin; service bindings and local workerd are unaffected, and edge private-address blocking always applies. A new Python-only external SDK flag begins 2026-04-21. FortiPi is JavaScript, does not enable global_fetch_strictly_public, and does not use same-zone global fetch for internal authority. Retain compatibility date 2026-11-10 and explicit existing flags; SAFE_RETAIN."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "6f66956d90171d9764dd625f307bda4502e6e188",
+        "commit": "fa96633ca83f7ba92e954ddcfc3dcc225c174762",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "193c98b8db167b2071116d388bc9b02dcb7dc7b470c28596a536089cddd9cebf",
-          "packages/chord": "3f6089a159d7da3129a82a2a700c00df90c011d9b769bf5771ddce3517dffb75",
+          "packages/chord": "0e6ccf91cd29539f4bb52c2a8b4de2b7ede5e7892f0583908a63c57cfd6b927d",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "1ac37c936b62cbb57d64397d31b23b488804c0bb887fecc5dce1855e7f77ae3f",
-          "packages/env": "134367892e5fd8d0c883caf67550f1019d1e101e265913066d8162cff2781034",
+          "packages/env": "20c8789d1c022044dfd01b5a021e0c505d579a92301c6af9b7a60b44933ef16a",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "6d8346b0cdf6539949440fde6beb48b3da632a6ffd43879ca1b0bca978771642"
+        "sha256": "9b5bec7d68c41b309705770ce256fbdb05c66e44f05040465e75eb18a3ccb364"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T20:24:47.670Z",
-      "reviewNote": "Reviewed Pi 7deb7dc7..6f66956d (40 commits). The only watched runtime change is a Chord export-lock test correction: it now distinguishes a worker running after the archive is atomically in place but before export cleanup resolves. Chord production, Pi Durable, agent, AI, codemode, env, MCP, schema, telemetry and TUI are byte-identical. FortiPi retains exact Pi/Chord 1.6.0. SAFE_RETAIN; no installed or deployed behavior is adopted."
+      "reviewedAt": "2026-12-16T22:36:45.359Z",
+      "reviewNote": "Reviewed Pi 6f66956d..fa96633c (60 commits). Watched drift adds typed FetchRefused reporting for oversized Chord plugin archives and Windows ConPTY/platform-folder behavior in pi-env. Pi Durable, agent, AI, codemode, MCP, schema, telemetry and TUI are byte-identical. FortiPi retains exact Pi/Chord 1.6.0, imports only Chord context/sqlite, and does not consume Chord plugins or pi-env. SAFE_RETAIN; no installed behavior is adopted."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T20:24:47.670Z",
+        "basisReviewedAt": "2026-12-16T22:36:45.359Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 6f66956d; only a Chord export-lock test changed while all watched production runtime paths are byte-identical. Provider auth, durable storage, replay/idempotency, recovery, cancellation and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through fa96633c; only unused Chord plugin and pi-env paths changed while Durable and agent remain byte-identical. Provider auth, durable storage, replay/idempotency, recovery, cancellation and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
