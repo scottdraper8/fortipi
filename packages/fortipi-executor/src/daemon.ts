@@ -17,7 +17,14 @@ import type {
 import { canonicalJson, validateAssignment } from "fortipi-contract/executor";
 import { Approvals } from "./approval.js";
 import type { Binding, Profile } from "./config.js";
-import { adapter, effectiveLimits, privateBytes, secureDirectory, stateHome } from "./config.js";
+import {
+  adapter,
+  ConcurrentProtectedFileReplacement,
+  effectiveLimits,
+  privateBytes,
+  secureDirectory,
+  stateHome,
+} from "./config.js";
 import type { JobRow } from "./ledger.js";
 import { Guard, Ledger, ledgerRegistryIdentity, rootRegistry } from "./ledger.js";
 import { Output } from "./output.js";
@@ -195,6 +202,12 @@ export class ExecutorRuntime implements FrameHandler {
         canonicalJson(this.profile.bindings.map((b) => [b.rootBindingId, b.path, b.bindingVersion]))
     )
       throw new Error("profile identity changed; restart and reconcile");
+    if (
+      p.policy.version < this.profile.policy.version ||
+      (p.policy.version === this.profile.policy.version &&
+        canonicalJson(p.policy) !== canonicalJson(this.profile.policy))
+    )
+      throw new Error("profile policy version rollback or conflict; restart and reconcile");
     this.profile.policy = p.policy;
   }
   async assignOnce(assignment: Assignment): Promise<ExecutionObservation> {
@@ -502,6 +515,7 @@ export class ExecutorRuntime implements FrameHandler {
       });
     } catch (error) {
       this.active.delete(id.jobId);
+      if (error instanceof ConcurrentProtectedFileReplacement) throw error;
       const current = this.ledger.get(id.jobId);
       if (current && current.state === "pending") {
         current.state = "closed";
@@ -1173,14 +1187,6 @@ export class ExecutorRuntime implements FrameHandler {
     this.staging.check(descriptor);
   }
   async tick(): Promise<void> {
-    if (this.reloadProfile) {
-      try {
-        await this.currentPolicy();
-      } catch {
-        this.revoked = true;
-        this.http.revoked = true;
-      }
-    }
     if (this.connected) {
       try {
         this.http.assertExecutorAuthority();
@@ -1201,6 +1207,18 @@ export class ExecutorRuntime implements FrameHandler {
         this.ledger.get(identity.jobId)?.state !== "unknown"
       )
         await this.cancel(identity, "expired lease");
+    let policyCurrent = true;
+    if (this.reloadProfile) {
+      try {
+        await this.currentPolicy();
+      } catch (error) {
+        if (error instanceof ConcurrentProtectedFileReplacement) policyCurrent = false;
+        else {
+          this.revoked = true;
+          this.http.revoked = true;
+        }
+      }
+    }
     for (const local of this.locals.values()) await local.expirePrepared();
     const cleanup = this.ledger.db
       .prepare("SELECT value FROM meta WHERE key LIKE 'cleanup_pending_%' ORDER BY key LIMIT 1")
@@ -1211,7 +1229,7 @@ export class ExecutorRuntime implements FrameHandler {
       if (row?.committed && row.result?.manifestHash && !this.children.has(cleanup.value))
         await this.snapshots.cleanup(row.assignment, row.result.manifestHash).catch(() => {});
     }
-    if (this.connected)
+    if (this.connected && policyCurrent)
       for (const row of this.ledger.pending()) if (row.decision === "allow") await this.start(row);
     if (
       this.connected &&

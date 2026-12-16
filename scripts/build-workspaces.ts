@@ -138,14 +138,27 @@ export async function tests(
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
+  const windowsDeadlineOwners = new Set([
+    join(directory, "packages/fortipi-executor/test/preclaim.test.ts"),
+    join(directory, "packages/fortipi-executor/test/provision.test.ts"),
+  ]);
   const parallel = [...paths].filter(
     (path) =>
       path !== gates &&
       path !== provenance &&
       path !== renderer &&
       path !== profiler &&
-      path !== startup,
+      path !== startup &&
+      !(windowsMetrics && windowsDeadlineOwners.has(path)),
   );
+  // These files assert wall-clock approval and child-process deadlines. Keep
+  // them free from unrelated instrumented Windows I/O without changing a deadline.
+  const primary = [
+    parallel,
+    ...(windowsMetrics
+      ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
+      : []),
+  ];
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics
@@ -155,7 +168,7 @@ export async function tests(
   // Keep renderer/profiler ownership and the complete native aggregation file
   // separate; shared-context mutation stays last.
   for (const selected of [
-    parallel,
+    ...primary,
     paths.has(renderer) ? [renderer] : [],
     paths.has(profiler) ? [profiler] : [],
     paths.has(startup) ? [startup] : [],
@@ -394,8 +407,9 @@ export async function main(command: string | undefined): Promise<void> {
       return;
     case "test:executor": {
       const windowsCi = process.platform === "win32" && process.env.GITHUB_ACTIONS === "true";
-      // Allow CI host variation across the complete suite; case deadlines stay local.
-      await tests(["packages/fortipi-executor/test"], false, windowsCi ? 25 * 60_000 : undefined, {
+      // Isolated Windows deadline owners extend wall time without extending any
+      // authority or child-process oracle. Bound the complete native suite separately.
+      await tests(["packages/fortipi-executor/test"], false, windowsCi ? 35 * 60_000 : undefined, {
         windowsMetrics: windowsCi,
       });
       return;

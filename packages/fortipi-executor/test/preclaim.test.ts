@@ -361,6 +361,7 @@ test("typed429 retry reloads consent, revocation, epoch, root and cancellation i
       await preparing(h);
       if (change === "consent") {
         const profile = structuredClone(h.f.profile);
+        profile.policy.version++;
         profile.policy.trustedHost = false;
         await withProfile(() => privateWrite(h.path, JSON.stringify(profile)));
       } else if (change === "revoke") {
@@ -578,8 +579,10 @@ test("cached snapshot destinations fail closed on mid-write authority, epoch, re
     const restore = afterFirstWrite(h, async () => {
       if (change === "consent" || change === "policy-version" || change === "credential-version") {
         const profile = structuredClone(h.f.profile);
-        if (change === "consent") profile.policy.trustedHost = false;
-        else if (change === "policy-version") profile.policy.version++;
+        if (change === "consent") {
+          profile.policy.version++;
+          profile.policy.trustedHost = false;
+        } else if (change === "policy-version") profile.policy.version++;
         else profile.credential.generation++;
         await privateWrite(h.path, JSON.stringify(profile));
       } else if (change === "revoke") {
