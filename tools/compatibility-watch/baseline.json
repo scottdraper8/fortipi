@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "04701229ade7698c6a0f7707373afcfc7fe75328",
+        "commit": "cc4aaf5c0f5d4f0cef61a1433e51765e9724d83e",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "fcaadfcd698702886982b892df36df937f258b23d2016eed1c9953e771024a0f",
+          "src/content/docs/workers/platform": "d84c2aae02d7f66cfa2df968abe7fa0efe2369968a69e475cc2c71c004b53f2a",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "651897a09ead0c587e47c129c44d3423c81672ddeb25a7f1c8d7e34e6a5602b4"
+        "sha256": "63a3238e88e283f2963412930fe9da40cd7fced7ea513eed7ed266fedccde3a0"
       },
       "pins": {},
-      "reviewedAt": "2026-12-08T15:02:05.000Z",
-      "reviewNote": "Reviewed a0773e16..04701229 across the complete watched Workers policy tree. The only watched change is platform/pricing.mdx: R2 Standard storage rises from $0.015 to $0.0185 per GB-month on January 1, 2027, with existing pay-as-you-go subscriptions moving March 15, 2027; the 10 GB-month Free allowance, operation prices, no-egress charge, request-body limits, wall-time limits and compute limits are unchanged. FortiPi declares no R2 binding and does not depend on paid R2 storage, so no binding, plan, budget, admission or deployment behavior changes."
+      "reviewedAt": "2026-12-16T00:06:21.769Z",
+      "reviewNote": "Reviewed the complete watched Workers policy tree through cc4aaf5. The new limits text says the dashboard prompts an upgrade from Workers Free to Workers Paid for some limits; it changes no numeric ceiling, default, binding, pricing, request-body, wall-time, compute, storage or egress rule. The prior R2 Standard storage increase remains reviewed: $0.0185 per GB-month from January 1, 2027, existing pay-as-you-go subscriptions from March 15, 2027, with the 10 GB-month Free allowance and operation/egress terms unchanged. FortiPi declares no R2 binding, keeps conservative account-bound Free defaults and explicit paid capability gates, and must not infer paid authority from an upgrade prompt. SAFE_RETAIN current deployment, admission and budget policy."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "545662f6166bfc7a2445aaa03a0abccd13953aa6",
-        "version": "0.36.3",
+        "commit": "c0b41c0c2c0b839eb3232860bf87afc0134960d6",
+        "version": "0.37.0",
         "paths": {
-          "packages/agents": "ff59affea320cb4e502398ab1ffa901ce1147d2770f1f0d908d1b9c739b99780",
-          "packages/agents/package.json": "26d6e0e164286cf175abf20c86197cf124d5be91899911a24b5c3de89c5c02ff",
-          "docs/agents/harnesses/pi.md": "73d1e64f73a4573788907cd94144c36964fddfb7f585b5b6901e10d160654dea"
+          "packages/agents": "9e9859e8cc0ffac7ec87dd65645a75e8abf1c00cdb64c4f615d761a00abfe3f4",
+          "packages/agents/package.json": "cce8dcad2b4a1387ad3069deea67aa9389dc765a9b2d127beadd44f70eabcc9c",
+          "docs/agents/harnesses/pi.md": "2db16494f2017dcf83f1bede5e57207e55bbe02fa682b2353e3a6b82261ffe8a"
         },
-        "sha256": "39cdcd2c1d86e946bb95150fe85b08440b077d156ee7d8fd51b0579d1e365c2f"
+        "sha256": "fbe7dbb19e0f67d0b6ea3de178cc93967bc9751dd55e7eb86628ff6c32bb568e"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-15T18:11:50.259Z",
-      "reviewNote": "Reviewed cloudflare/agents ddeafedc..545662f6 at manifest 0.36.3. The range is one version-packaging commit: watched runtime changes are only CHANGELOG.md and package.json; PiHarness, Lifecycle, models/pi-ai, WebSockets and Pi harness docs are unchanged. The release packages previously reviewed readonly-chat/tool-call custody hardening that FortiPi cannot reach: it imports only PiHarness, Lifecycle, WebSockets and models/pi-ai, sets protocol:false and owns validated commands, approvals and tool execution. Built-in chat remains prohibited. Agents 0.36.3 peers require Pi 1.9/1.10, so partial adoption is prohibited. SAFE_RETAIN exact Agents 0.34.0 with Pi/Chord 1.6.0; require a coherent published peer cohort and full deployed qualification before migration."
+      "reviewedAt": "2026-12-15T21:18:55.374Z",
+      "reviewNote": "Reviewed Agents 545662f6..c0b41c0c and authenticated npm 0.37.0 signatures/SLSA provenance to c0b41c0c; it is below the 24-hour age floor. OTLP tracing changes Pi observability, while PiHarness execution, Lifecycle, WebSockets and models/pi-ai are unchanged. Tracing defaults messages, instructions, tool definitions/payloads and error text on: it is not secret-safe or authoritative audit evidence, and failure/pressure drops spans. Export caps four calls and 12 MiB serialized payload, but timed-out calls retain slots and other copies are outside the bound. FortiPi has no tracing/OTLP binding, imports no Think/AIChat, and extends DurableObject rather than the Agent path. Built-in chat stays prohibited; FortiPi owns commands, approvals and tools. Peers require Pi/Chord 1.9/1.10. SAFE_RETAIN exact Agents 0.34.0 with Pi/Chord 1.6.0; require an aged attested coherent cohort and deployed lifecycle/storage/recovery, content:false non-disclosure and exporter-noninterference qualification."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "c3a9c85a8fce2f43a88a699a84a58873c93d1ffa",
+        "commit": "fc738be38fbac740c93eea58a3970b3cc39b42b0",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
-          "packages/ai": "6558e78dd61240749d3619b6e64e472ade2d72817d940eb6e0d2a9f3f65f968e",
-          "packages/chord": "461f2ca3cd2cec12a6cf3d5746574f955810c75ccf098b7567e8e1df4f6137cb",
+          "packages/ai": "d72dd85e621a22872b2519bd94ccfdbe312b96156a2189ebd30848110d14035f",
+          "packages/chord": "be9b3d1e1d1c7bcb4091dc03acc3d1da95c3cec5fca866180fcc4f66c7d8d6f3",
           "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "41625240b609da4fc440db1cc445eee6e0637cd9748064f169047c067458e19c",
-          "packages/env": "195c5ce549ece598e3bf5ab8ce7c2ba1299da640489b5884dd69f607982e9ff3",
+          "packages/durable": "71b5dad3127600887c890874af5b45854e65dd5688993eb6fc12ce769d854c37",
+          "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
-          "packages/durable/package.json": "92c7ea5912e1ff73981eb158f1c25bcdddd11f824459c70f1d4e7ec4346b7023"
+          "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "7de7b6aa72030680bff58c1a8efef8ea3279a89f544d3547cf060ffaada2bbd3"
+        "sha256": "0f72113347daae905d9176ce53637d2dfe99143144274d24e7835567a34b8f9a"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-15T18:11:50.259Z",
-      "reviewNote": "Reviewed Pi 9a28285a..c3a9c85a at manifests still labeled 1.10.0. The watched drift is unreleased: authenticated npm 1.10.0 artifacts resolve to an earlier tagged commit, not this head. Durable now returns atomically withdrawn queued inputs from Conversation.abort; FortiPi and its Agents adapter discard that result. Chord changes host/plugin/remote/worker-build and file-watcher surfaces, not FortiPi-consumed context/SQLite paths; AI changes OpenRouter catalog personalization, while env remote HTTP and MCP injectable fetch are not FortiPi dependencies. SAFE_RETAIN exact Pi/Chord 1.6.0 with Agents 0.34.0. Do not partially adopt; require a published attested peer-coherent cohort plus seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-16T02:51:37.177Z",
+      "reviewNote": "Reviewed Pi c3a9c85a..fc738be3 at manifests still 1.10.0. Drift changes unreleased AI catalogs/Clef limits and classifier/image API discovery, adds pi-env daemon caching and Durable abort custody; later Chord changes are test-worker cleanup/isolation and benchmark docs only. Abort returns atomically withdrawn queued inputs copied from its commit; failed-run withdrawal and cascades do not. FortiPi exact 1.6 cannot reach new APIs, discards abort results, and does not use pi-env. Cache hits cannot qualify source evidence because bytes are unauthenticated and the key omits build inputs. Signed/provenanced npm 1.10.0 remains an earlier tag. SAFE_RETAIN Pi/Chord 1.6 with Agents 0.34; prohibit partial adoption. Require a published attested peer cohort plus provider-auth/catalog/model-limit/classifier tests, fresh private daemon builds, withdrawn-input custody, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
