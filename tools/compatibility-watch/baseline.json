@@ -83,21 +83,21 @@
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
       "snapshot": {
-        "commit": "f28705e3bdb31636a5e65dba7af3677314cb90fa",
-        "version": "0.11.5",
+        "commit": "3e4f9cebbb84e19a268fc6cf0088e917aee0db25",
+        "version": "0.11.6",
         "paths": {
-          "packages": "684be98920ee970ef86813ba0d52114901791e904be37da260d1d4eb8f9882f6",
-          "docs": "a09e1f954c6624f6a952baf7b01953eb9b18a600556a69b1d56420e32b1bcf16",
-          "packages/computer/package.json": "7954e7191bee68190c95a8e642d66710f025f9534e8cbe562be10917e56c59d3",
-          "packages/computerd/package.json": "c1d25b1f79678e2fdfbfc40107463f5a658b8326ddf96323cb913df31764abcb"
+          "packages": "264d6472cba7f658d473092dc4ef7cb4a76aa9bc3b605ef494e323e1dfa3687e",
+          "docs": "b7192dfbb0cdcedc72c5480c57d7ddb8c596cc0a4d4f0acd67c01ae90fb925d7",
+          "packages/computer/package.json": "5cdb3e44249069076383c04011abbb192877825e46b82f7aee419c3cbe907f20",
+          "packages/computerd/package.json": "673164f667d2217eae36d7ab20f9e2b671c26258f09acadc661d39e56f894aaa"
         },
-        "sha256": "487072b4dfbfbf7ab5a94f89b288e76dc97cd5725db5291f6f1bbef498266816"
+        "sha256": "75f496255b1deb5061b9e8bc5c43d1de7c6956de70f6f9fbea0f054880d45aae"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@cloudflare/computer": "0.11.4"
       },
-      "reviewedAt": "2026-12-16T15:31:58.809Z",
-      "reviewNote": "Reviewed Computer e683cfdd..f28705e3 (six verified commits; source remains 0.11.5). Production additions stream replayable fetch bodies, decode codemode:exec output and select HTTP gateways per execution; the remaining drift migrates upstream tests/examples from Wrangler/vitest-pool-workers to cf/vitest-plugin. FortiPi retains exact Computer 0.11.4 with its authenticated computerd/FUSE cohort, rejects cloud-JS modules and egress, and configures modules: {} plus egress mode none, so the new paths are unreachable. SAFE_RETAIN; enabling cloud-JS networking/exec or upgrading requires a published matching client/binary/image cohort and exact-candidate requalification."
+      "reviewedAt": "2026-12-16T17:20:11.684Z",
+      "reviewNote": "Reviewed Computer f28705e3..3e4f9ceb. The two commits publish the already reviewed changes as coherent version 0.11.6 and update versions, changelogs, image references and release metadata; they add no new production behavior. FortiPi retains exact Computer 0.11.4 and its authenticated computerd/FUSE cohort. Version 0.11.6 is newly released, unaged and not adopted; its stream replay, decoded exec and per-run gateway paths remain unreachable under FortiPi's module/egress refusal. SAFE_RETAIN; any adoption requires age, attestation and exact-candidate client/binary/image qualification."
     },
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
@@ -355,7 +355,7 @@
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-16T15:31:58.809Z",
+        "basisReviewedAt": "2026-12-16T17:20:11.684Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/computer/-/computer-0.11.4.tgz",
@@ -366,7 +366,7 @@
             "sha256": "2df412cef0d8359ce190e34d5f0962209019667af393b7703c3f93aa7f4ce27a"
           }
         ],
-        "limitation": "Computer cohort ACK: exact @cloudflare/computer 0.11.4 and authenticated computerd/FUSE remain installed. Reviewed 0.11.5 source through f28705e3; stream replay, decoded exec and per-run gateway additions are unreachable under FortiPi's module/egress refusal. Any adoption requires a published matching client, binary and image cohort plus exact-candidate protocol/ABI/egress/recovery qualification."
+        "limitation": "Computer cohort ACK: exact @cloudflare/computer 0.11.4 and authenticated computerd/FUSE remain installed. Reviewed coherent 0.11.6 release through 3e4f9ceb; it is new, unaged and not adopted, and its cloud-JS module/egress additions remain unreachable. Any adoption requires an aged attested matching client, binary and image cohort plus exact-candidate protocol/ABI/egress/recovery qualification."
       },
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
