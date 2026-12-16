@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "fc738be38fbac740c93eea58a3970b3cc39b42b0",
+        "commit": "d974c3f452f3343ee87d282ab1b3e2736a2c3b3d",
         "version": "1.10.0",
         "paths": {
-          "packages/agent": "7130830c0d24a675a165a0e142be0aafc6507827f39516cf48337c3a8c9fd7f5",
+          "packages/agent": "572606a883d823a197856f9b2830cbbc24690d63f90bb19fdd1df8f77ceb84e0",
           "packages/ai": "d72dd85e621a22872b2519bd94ccfdbe312b96156a2189ebd30848110d14035f",
-          "packages/chord": "be9b3d1e1d1c7bcb4091dc03acc3d1da95c3cec5fca866180fcc4f66c7d8d6f3",
-          "packages/codemode": "e90f52909c7135b667f0cd43773fe99b8cc2fe61d695eed0290e2e1de308cb73",
-          "packages/durable": "71b5dad3127600887c890874af5b45854e65dd5688993eb6fc12ce769d854c37",
+          "packages/chord": "915570c5bd8486672c1b6ad093ef2388761aa5b59a55aa8c81c03f586098d0b3",
+          "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
+          "packages/durable": "427d126f8d1ca68bea4d3e0cee18576b9ad87b1e203ad1d4559a80b97146625b",
           "packages/env": "4c765d6719a18fbf7cb3a86535eb1e48c29b98b4f97e6f607081162a7c889c1e",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
@@ -135,7 +135,7 @@
           "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "0f72113347daae905d9176ce53637d2dfe99143144274d24e7835567a34b8f9a"
+        "sha256": "7e1bb031af732ef838e160814b097dd06ffbb97d5c23f65c0f01619c46778ca7"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-16T02:51:37.177Z",
-      "reviewNote": "Reviewed Pi c3a9c85a..fc738be3 at manifests still 1.10.0. Drift changes unreleased AI catalogs/Clef limits and classifier/image API discovery, adds pi-env daemon caching and Durable abort custody; later Chord changes are test-worker cleanup/isolation and benchmark docs only. Abort returns atomically withdrawn queued inputs copied from its commit; failed-run withdrawal and cascades do not. FortiPi exact 1.6 cannot reach new APIs, discards abort results, and does not use pi-env. Cache hits cannot qualify source evidence because bytes are unauthenticated and the key omits build inputs. Signed/provenanced npm 1.10.0 remains an earlier tag. SAFE_RETAIN Pi/Chord 1.6 with Agents 0.34; prohibit partial adoption. Require a published attested peer cohort plus provider-auth/catalog/model-limit/classifier tests, fresh private daemon builds, withdrawn-input custody, seeded PiHarness SQLite, held afterRun, wake/reopen, abort/order, cancellation and deployed projection qualification."
+      "reviewedAt": "2026-12-16T07:30:28.205Z",
+      "reviewNote": "Reviewed Pi fc738be3..d974c3f4 (77 commits; manifests remain 1.10.0 and the changes are unreleased). Relevant drift adds optional direct-call guidance for codemode, Durable HookApi.agent() used by that diagnostic-only hook, and Chord PluginRoot.only. FortiPi registers neither upstream Durable's codemode extension nor Chord's Node plugin discovery/watcher. The range changes no consumed durable schema, SQLite adapter, scheduling, wake/reopen, abort, replay, provider-auth, model or PiHarness behavior. Retain exact Pi/Chord 1.6.0 with Agents 0.34.0; a future upgrade still requires a published attested coherent peer cohort and exact-candidate durable/deployed qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -299,15 +299,15 @@
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
         "worker": "faa3f4a282015cb0a0fc57a98da7d3e50cce442e",
-        "packages": "91e376d5068eee5fbd979ffafbd811c80a64e805"
+        "packages": "f184d212c0367d5d3108bbf71d8fa6fa59efb5fb"
       }
     },
-    "cohortSha256": "8e3df14ad634126a5ff94835a595b1b2a867e1e5150f99d21e1cbc1f3523c523",
+    "cohortSha256": "59008f71dcacd0a52d91a2d3836886b186b204576f41afbe2153fa7ff30b3b74",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-15T06:17:52.253Z",
+        "basisReviewedAt": "2026-12-16T07:30:28.205Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and the real Agents PiHarness durable loop remain unchanged. Reviewed through 306940fe: unreleased Chord Node watcher/plugin-cache fixes are outside FortiPi's consumed context/SQLite paths. Provider auth, seeded SQLite migration, replay/idempotency, recovery, cancellation, tool authorization and deployed equivalence remain exact-candidate gates."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain unchanged. Reviewed through d974c3f4: unreleased codemode diagnostic guidance, Durable HookApi.agent(), Chord PluginRoot.only, P4 test work and Git-hook isolation do not alter FortiPi's consumed durable loop or plugin paths. Provider auth, replay/idempotency, recovery, cancellation, authorization and deployed equivalence remain exact-candidate gates."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
