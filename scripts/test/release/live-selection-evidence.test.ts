@@ -127,6 +127,15 @@ function declaredA(owned: SelectionOwnership) {
   owned.body.issuanceDeployment = deployment;
   owned.body.workspaceId = "workspace";
 }
+test("release-owned durable resources use stable idempotency identities across retries", async () => {
+  const first = await ownership();
+  const second = await ownership();
+  assert.equal(first.body.agentRequestId, second.body.agentRequestId);
+  assert.equal(first.body.workspaceRequestId, second.body.workspaceRequestId);
+  assert.notDeepEqual(first.body.conversationRequestIds, second.body.conversationRequestIds);
+  assert.notEqual(first.body.roles[0]?.mintRequestId, second.body.roles[0]?.mintRequestId);
+});
+
 test("phase configuration waits for the exact propagated deployment projection", async () => {
   const owned = await ownership(),
     expected = structuredClone(
