@@ -405,6 +405,7 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
 }, async () => {
   const root = await temporary("fortipi-deployment-gate-");
   let fault = "";
+  let configurationReads = 0;
   const cloudRole = "synthetic-cloud-metadata-role";
   const adminRole = "synthetic-application-admin-role";
   const observed: { path: string; role: string | undefined }[] = [];
@@ -582,13 +583,17 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
       value = { status: "ok", protocolVersion: "1.0" };
     } else if (path === "/v1/admin/configuration") {
       assert.equal(request.headers.authorization, `Bearer ${adminRole}`);
-      value = runtime;
+      configurationReads++;
+      value =
+        fault === "configuration-propagation" && configurationReads < 3
+          ? { ...runtime, version: 999 }
+          : runtime;
     } else throw new Error("Unexpected application route");
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(value));
   });
   try {
-    const observe = () =>
+    const observe = (configurationObservation?: { attempts: number; intervalMs: number }) =>
       observeDeployment(
         c,
         sha256("candidate-fixture"),
@@ -598,6 +603,8 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
         cloudflareRequest("a".repeat(32), target.accountBindingSha256, cloudRole, server.transport),
         server.transport,
         adminRole,
+        undefined,
+        configurationObservation,
       );
     const identity = await observe();
     assert.equal(identity.workerVersionId, version);
@@ -616,6 +623,17 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
     assert.equal(JSON.stringify(identity).includes("synthetic-"), false);
     assert.equal(JSON.stringify(identity).includes("a".repeat(32)), false);
     assert.equal(identity.accountBindingSha256, target.accountBindingSha256);
+    configurationReads = 0;
+    fault = "configuration-propagation";
+    assert.equal((await observe({ attempts: 3, intervalMs: 0 })).workerVersionId, version);
+    assert.equal(configurationReads, 3, "Only the exact propagated configuration can qualify");
+    configurationReads = 0;
+    await assert.rejects(
+      observe({ attempts: 2, intervalMs: 0 }),
+      /Current public configuration differs/,
+    );
+    assert.equal(configurationReads, 2, "Configuration retries must stay bounded");
+    fault = "";
     for (const current of [
       "origins-missing",
       "origins-type",

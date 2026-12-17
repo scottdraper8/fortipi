@@ -49,6 +49,46 @@ import {
 export { assertTarget, type TargetDescriptor } from "./target-descriptor.ts";
 
 export type CloudflareRead = (path: string) => Promise<unknown>;
+export interface ConfigurationObservationOptions {
+  attempts?: number;
+  intervalMs?: number;
+}
+async function observePublicConfiguration(
+  origin: string,
+  expected: Record<string, unknown>,
+  adminToken: string,
+  transport: typeof fetch,
+  options: ConfigurationObservationOptions,
+): Promise<Record<string, unknown>> {
+  const attempts = options.attempts ?? 16;
+  const intervalMs = options.intervalMs ?? 2000;
+  assert.ok(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 16);
+  assert.ok(Number.isSafeInteger(intervalMs) && intervalMs >= 0 && intervalMs <= 2000);
+  const expectedJson = canonicalJson(expected);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const response = await transport(`${origin}/v1/admin/configuration`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.status === 401 || response.status === 403)
+        throw new Error("Application configuration authorization rejected");
+      if (response.status === 200 && canonicalJson(object(await response.json())) === expectedJson)
+        return expected;
+      await response.body?.cancel();
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "Application configuration authorization rejected"
+      )
+        throw error;
+    }
+    if (attempt + 1 < attempts)
+      await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, intervalMs));
+  }
+  throw new Error("Current public configuration differs from prepared runtime");
+}
 export function cloudflareRequest(
   account: string | undefined,
   accountBindingSha256: string,
@@ -131,6 +171,7 @@ export async function observeDeployment(
   transport: typeof fetch = fetch,
   adminToken?: string,
   checkpoint: (value: ProviderObservationCheckpoint) => void = () => {},
+  configurationObservation: ConfigurationObservationOptions = {},
 ): Promise<DeploymentIdentity> {
   checkpoint("receipt");
   assertTarget(target);
@@ -388,17 +429,12 @@ export async function observeDeployment(
   assert.equal(publicHealth.protocolVersion, "1.0");
   checkpoint("configuration");
   assert.ok(adminToken, "Application admin role required for redacted configuration version");
-  const configResponse = await transport(`${string(deployment.origin)}/v1/admin/configuration`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-  });
-  assert.equal(configResponse.status, 200);
-  const publicConfig = object(await configResponse.json());
-  assert.equal(
-    canonicalJson(publicConfig),
-    canonicalJson(config),
-    "Current public configuration differs from prepared runtime",
+  const publicConfig = await observePublicConfiguration(
+    string(deployment.origin),
+    config,
+    adminToken,
+    transport,
+    configurationObservation,
   );
   const planProvenance =
     target.backend === "free" ? operatorConfirmedFreePlan(target.accountBindingSha256) : undefined;
