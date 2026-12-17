@@ -102,20 +102,20 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "c0b41c0c2c0b839eb3232860bf87afc0134960d6",
-        "version": "0.37.0",
+        "commit": "2a010c58429d643b770a2047f0589aa8c32fe276",
+        "version": "0.37.1",
         "paths": {
-          "packages/agents": "9e9859e8cc0ffac7ec87dd65645a75e8abf1c00cdb64c4f615d761a00abfe3f4",
-          "packages/agents/package.json": "cce8dcad2b4a1387ad3069deea67aa9389dc765a9b2d127beadd44f70eabcc9c",
+          "packages/agents": "1fa932d6bc3213119b863d8be12c73773606a88a36aa43d2ac142ce1a47f8dd9",
+          "packages/agents/package.json": "2daa5f4c5f05e5f7793859bf267fac81681649b85bd58b32eb34851d0570ae77",
           "docs/agents/harnesses/pi.md": "2db16494f2017dcf83f1bede5e57207e55bbe02fa682b2353e3a6b82261ffe8a"
         },
-        "sha256": "fbe7dbb19e0f67d0b6ea3de178cc93967bc9751dd55e7eb86628ff6c32bb568e"
+        "sha256": "b8fb0bec7ea0e244f095a102c27a2f1928a9935dbc11e923ab3914a855acb49f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-15T21:18:55.374Z",
-      "reviewNote": "Reviewed Agents 545662f6..c0b41c0c and authenticated npm 0.37.0 signatures/SLSA provenance to c0b41c0c; it is below the 24-hour age floor. OTLP tracing changes Pi observability, while PiHarness execution, Lifecycle, WebSockets and models/pi-ai are unchanged. Tracing defaults messages, instructions, tool definitions/payloads and error text on: it is not secret-safe or authoritative audit evidence, and failure/pressure drops spans. Export caps four calls and 12 MiB serialized payload, but timed-out calls retain slots and other copies are outside the bound. FortiPi has no tracing/OTLP binding, imports no Think/AIChat, and extends DurableObject rather than the Agent path. Built-in chat stays prohibited; FortiPi owns commands, approvals and tools. Peers require Pi/Chord 1.9/1.10. SAFE_RETAIN exact Agents 0.34.0 with Pi/Chord 1.6.0; require an aged attested coherent cohort and deployed lifecycle/storage/recovery, content:false non-disclosure and exporter-noninterference qualification."
+      "reviewedAt": "2026-12-17T17:55:29.709Z",
+      "reviewNote": "Reviewed Agents c0b41c0c..2a010c58 and source release 0.37.1. The patch joins Think OTLP retries and recovery attempts into one invoke_agent trace and widens optional MCP v2 peer ranges; PiHarness/Lifecycle and the documented Pi harness are unchanged. FortiPi imports neither Think nor OTLP, has no tracing binding, and retains exact Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN; future adoption still requires an aged attested coherent cohort plus content:false non-disclosure, exporter noninterference, lifecycle, storage and recovery qualification."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
@@ -185,16 +185,16 @@
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
       "snapshot": {
-        "commit": "d2d58e4dea49d2adc347252e5fcf1513f9444356",
-        "version": "v27.0.0-alpha.0.3.0",
-        "sha256": "3bc3940f6bc9d43dfe59b6918b2969d48707faddb7e5effc8c781a62474a68ca",
+        "commit": "7c14245ae82613eb286cd763a40b0b9848bcbdc8",
+        "version": "v27.0.0-alpha.0.4.0",
+        "sha256": "ab82de95f493d01efdadb1b10d88c1974930b2ce8acf252884a04ccd7db69b6c",
         "paths": {}
       },
       "pins": {
         "package.json#fortipi/toolchain/node": "26.13.1"
       },
-      "reviewedAt": "2026-12-10T00:17:38.000Z",
-      "reviewNote": "Reviewed official v27.0.0-alpha.0.3.0 release d2d58e4 and its complete published notes/commit inventory. The Alpha adds TLS/crypto diagnostics and group APIs, HTTP/HTTP2 controls, import-text and URL features, while carrying TLS/HTTPS/HTTP2 hardening plus Undici 8.14.1, OpenSSL 4.1.1 and Corepack 0.37.0. It is not an LTS/security release and does not supersede FortiPi's exact authenticated Node 26.13.1 Lithium LTS cohort. No manifest, binary, ABI, runtime or release pin changes; future 27 adoption requires separate native/platform qualification."
+      "reviewedAt": "2026-12-17T17:55:29.709Z",
+      "reviewNote": "Reviewed Node v27.0.0-alpha.0.4.0. The alpha updates roots, permissions, env-file handling, SQLite, crypto, streams, networking and experimental QUIC/FFI surfaces, but FortiPi remains exact-pinned and qualified on Node 26.13.1 across its six native runner generations. No Node 27 bytes are adopted. SAFE_RETAIN; any runtime change requires an aged stable release, native ABI/toolchain review and full cross-platform candidate qualification."
     },
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
@@ -343,14 +343,14 @@
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-15T01:45:57.129Z",
+        "basisReviewedAt": "2026-12-17T17:55:29.709Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents ACK: exact 0.34.0 remains installed with Pi/Chord 1.6.0. Reviewed through 2198c75c: unreleased readonly chat/Think approval hardening is outside FortiPi's disabled built-in protocol and independent approval path. Adoption requires a published attested release and coherent Pi 1.9/1.10 peer cohort; PiHarness/Lifecycle/SQLite/recovery and deployed behavior remain exact-candidate gates."
+        "limitation": "Agents cohort ACK: exact Agents 0.34.0 remains installed with Pi/Chord 1.6.0. Reviewed through 2a010c58/0.37.1: Think-only OTLP trace resumption and optional MCP v2 peer widening are not imported. FortiPi has no OTLP binding and treats traces as nonauthoritative. Future adoption requires aged provenance plus lifecycle, storage, recovery, content:false and exporter-noninterference qualification."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
