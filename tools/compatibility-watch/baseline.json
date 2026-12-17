@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "a28e38fda113095d392f5441952fc9627bc81be6",
-        "version": "v1.20261214.1",
-        "sha256": "c114bed1a638cef0bb65f48fa364810ecfe1f956b032bb5195c4d4b9c80c2d94",
+        "commit": "7eef6fae3a32acd7063619ef211bb18420e31c48",
+        "version": "v1.20261216.1",
+        "sha256": "a4f08b9c10b4eb16b6ee3abe29a425181208e30107753a41c104855b1578bee8",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-15T07:17:33.714Z",
-      "reviewNote": "Reviewed workerd ffaa53f0..a28e38fd for v1.20261214.1. No WebSocket parser/negotiation, Durable Object storage/SQLite, RPC, fetch or container implementation changed. The material runtime fix validates malformed zlib-rs auto-window headers before allocation instead of panicking; FortiPi does not use Node zlib/CompressionStream in production, public WebSocket compression is disabled, and Chromium zlib remains the default. Additional Rust JSG/ArrayBuffer and stream predicate changes require no immediate adoption. The workerd/native release is newly published and below the 24-hour release-age floor, upstream tests are not fully green, and no matching Miniflare/Wrangler cohort exists. SAFE_RETAIN exact 20261207.1 plus mitigations; require an aged coherent cohort and deployed protocol/DO/RPC/stream/container qualification before adoption."
+      "reviewedAt": "2026-12-17T02:29:27.895Z",
+      "reviewNote": "Reviewed workerd v1.20261214.1..v1.20261216.1 at a28e38fd..7eef6fae. The cohort contains broad Node/Web API conformance changes, TypeScript retirement of legacy URL/URLPattern/atob/text-encoder implementations, multithreaded runtime work, Durable Object abort/indexing fixes, container memory and port handling, tracing changes, secret build-output support, and two new releases. FortiPi retains exact Miniflare/workerd 5.20261207.1/1.20261207.1, its no-WebSocket-compression mitigation and deployed malformed-frame proof. The newer cohort is unaged and not adopted. SAFE_RETAIN only for the existing lock; any adoption requires coherent Wrangler/Miniflare/workerd attestation plus exact-candidate durable, container, URL, stream, WebSocket, tracing and provider deployment qualification."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -371,7 +371,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-17T01:20:20.036Z",
+        "basisReviewedAt": "2026-12-17T02:29:27.895Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -406,7 +406,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 remain installed. Reviewed through b6efe36c; legacy environment route migration affects unused init/download paths and is not adopted. Later releases require aged attested deployment and output-authority qualification."
+        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 remain installed. Reviewed workerd releases through v1.20261216.1/7eef6fae; broad runtime, Durable Object, container, URL/stream and tracing changes are unaged and not adopted. Later releases require an aged attested coherent cohort and exact-candidate deployment, malformed-frame, durability and output-authority qualification."
       }
     }
   }
