@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "2021eea402e8e2e59fff08c6f2a63e2d5e8f6bcd",
+        "commit": "f3fd583af95168fd892c3ed9233f17ad1d85779d",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "ddc4470bbeeaa65ba4148e2f47d8cda01f3ae961fda060cbb76ebf7250218290",
+          "src/content/docs/workers/platform": "1cb9017b4ebb7dae0f81a60b3a9a92b0b7872972c0abccd3133d6c6909830f9f",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "d833f4f332aea5349624c18f5bd84e9c686cfabe0e68498502e02f077ac272e9"
+        "sha256": "09f156f595b9f048a49c4e8fed8e85b567eb290ab0713b6a6ce03c0694d6fe7d"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T22:36:45.359Z",
-      "reviewNote": "Reviewed Cloudflare docs 30425d87..2021eea across the watched Workers policy tree. Changes add federated/OIDC public-beta rows and clarify direct API uploads, migration object shape, security caveats and observability APIs; no numeric request, CPU, memory, transfer, storage, egress, plan or pricing limit changed. FortiPi uses Wrangler-governed migrations, no Python Worker, no beta credential binding, conservative account-bound Free defaults and explicit paid gates. SAFE_RETAIN."
+      "reviewedAt": "2026-12-17T20:53:01.817Z",
+      "reviewNote": "Reviewed Workers platform documentation 2021eea4..f3fd583a. The only watched change renames dashboard navigation and display labels for exceeded CPU and memory outcomes; Error 1102 and analytics/Logpush outcome values remain unchanged. Numeric request, CPU, memory, transfer and Free-plan limits are unchanged. SAFE_RETAIN; FortiPi keeps conservative account-bound Free defaults and fails closed rather than inferring capacity from dashboard text."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -153,20 +153,20 @@
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
       "snapshot": {
-        "commit": "b6efe36c5e985d476c26efa4d02c39589180e1bb",
-        "version": "4.175.0",
+        "commit": "c813f6802038f4d89d971f2dbeb2458b5db4f09f",
+        "version": "4.176.0",
         "paths": {
-          "packages/wrangler": "81d0e7809a6c9e03a3a4ed1c3d7cc206739918284b120a200a4ce09c823b65cb",
-          "packages/wrangler/package.json": "1ff9cf40eef28cb11a61f8c52ca34a0c7ab42c5d76fe368de5e3824bee102e84"
+          "packages/wrangler": "ac88f1a71ce10a4f87578a9377d2b3885d883c64779e95f53a4f9065b5059792",
+          "packages/wrangler/package.json": "04e90913c30e6f5822005c9b4d41351823c9526663aeec26ab35fe6fc36459ed"
         },
-        "sha256": "9c91df256e2bf0f3f5fe9a35b449cb70d1f006d98c86f9eb430af4a893cabe8f"
+        "sha256": "ac3da23c71f400640416768bf43b92ab3c85fdf790ee2a973918468bdc60ed59"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-17T01:20:20.036Z",
-      "reviewNote": "Reviewed workers-sdk 001bb803..b6efe36c (one verified commit). Wrangler 4.175.0 manifest is unchanged. Production drift moves Wrangler init/download and remote configuration reads from legacy service-environment routes to supported script/service routes; deployment upload behavior is unchanged. FortiPi retains exact patched Wrangler 4.172.1, does not use wrangler init/download or named legacy environments, and qualifies deploy through exact-candidate APIs. SAFE_RETAIN; later adoption requires aged attested deployment and provider-route qualification."
+      "reviewedAt": "2026-12-17T20:53:01.817Z",
+      "reviewNote": "Reviewed Wrangler 4.176.0/c813f680. The release exposes jurisdiction-aware Container registries, publishes workerd/Miniflare 20261216 cohorts, updates default compatibility dates and fixes remote proxy cleanup. The watched source delta from reviewed 4.175.0 is release metadata only because the feature commits were already reviewed. FortiPi uses no container jurisdictions and explicitly pins compatibility date 2026-11-10, Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0. SAFE_RETAIN; 4.176.0 is unaged and its incoherent newer runtime cohort is not adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -371,7 +371,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-17T02:29:27.895Z",
+        "basisReviewedAt": "2026-12-17T20:53:01.817Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -406,7 +406,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler ACK: exact patched 4.172.1, Miniflare 5.20261207.1, workerd 1.20261207.1 and governed undici 7.30.5 remain installed. Reviewed workerd releases through v1.20261216.1/7eef6fae; broad runtime, Durable Object, container, URL/stream and tracing changes are unaged and not adopted. Later releases require an aged attested coherent cohort and exact-candidate deployment, malformed-frame, durability and output-authority qualification."
+        "limitation": "Wrangler/runtime cohort ACK: exact Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed through Wrangler 4.176.0/c813f680: jurisdiction-aware registries, 20261216 runtime cohorts, newer default dates and remote proxy cleanup are not adopted. FortiPi pins compatibility date 2026-11-10 and uses no jurisdiction setting; adoption requires aged coherent provenance plus deployment, image, migration and provider acceptance proof."
       }
     }
   }
