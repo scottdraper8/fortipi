@@ -92,6 +92,11 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   assert.equal(free.durable_objects.bindings.length, 3);
   assert.deepEqual(free.migrations, [
     { tag: "v1", new_sqlite_classes: ["ControlPlane", "AgentSession", "WorkspaceObject"] },
+    {
+      tag: "v2-retain-pre-v0.1-control",
+      renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlane" }],
+    },
+    { tag: "v3-v0.1-control", new_sqlite_classes: ["ControlPlane"] },
   ]);
   assert.equal(free.vars.FORTIPI_CONFIG.workspace.kind, "local");
   assert.equal(free.vars.FORTIPI_CONFIG.execution.kind, "native");

@@ -92,6 +92,10 @@ const roleNames = [
   "peer-b",
   ...selectionCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
 ] as const;
+const releaseResourceRequests = {
+  agent: "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d",
+  workspace: "78b12e3d-ab17-48f8-992b-4db88fc26595",
+} as const;
 const ajv = new Ajv2020({ strict: true, validateFormats: false });
 for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
@@ -1046,8 +1050,8 @@ export function createSelectionOwnership(
       reviewedTarget: structuredClone(state.target),
       reviewedTargetSha256: sha256(canonicalJson(state.target)),
       executorIds: ids,
-      agentRequestId: randomUUID(),
-      workspaceRequestId: randomUUID(),
+      agentRequestId: releaseResourceRequests.agent,
+      workspaceRequestId: releaseResourceRequests.workspace,
       conversationRequestIds: Object.fromEntries(
         selectionCases.map((name) => [name, randomUUID()]),
       ) as Record<SelectionCase, string>,
@@ -1311,11 +1315,17 @@ export async function operateSelection(input: {
       owned.body.conversations[name] = conversation.conversationId;
       await journal.save();
     }
-    const binding = await roles.call({
+    const createdBinding = await roles.call({
       operationId: "createWorkspace",
       path: {},
       query: {},
       body: { requestId: owned.body.workspaceRequestId, config: { kind: "computer" } },
+    });
+    const binding = await roles.call({
+      operationId: "describeWorkspace",
+      path: { workspaceId: createdBinding.workspaceId },
+      query: {},
+      body: undefined,
     });
     owned.body.workspaceId = binding.workspaceId;
     await journal.save();

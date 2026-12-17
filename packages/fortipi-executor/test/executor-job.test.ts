@@ -521,8 +521,8 @@ test("owned post-exit collection loses certainty at real lease expiry and revoca
     assert.equal(f.ledger.get(a.identity.jobId)?.result, undefined);
     // Retain the normal grant through actual setup and start, then observe real
     // expiry while collection is held. The preceding case covers pending_sync.
-    await delay(Math.max(0, a.identity.lease.expiresAt - Date.now() + 1));
-    assert.ok(Date.now() >= a.identity.lease.expiresAt);
+    while (Date.now() < a.identity.lease.expiresAt)
+      await delay(Math.max(1, Math.min(100, a.identity.lease.expiresAt - Date.now() + 1)));
     assert.ok(
       Date.now() < a.identity.deadline,
       "Observe lease expiry while the operation deadline remains valid",
