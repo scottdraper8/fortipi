@@ -4,6 +4,7 @@ import { cp, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { types as utilTypes } from "node:util";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { FortiPiClient } from "../packages/fortipi-client/dist/node.js";
 import {
@@ -14,12 +15,14 @@ import {
   type CredentialMint,
   type CredentialRef,
   type DurableEvent,
+  errorStatuses,
   type Job,
   type MessageSubmit,
   manifestDigest,
   type OperationRequest,
   type OperationValue,
   type ResourceScope,
+  routeCatalog,
   schemaRefs,
   schemaRegistry,
   type Task,
@@ -171,11 +174,110 @@ const selectionSetupStages = [
   "phase-b-rollout",
   "phase-f-rollout",
   "verify-selection",
+  "cleanup",
+  "finalize",
   "complete",
 ] as const;
 export type SelectionSetupStage = (typeof selectionSetupStages)[number];
+export const selectionEvidenceCases: readonly SelectionCase[] = [
+  "preferred-a",
+  "preferred-b",
+  "override-a",
+  "stale-revision",
+  "expired-grant",
+  "stale-executor",
+];
+const selectionSetupSteps = [
+  "enter-stage",
+  "mint-client-role",
+  "mint-export-role",
+  "discover-executors",
+  "read-conversation",
+  "subscribe",
+  "read-workspace",
+  "inspect-turn",
+  "revision-intervention",
+  "executor-intervention",
+  "expiry-intervention",
+  "dispatch-turn",
+  "await-approval",
+  "approve",
+  "native-execution",
+  "await-task",
+  "project-tools",
+  "export-transcript",
+  "settle-peers",
+  "snapshot-peers",
+  "verify-phase-transition",
+  "verify-client-roles",
+  "verify-task",
+  "verify-transcript",
+  "verify-job",
+  "verify-workspace",
+  "verify-events",
+  "verify-final-workspace",
+] as const;
+export type SelectionSetupStep = (typeof selectionSetupSteps)[number];
+const selectionVerificationSteps: readonly SelectionSetupStep[] = [
+  "verify-client-roles",
+  "verify-task",
+  "verify-transcript",
+  "verify-job",
+  "verify-workspace",
+  "verify-events",
+  "verify-final-workspace",
+];
+const positiveSelectionCases: readonly SelectionCase[] = [
+  "preferred-a",
+  "preferred-b",
+  "override-a",
+];
+function assertCaseSetupStep(
+  stage: "exercise-routing" | "verify-selection",
+  setupCase: SelectionCase,
+  step: SelectionSetupStep,
+) {
+  const commonRouting: readonly SelectionSetupStep[] = [
+      "mint-client-role",
+      "mint-export-role",
+      "discover-executors",
+      "read-conversation",
+      "subscribe",
+      "read-workspace",
+      "snapshot-peers",
+      "dispatch-turn",
+      "await-task",
+      "project-tools",
+      "export-transcript",
+    ],
+    allowed = new Set<SelectionSetupStep>();
+  if (stage === "verify-selection") {
+    for (const value of selectionVerificationSteps) allowed.add(value);
+    if (!positiveSelectionCases.includes(setupCase)) allowed.delete("verify-job");
+    if (setupCase !== "stale-executor") allowed.delete("verify-final-workspace");
+  } else {
+    for (const value of commonRouting) allowed.add(value);
+    if (positiveSelectionCases.includes(setupCase)) {
+      allowed.add("await-approval");
+      allowed.add("approve");
+      allowed.add("native-execution");
+      allowed.add("settle-peers");
+    } else {
+      allowed.add("inspect-turn");
+      if (setupCase === "stale-revision") allowed.add("revision-intervention");
+      if (setupCase === "stale-executor") {
+        allowed.add("executor-intervention");
+        allowed.add("settle-peers");
+      }
+      if (setupCase === "expired-grant") allowed.add("expiry-intervention");
+    }
+  }
+  assert.ok(allowed.has(step));
+}
 export interface SelectionSetupFailure {
   stage: SelectionSetupStage;
+  case?: SelectionCase | null;
+  step?: SelectionSetupStep | null;
   category: "coordinator" | "local";
   operationId: string | null;
   status: number | null;
@@ -206,6 +308,8 @@ export interface SelectionOwnership {
     conversations: Partial<Record<SelectionCase, string>>;
     setupAttempts?: SelectionSetupAttempt[];
     setupStage?: SelectionSetupStage;
+    setupCase?: SelectionCase | null;
+    setupStep?: SelectionSetupStep | null;
     setupFailure?: SelectionSetupFailure;
     phases: {
       phase: "a" | "b" | "f";
@@ -248,6 +352,67 @@ export interface SelectionCleanup {
     receipt?: unknown;
   }[];
   finalDeployment?: DeploymentIdentity;
+}
+function assertCompletedSelection(body: SelectionOwnership["body"]) {
+  assert.ok(body.agentId && body.workspaceId);
+  for (const name of selectionCases) assert.ok(body.conversations[name]);
+  assertDeployment(body.issuanceDeployment);
+  assert.ok(body.cleanup);
+  const cleanup = body.cleanup;
+  assert.equal(cleanup.schemaVersion, 1);
+  assert.equal(cleanup.state, "complete");
+  assertDeployment(cleanup.finalDeployment);
+  assert.equal(cleanup.roles.length, body.roles.length);
+  assert.equal(cleanup.stages.length, body.stages.length);
+  assert.equal(cleanup.jobs.length, body.jobs.length);
+  assert.equal(cleanup.admissions.length, body.admissions.length);
+  assert.equal(cleanup.executors.length, body.executorRevocations.length);
+  for (const [index, row] of cleanup.roles.entries()) {
+    const owned = body.roles[index];
+    assert.ok(owned);
+    assert.ok(owned.issuance === "known" || owned.issuance === "not-attempted");
+    assert.equal(row.name, owned.name);
+    assert.equal(row.state, owned.issuance === "not-attempted" ? "not-issued" : "complete");
+    if (owned.issuance === "known") assert.deepEqual(row.credential, owned.credential);
+  }
+  for (const [index, row] of cleanup.stages.entries()) {
+    assert.equal(row.index, index);
+    assert.equal(row.state, "complete");
+  }
+  for (const [index, row] of cleanup.jobs.entries()) {
+    assert.equal(row.jobId, body.jobs[index]?.jobId);
+    assert.equal(row.state, "complete");
+  }
+  for (const [index, row] of cleanup.admissions.entries()) {
+    const owned = body.admissions[index];
+    assert.ok(owned);
+    assert.equal(row.name, owned.name);
+    assert.equal(row.turn, owned.turn);
+    assert.equal(row.clientRequestId, owned.input.clientRequestId);
+    assert.equal(row.state, "complete");
+    assert.ok(row.task && ["completed", "cancelled", "failed"].includes(row.task.status.state));
+  }
+  for (const [index, row] of cleanup.executors.entries()) {
+    const owned = body.executorRevocations[index],
+      role = body.roles.find((candidate) => candidate.name === (index === 0 ? "peer-a" : "peer-b"));
+    assert.ok(owned && role);
+    assert.ok(role.issuance === "known" || role.issuance === "not-attempted");
+    assert.deepEqual(row.target, owned.target);
+    assert.equal(row.state, role.issuance === "not-attempted" ? "not-issued" : "complete");
+  }
+  if (body.mode === "perform") {
+    assert.equal(body.nativeClosure, "closed");
+    assert.equal(body.phases.length, 3);
+    assert.deepEqual(
+      body.phases.map((phase) => phase.phase),
+      ["a", "b", "f"],
+    );
+    for (const phase of body.phases) assertDeployment(phase.deployment);
+    assert.deepEqual(cleanup.finalDeployment, body.phases[2]?.deployment);
+  } else {
+    assert.equal(body.nativeClosure, "not-started");
+    assert.deepEqual(cleanup.finalDeployment, body.issuanceDeployment);
+  }
 }
 export interface SelectionCaseProof {
   name: SelectionCase;
@@ -324,7 +489,10 @@ export function assertSelectionAcceptanceData(
   assert.equal(observation.workerVersionId, data.observedDeployment.workerVersionId);
   assert.equal(observation.casesSha256, sha256(canonicalJson(data.history.cases)));
   assert.ok(Array.isArray(observation.cases) && observation.cases.length === 6);
-  assert.deepEqual(observation.cases.map((c) => object(c).name).sort(), [...selectionCases].sort());
+  assert.deepEqual(
+    observation.cases.map((c) => object(c).name),
+    data.history.cases.map((c) => c.name),
+  );
   for (const phase of [data.observedDeployment])
     for (const key of [
       "candidateSha256",
@@ -392,6 +560,8 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "issuanceDeployment",
       "setupAttempts",
       "setupStage",
+      "setupCase",
+      "setupStep",
       "setupFailure",
     ],
   );
@@ -412,25 +582,63 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       typeof body.setupStage === "string" &&
         selectionSetupStages.includes(body.setupStage as SelectionSetupStage),
     );
+    const hasCase = body.setupCase !== undefined,
+      hasStep = body.setupStep !== undefined;
+    assert.equal(hasCase, hasStep);
+    if (hasCase) {
+      const setupCase = body.setupCase as SelectionCase | null,
+        setupStep = body.setupStep as SelectionSetupStep | null;
+      assert.ok(setupCase === null || selectionCases.includes(setupCase));
+      assert.ok(setupStep === null || selectionSetupSteps.includes(setupStep));
+      if (body.setupStage === "complete") {
+        assert.equal(setupCase, null);
+        assert.equal(setupStep, null);
+      } else if (body.setupStage === "exercise-routing" || body.setupStage === "verify-selection") {
+        assert.equal(setupCase === null, setupStep === "enter-stage");
+        if (setupCase !== null) {
+          assert.notEqual(setupStep, null);
+          assertCaseSetupStep(body.setupStage, setupCase, setupStep as SelectionSetupStep);
+        }
+      } else if (body.setupStage === "phase-b-rollout") {
+        assert.equal(setupCase, null);
+        assert.ok(setupStep === "enter-stage" || setupStep === "verify-phase-transition");
+      } else {
+        assert.equal(setupCase, null);
+        assert.equal(setupStep, "enter-stage");
+      }
+    }
+  } else {
+    assert.equal(body.setupCase, undefined);
+    assert.equal(body.setupStep, undefined);
+  }
+  if (body.setupStage === "complete") {
+    assert.equal(body.setupFailure, undefined);
+    assertCompletedSelection(body as unknown as SelectionOwnership["body"]);
   }
   if (body.setupFailure !== undefined) {
-    const setupFailure = rawObject(body.setupFailure, [
-      "stage",
-      "category",
-      "operationId",
-      "status",
-      "code",
-      "retryable",
-      "retryAfterMs",
-    ]);
+    const setupFailure = rawObject(
+      body.setupFailure,
+      ["stage", "category", "operationId", "status", "code", "retryable", "retryAfterMs"],
+      ["case", "step"],
+    );
     assert.ok(selectionSetupStages.includes(setupFailure.stage as SelectionSetupStage));
+    const hasFailureCase = Object.hasOwn(setupFailure, "case"),
+      hasFailureStep = Object.hasOwn(setupFailure, "step");
+    assert.equal(hasFailureCase, hasFailureStep);
     assert.equal(body.setupStage, setupFailure.stage);
+    if (hasFailureCase) {
+      assert.equal(body.setupCase, setupFailure.case);
+      assert.equal(body.setupStep, setupFailure.step);
+    } else {
+      assert.equal(body.setupCase, undefined);
+      assert.equal(body.setupStep, undefined);
+    }
     assert.notEqual(setupFailure.stage, "complete");
     assert.ok(setupFailure.category === "coordinator" || setupFailure.category === "local");
     assert.ok(
       setupFailure.operationId === null ||
         (typeof setupFailure.operationId === "string" &&
-          /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(setupFailure.operationId)),
+          routeCatalog.some((route) => route.operationId === setupFailure.operationId)),
     );
     assert.ok(
       setupFailure.status === null ||
@@ -440,8 +648,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     );
     assert.ok(
       setupFailure.code === null ||
-        (typeof setupFailure.code === "string" &&
-          /^[a-z][a-z0-9_.-]{0,63}$/.test(setupFailure.code)),
+        (typeof setupFailure.code === "string" && Object.hasOwn(errorStatuses, setupFailure.code)),
     );
     assert.ok(setupFailure.retryable === null || typeof setupFailure.retryable === "boolean");
     assert.ok(
@@ -1165,36 +1372,69 @@ export function createSelectionOwnership(
     },
   };
 }
+function coordinatorSetupFailure(
+  error: unknown,
+): Omit<SelectionSetupFailure, "stage" | "case" | "step"> | null {
+  try {
+    if (utilTypes.isProxy(error) || !(error instanceof CoordinatorHttpFailure)) return null;
+    const fields = Object.getOwnPropertyDescriptors(error),
+      data = (name: string): unknown => {
+        const descriptor = fields[name];
+        return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+      },
+      operationId = data("operationId"),
+      status = data("status"),
+      code = data("code"),
+      retryable = data("retryable"),
+      retryAfter = data("retryAfterMs");
+    if (
+      typeof operationId !== "string" ||
+      !routeCatalog.some((route) => route.operationId === operationId) ||
+      !Number.isSafeInteger(status) ||
+      (status as number) < 100 ||
+      (status as number) > 599 ||
+      (code !== null && (typeof code !== "string" || !Object.hasOwn(errorStatuses, code))) ||
+      (retryable !== null && typeof retryable !== "boolean")
+    )
+      return null;
+    return {
+      category: "coordinator",
+      operationId,
+      status: status as number,
+      code: code as string | null,
+      retryable: retryable as boolean | null,
+      retryAfterMs:
+        retryAfter !== null &&
+        Number.isSafeInteger(retryAfter) &&
+        (retryAfter as number) >= 0 &&
+        (retryAfter as number) <= 300000
+          ? (retryAfter as number)
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
 export function selectionSetupFailure(
   stage: SelectionSetupStage,
   error: unknown,
+  setupCase: SelectionCase | null = null,
+  step?: SelectionSetupStep | null,
 ): SelectionSetupFailure {
-  if (!(error instanceof CoordinatorHttpFailure)) {
-    return {
-      stage,
-      category: "local",
+  const coordinator = coordinatorSetupFailure(error),
+    setupStep = step === undefined && setupCase === null ? "enter-stage" : (step ?? null);
+  return {
+    stage,
+    case: setupCase,
+    step: setupStep,
+    ...(coordinator ?? {
+      category: "local" as const,
       operationId: null,
       status: null,
       code: null,
       retryable: null,
       retryAfterMs: null,
-    };
-  }
-  const retryAfterMs =
-    error.retryAfterMs !== null &&
-    Number.isSafeInteger(error.retryAfterMs) &&
-    error.retryAfterMs >= 0 &&
-    error.retryAfterMs <= 300000
-      ? error.retryAfterMs
-      : null;
-  return {
-    stage,
-    category: "coordinator",
-    operationId: error.operationId,
-    status: error.status,
-    code: error.code,
-    retryable: error.retryable,
-    retryAfterMs,
+    }),
   };
 }
 async function preparePhase(
@@ -1287,6 +1527,19 @@ export async function operateSelection(input: {
   });
   // Both empty custody and ownership survive a failure before the first rollout.
   await journal.save();
+  function markSetupProgress(
+    stage: SelectionSetupStage,
+    setupCase: SelectionCase | null,
+    step: SelectionSetupStep | null,
+  ) {
+    owned.body.setupStage = stage;
+    owned.body.setupCase = setupCase;
+    owned.body.setupStep = step;
+  }
+  async function setSetupStage(stage: SelectionSetupStage) {
+    markSetupProgress(stage, null, stage === "complete" ? null : "enter-stage");
+    await journal.save();
+  }
   if (state.context.operation === "verify") {
     owned.body.mode = "verify-existing";
     await journal.save();
@@ -1315,28 +1568,101 @@ export async function operateSelection(input: {
       history.cases.map((c) => [c.name, c.conversationId]),
     );
     await journal.save();
-    let observation: unknown;
+    let observation: unknown, primaryFailure: { error: unknown } | undefined;
+    await setSetupStage("verify-selection");
     try {
-      observation = await verifyExistingSelection(state.installed, journal, current, history);
+      observation = await verifyExistingSelection(
+        state.installed,
+        journal,
+        current,
+        history,
+        (name, step) => markSetupProgress("verify-selection", name, step),
+      );
+    } catch (error) {
+      primaryFailure = { error };
+      owned.body.setupFailure = selectionSetupFailure(
+        owned.body.setupStage ?? "verify-selection",
+        error,
+        owned.body.setupCase ?? null,
+        owned.body.setupStep ?? null,
+      );
+      try {
+        await journal.save();
+      } catch {
+        // The original verification failure remains authoritative.
+      }
     } finally {
-      owned.body.cleanup = await cleanupSelectionResources({
-        ownership: owned,
-        roles,
-        settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
-      });
-      await journal.save();
+      if (!primaryFailure)
+        try {
+          await setSetupStage("cleanup");
+        } catch (error) {
+          primaryFailure = { error };
+          markSetupProgress("cleanup", null, "enter-stage");
+          owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+          try {
+            await journal.save();
+          } catch {
+            // The original cleanup-entry persistence failure remains authoritative.
+          }
+        }
+      try {
+        owned.body.cleanup = await cleanupSelectionResources({
+          ownership: owned,
+          roles,
+          settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
+        });
+        assert.equal(owned.body.cleanup.state, "complete");
+      } catch (error) {
+        if (!primaryFailure) {
+          primaryFailure = { error };
+          owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+        }
+      }
+      try {
+        await journal.save();
+      } catch (error) {
+        if (!primaryFailure) {
+          primaryFailure = { error };
+          owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+          try {
+            await journal.save();
+          } catch {
+            // The original cleanup persistence failure remains authoritative.
+          }
+        }
+      }
     }
-    assert.equal(owned.body.cleanup.state, "complete");
-    await saveJson(resolve(input.directory, "selection.json"), { history, observation });
+    if (primaryFailure) throw primaryFailure.error;
+    try {
+      await setSetupStage("finalize");
+      assert.ok(observation);
+      await saveJson(resolve(input.directory, "selection.json"), { history, observation });
+    } catch (error) {
+      owned.body.setupFailure = selectionSetupFailure("finalize", error, null, "enter-stage");
+      try {
+        await journal.save();
+      } catch {
+        // The original finalization failure remains authoritative.
+      }
+      throw error;
+    }
+    try {
+      await setSetupStage("complete");
+    } catch (error) {
+      markSetupProgress("finalize", null, "enter-stage");
+      owned.body.setupFailure = selectionSetupFailure("finalize", error, null, "enter-stage");
+      try {
+        await journal.save();
+      } catch {
+        // The original completion persistence failure remains authoritative.
+      }
+      throw error;
+    }
     return;
   }
   const peers: NativePeer[] = [],
     cases: SelectionCaseProof[] = [];
   let observation: unknown;
-  async function setSetupStage(stage: SelectionSetupStage) {
-    owned.body.setupStage = stage;
-    await journal.save();
-  }
   async function rollout(phase: "a" | "b" | "f") {
     const target =
       phase === "f"
@@ -1370,6 +1696,7 @@ export async function operateSelection(input: {
       });
     return { deployment, configuration };
   }
+  let primaryFailure: { error: unknown } | undefined;
   try {
     await setSetupStage("phase-a-rollout");
     const a = await rollout("a");
@@ -1524,69 +1851,149 @@ export async function operateSelection(input: {
         peers: pair,
         configuration,
         writer,
+        progress: (step) => markSetupProgress("exercise-routing", name, step),
       });
       cases.push(proof);
       workspace = proof.after;
     }
     await perform("preferred-a", a.configuration);
+    markSetupProgress("exercise-routing", "preferred-a", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
+    markSetupProgress("exercise-routing", "preferred-a", "snapshot-peers");
     const beforeRollout = await Promise.all(peers.map((p) => p.snapshot()));
     await setSetupStage("phase-b-rollout");
     const b = await rollout("b");
-    await setSetupStage("exercise-routing");
+    markSetupProgress("phase-b-rollout", null, "verify-phase-transition");
     assert.deepEqual(await Promise.all(peers.map((p) => p.snapshot())), beforeRollout);
+    await setSetupStage("exercise-routing");
     await perform("preferred-b", b.configuration);
     await perform("override-a", b.configuration);
     await perform("stale-revision", b.configuration);
     await perform("expired-grant", b.configuration);
     await perform("stale-executor", b.configuration);
+    markSetupProgress("exercise-routing", "stale-executor", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     await setSetupStage("phase-f-rollout");
     const f = await rollout("f");
     await setSetupStage("verify-selection");
-    observation = await verifyExistingSelection(state.installed, journal, f.deployment, { cases });
-    await setSetupStage("complete");
+    observation = await verifyExistingSelection(
+      state.installed,
+      journal,
+      f.deployment,
+      { cases },
+      (name, step) => markSetupProgress("verify-selection", name, step),
+    );
   } catch (error) {
+    primaryFailure = { error };
     owned.body.setupFailure = selectionSetupFailure(
       owned.body.setupStage ?? "phase-a-rollout",
       error,
+      owned.body.setupCase ?? null,
+      owned.body.setupStep ?? null,
     );
-    await journal.save();
-    throw error;
+    try {
+      await journal.save();
+    } catch {
+      // The original selection failure remains authoritative.
+    }
   } finally {
+    if (!primaryFailure)
+      try {
+        await setSetupStage("cleanup");
+      } catch (error) {
+        primaryFailure = { error };
+        markSetupProgress("cleanup", null, "enter-stage");
+        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+        try {
+          await journal.save();
+        } catch {
+          // The original cleanup-entry persistence failure remains authoritative.
+        }
+      }
     const closure = await Promise.allSettled(peers.map((peer) => peer.close()));
     owned.body.nativeClosure = closure.every((row) => row.status === "fulfilled")
       ? "closed"
       : "unknown";
-    await journal.save();
-    owned.body.cleanup = await cleanupSelectionResources({
-      ownership: owned,
-      roles,
-      settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
-    });
-    await journal.save();
+    try {
+      await journal.save();
+    } catch (error) {
+      if (!primaryFailure) {
+        primaryFailure = { error };
+        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+      }
+    }
+    try {
+      owned.body.cleanup = await cleanupSelectionResources({
+        ownership: owned,
+        roles,
+        settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
+      });
+      assert.equal(owned.body.cleanup.state, "complete");
+    } catch (error) {
+      if (!primaryFailure) {
+        primaryFailure = { error };
+        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+      }
+    }
+    try {
+      await journal.save();
+    } catch (error) {
+      if (!primaryFailure) {
+        primaryFailure = { error };
+        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+        try {
+          await journal.save();
+        } catch {
+          // The original cleanup persistence failure remains authoritative.
+        }
+      }
+    }
   }
-  const current = owned.body.phases[2]?.deployment;
-  assert.ok(current);
-  const evidence: SelectionEvidence = {
-    schemaVersion: 1,
-    mode: "performed",
-    sourceCommit: owned.sourceCommit,
-    candidateSha256: owned.candidateSha256,
-    reviewedTarget: state.target,
-    executorIds: owned.body.executorIds,
-    phases: owned.body.phases.map((p) => {
-      assert.ok(p.deployment);
-      return { phase: p.phase, target: p.target, deployment: p.deployment };
-    }),
-    cases,
-    cleanup: owned.body.cleanup!,
-  };
-  assertSelectionEvidence(evidence, current);
-  roles.assertSanitized(evidence, journal.tokens);
-  assert.ok(observation);
-  await saveJson(resolve(input.directory, "selection.json"), { history: evidence, observation });
-  await state.installed.verifyUnchanged();
+  if (primaryFailure) throw primaryFailure.error;
+  try {
+    await setSetupStage("finalize");
+    const current = owned.body.phases[2]?.deployment;
+    assert.ok(current);
+    const evidence: SelectionEvidence = {
+      schemaVersion: 1,
+      mode: "performed",
+      sourceCommit: owned.sourceCommit,
+      candidateSha256: owned.candidateSha256,
+      reviewedTarget: state.target,
+      executorIds: owned.body.executorIds,
+      phases: owned.body.phases.map((p) => {
+        assert.ok(p.deployment);
+        return { phase: p.phase, target: p.target, deployment: p.deployment };
+      }),
+      cases,
+      cleanup: owned.body.cleanup!,
+    };
+    assertSelectionEvidence(evidence, current);
+    roles.assertSanitized(evidence, journal.tokens);
+    assert.ok(observation);
+    await saveJson(resolve(input.directory, "selection.json"), { history: evidence, observation });
+    await state.installed.verifyUnchanged();
+  } catch (error) {
+    owned.body.setupFailure = selectionSetupFailure("finalize", error, null, "enter-stage");
+    try {
+      await journal.save();
+    } catch {
+      // The original finalization failure remains authoritative.
+    }
+    throw error;
+  }
+  try {
+    await setSetupStage("complete");
+  } catch (error) {
+    markSetupProgress("finalize", null, "enter-stage");
+    owned.body.setupFailure = selectionSetupFailure("finalize", error, null, "enter-stage");
+    try {
+      await journal.save();
+    } catch {
+      // The original completion persistence failure remains authoritative.
+    }
+    throw error;
+  }
 }
 
 export async function verifyExistingSelection(
@@ -1594,6 +2001,7 @@ export async function verifyExistingSelection(
   journal: SelectionJournal,
   current: DeploymentIdentity,
   evidence: Pick<SelectionEvidence, "cases">,
+  progress: (name: SelectionCase, step: SelectionSetupStep) => void = () => {},
 ) {
   const request = deviceReadRequests(),
     observations: unknown[] = [];
@@ -1603,6 +2011,7 @@ export async function verifyExistingSelection(
     journal.roles,
   );
   for (const proof of evidence.cases) {
+    progress(proof.name, "verify-client-roles");
     const resources = {
       ...caseScope(journal, proof.name),
       actions: [
@@ -1627,9 +2036,11 @@ export async function verifyExistingSelection(
       ));
     const client = await installedClient(installed, current.origin, role.token),
       exporter = await installedClient(installed, current.origin, exportRole.token);
+    progress(proof.name, "verify-task");
     const task = await request(() => client.tasks.get(proof.admission.taskId));
     assert.equal(task.conversationId, proof.conversationId);
     assert.deepEqual(task, proof.task);
+    progress(proof.name, "verify-transcript");
     const fresh = await exported(journal, exporter, proof.name),
       calls = selectionAttempt(fresh.transcript, proof.expected);
     assert.deepEqual(calls, proof.calls);
@@ -1639,6 +2050,7 @@ export async function verifyExistingSelection(
     );
     assert.equal(fresh.transcript.messages.at(-1)?.messageId, proof.admission.messageId);
     if (proof.job) {
+      progress(proof.name, "verify-job");
       const job = await request(() => client.jobs.get(proof.job!.jobId));
       assert.deepEqual(job, proof.job);
       assert.ok(proof.receipt);
@@ -1649,6 +2061,7 @@ export async function verifyExistingSelection(
       );
       assert.deepEqual(receipt, proof.receipt);
     }
+    progress(proof.name, "verify-workspace");
     await publicBytes(client, proof.before);
     await publicBytes(client, proof.after);
     const through = Math.max(
@@ -1657,6 +2070,7 @@ export async function verifyExistingSelection(
       proof.admittedEventSeq,
     );
     assert.ok(through <= 1000);
+    progress(proof.name, "verify-events");
     let after = 0;
     const events: DurableEvent[] = [];
     while (after < through) {
@@ -1697,6 +2111,7 @@ export async function verifyExistingSelection(
     });
   }
   const last = evidence.cases.at(-1)!;
+  progress(last.name, "verify-final-workspace");
   const binding = await journal.roles.call({
     operationId: "describeWorkspace",
     path: { workspaceId: last.after.binding.workspaceId },
@@ -2102,7 +2517,10 @@ export function assertSelectionEvidence(
   for (const key of ["configSha256", "runtimeConfigSha256"] as const)
     assert.equal(final[key], current[key]);
   assert.equal(evidence.cases.length, selectionCases.length);
-  assert.deepEqual([...evidence.cases.map((c) => c.name)].sort(), [...selectionCases].sort());
+  assert.deepEqual(
+    evidence.cases.map((c) => c.name),
+    selectionEvidenceCases,
+  );
   for (const proof of evidence.cases) {
     wire("AdmissionReceipt", proof.admission);
     wire("Task", proof.task);
@@ -2452,7 +2870,12 @@ async function exported(journal: SelectionJournal, client: FortiPiClient, name: 
   await journal.save();
   return selected;
 }
-async function caseClient(journal: SelectionJournal, installed: Installed, name: SelectionCase) {
+async function caseClient(
+  journal: SelectionJournal,
+  installed: Installed,
+  name: SelectionCase,
+  progress: (step: SelectionSetupStep) => void,
+) {
   const resources = caseScope(journal, name);
   const expiry = name === "expired-grant" ? Date.now() + 120000 : undefined;
   const grants = expiry
@@ -2475,7 +2898,9 @@ async function caseClient(journal: SelectionJournal, installed: Installed, name:
         },
       ]
     : undefined;
+  progress("mint-client-role");
   const role = await scopedRole(journal, `${name}-client`, resources, "client", undefined, grants);
+  progress("mint-export-role");
   const reader = await scopedRole(
     journal,
     `${name}-export`,
@@ -2523,13 +2948,15 @@ async function runCase(input: {
   peers: [NativePeer, NativePeer];
   configuration: Configuration;
   writer: FortiPiClient;
+  progress: (step: SelectionSetupStep) => void;
 }): Promise<SelectionCaseProof> {
-  const { journal, installed, name, workspace, peers, configuration, writer } = input,
+  const { journal, installed, name, workspace, peers, configuration, writer, progress } = input,
     body = journal.ownership.body;
-  const { client, exporter, expiry, role } = await caseClient(journal, installed, name);
+  const { client, exporter, expiry, role } = await caseClient(journal, installed, name, progress);
   const request = deviceReadRequests(),
     cid = body.conversations[name]!,
     agentId = body.agentId!;
+  progress("discover-executors");
   await until(
     async () => {
       const all = [];
@@ -2558,10 +2985,12 @@ async function runCase(input: {
     },
     (rows) => rows.length === 2 && rows.every((peer) => peer.state === "online"),
   );
+  progress("read-conversation");
   const fresh = await request(() => client.conversations.get(cid));
   assert.equal(fresh.messages.length, 0);
   assert.equal(fresh.conversation.agentId, agentId);
   const events: DurableEvent[] = [];
+  progress("subscribe");
   const stream = client.conversations.subscribe(cid, {
     agentId,
     maxReconnects: 0,
@@ -2602,9 +3031,11 @@ async function runCase(input: {
     const projection = await request(() => client.conversations.get(cid));
     assert.ok(projection.messages.filter((message) => message.role === "tool").length >= count);
   }
+  progress("read-workspace");
   const before = structuredClone(workspace),
-    previous = await publicBytes(client, before),
-    snapshots = await Promise.all(peers.map((p) => p.snapshot()));
+    previous = await publicBytes(client, before);
+  progress("snapshot-peers");
+  const snapshots = await Promise.all(peers.map((p) => p.snapshot()));
   const stale = name.startsWith("stale-") || name === "expired-grant";
   const positivePrompt =
     name === "override-a"
@@ -2623,6 +3054,7 @@ async function runCase(input: {
   let nativeWrite: SelectionCaseProof["nativeWrite"];
   try {
     if (stale) {
+      progress("inspect-turn");
       const inspected = await sendSelectionTurn(
         journal,
         client,
@@ -2646,6 +3078,7 @@ async function runCase(input: {
       selected = context.targets[0].target;
       assert.ok(peers.some((peer) => canonicalJson(peer.target) === canonicalJson(selected)));
       if (name === "stale-revision") {
+        progress("revision-intervention");
         const publication = await publishNotes(
           journal,
           writer,
@@ -2655,6 +3088,7 @@ async function runCase(input: {
         after = publication.workspace;
         intervention = { kind: "revision", receipt: publication.receipt };
       } else if (name === "stale-executor") {
+        progress("executor-intervention");
         const revocation = body.executorRevocations.find(
           (row) => row.target.executorId === selected.executorId,
         )!;
@@ -2682,12 +3116,14 @@ async function runCase(input: {
         await journal.save();
         intervention = { kind: "executor", target: selected, receipt };
       } else {
+        progress("expiry-intervention");
         assert.ok(expiry && Date.now() < expiry, "Discovery must precede actual grant expiry");
         await delay(expiry - Date.now() + 100);
         intervention = { kind: "expiry", expiresAt: expiry, credential: role.credential };
       }
     }
     const prompt = stale ? cachedPrompt : positivePrompt;
+    progress("dispatch-turn");
     const sent = await sendSelectionTurn(
       journal,
       client,
@@ -2699,6 +3135,7 @@ async function runCase(input: {
     const admission = sent.receipt;
     let job: Job | undefined, receipt: CommitReceipt | undefined, approvedArguments: unknown;
     if (!stale) {
+      progress("await-approval");
       const event = await until(
         async () =>
           events.find((e) => e.type === "approval.requested" && e.taskId === admission.taskId),
@@ -2731,6 +3168,7 @@ async function runCase(input: {
       assert.equal(pending.taskId, admission.taskId);
       assert.equal(pending.state, "awaiting_approval");
       assert.equal(pending.execution, undefined);
+      progress("approve");
       const remote = await request(() =>
         client.approvals.decide(approvalId, {
           requestId: randomUUID(),
@@ -2740,6 +3178,7 @@ async function runCase(input: {
         }),
       );
       assert.equal(remote.state, "approved");
+      progress("native-execution");
       const peer = peers.find((p) => canonicalJson(p.target) === canonicalJson(selected))!;
       const expectedBytes = Buffer.concat([previous, Buffer.from(`${name}-verified\n`)]);
       const nativeObservation = peer.observeNotes(
@@ -2785,6 +3224,7 @@ async function runCase(input: {
       assert.equal(receipt.baseRevision, before.binding.revision);
       assert.equal(receipt.providerKind, "computer");
       const bytes = Buffer.concat([previous, Buffer.from(`${name}-verified\n`)]);
+      progress("read-workspace");
       const binding = await request(() => client.workspaces.get(before.binding.workspaceId));
       assert.equal(binding.revision, receipt.revision);
       assert.equal(binding.manifestHash, receipt.manifestHash);
@@ -2793,8 +3233,10 @@ async function runCase(input: {
         files: [{ path: "notes.txt", size: bytes.length, sha256: sha256(bytes) }],
       };
       assert.deepEqual(await publicBytes(client, after), bytes);
+      progress("settle-peers");
       await Promise.all(peers.map((p) => p.settled()));
     }
+    progress("await-task");
     const task = await terminalTask(admission.taskId);
     sent.row.task = task;
     await journal.save();
@@ -2804,7 +3246,9 @@ async function runCase(input: {
         : task.status.state === "completed",
     );
     // A projected tool result/task boundary, not a guessed eventSeq ordering.
+    progress("project-tools");
     await projectedTools(2);
+    progress("export-transcript");
     const exportedCase = await exported(journal, exporter, name),
       transcript = exportedCase.transcript;
     assert.deepEqual(
@@ -2863,13 +3307,17 @@ async function runCase(input: {
       assert.deepEqual(calls.arguments.arguments, approvedArguments);
     } else {
       assert.ok(!events.some((event) => event.type === "approval.requested" || event.jobId));
+      progress("snapshot-peers");
       assert.deepEqual(await Promise.all(peers.map((p) => p.snapshot())), snapshots);
+      progress("read-workspace");
       assert.deepEqual(
         await request(() => client.workspaces.get(after.binding.workspaceId)),
         after.binding,
       );
       await publicBytes(client, after);
     }
+    progress("snapshot-peers");
+    const native = await Promise.all(peers.map((p) => p.snapshot()));
     const proof: SelectionCaseProof = {
       name,
       agentId,
@@ -2889,7 +3337,7 @@ async function runCase(input: {
       ...(receipt ? { receipt } : {}),
       ...(intervention ? { intervention } : {}),
       exportOperationId: exportedCase.operationId,
-      native: await Promise.all(peers.map((p) => p.snapshot())),
+      native,
       events: events.filter(
         (event) =>
           event.type !== "message.committed" &&
