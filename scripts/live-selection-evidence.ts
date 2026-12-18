@@ -158,6 +158,31 @@ export interface SelectionSetupAttempt {
   code: "rate_limited" | "unavailable" | null;
   retryAfterMs: number | null;
 }
+const selectionSetupStages = [
+  "phase-a-rollout",
+  "list-models",
+  "select-model",
+  "create-agent",
+  "create-conversations",
+  "create-workspace",
+  "prepare-writer",
+  "register-executors",
+  "exercise-routing",
+  "phase-b-rollout",
+  "phase-f-rollout",
+  "verify-selection",
+  "complete",
+] as const;
+export type SelectionSetupStage = (typeof selectionSetupStages)[number];
+export interface SelectionSetupFailure {
+  stage: SelectionSetupStage;
+  category: "coordinator" | "local";
+  operationId: string | null;
+  status: number | null;
+  code: string | null;
+  retryable: boolean | null;
+  retryAfterMs: number | null;
+}
 export interface SelectionOwnership {
   schemaVersion: 1;
   sourceCommit: string;
@@ -180,6 +205,8 @@ export interface SelectionOwnership {
     workspaceId?: string;
     conversations: Partial<Record<SelectionCase, string>>;
     setupAttempts?: SelectionSetupAttempt[];
+    setupStage?: SelectionSetupStage;
+    setupFailure?: SelectionSetupFailure;
     phases: {
       phase: "a" | "b" | "f";
       target: TargetDescriptor;
@@ -358,7 +385,15 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "executorRevocations",
       "nativeClosure",
     ],
-    ["agentId", "workspaceId", "cleanup", "issuanceDeployment", "setupAttempts"],
+    [
+      "agentId",
+      "workspaceId",
+      "cleanup",
+      "issuanceDeployment",
+      "setupAttempts",
+      "setupStage",
+      "setupFailure",
+    ],
   );
   assertTarget(body.reviewedTarget);
   assert.ok(body.mode === "perform" || body.mode === "verify-existing");
@@ -372,6 +407,60 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
   const ids = body.executorIds;
   assert.ok(Array.isArray(ids) && ids.length === 2 && ids[0] !== ids[1]);
   for (const id of ids) assert.match(id, /^[a-zA-Z0-9_-]{1,128}$/);
+  if (body.setupStage !== undefined) {
+    assert.ok(
+      typeof body.setupStage === "string" &&
+        selectionSetupStages.includes(body.setupStage as SelectionSetupStage),
+    );
+  }
+  if (body.setupFailure !== undefined) {
+    const setupFailure = rawObject(body.setupFailure, [
+      "stage",
+      "category",
+      "operationId",
+      "status",
+      "code",
+      "retryable",
+      "retryAfterMs",
+    ]);
+    assert.ok(selectionSetupStages.includes(setupFailure.stage as SelectionSetupStage));
+    assert.equal(body.setupStage, setupFailure.stage);
+    assert.notEqual(setupFailure.stage, "complete");
+    assert.ok(setupFailure.category === "coordinator" || setupFailure.category === "local");
+    assert.ok(
+      setupFailure.operationId === null ||
+        (typeof setupFailure.operationId === "string" &&
+          /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(setupFailure.operationId)),
+    );
+    assert.ok(
+      setupFailure.status === null ||
+        (Number.isSafeInteger(setupFailure.status) &&
+          (setupFailure.status as number) >= 100 &&
+          (setupFailure.status as number) <= 599),
+    );
+    assert.ok(
+      setupFailure.code === null ||
+        (typeof setupFailure.code === "string" &&
+          /^[a-z][a-z0-9_.-]{0,63}$/.test(setupFailure.code)),
+    );
+    assert.ok(setupFailure.retryable === null || typeof setupFailure.retryable === "boolean");
+    assert.ok(
+      setupFailure.retryAfterMs === null ||
+        (Number.isSafeInteger(setupFailure.retryAfterMs) &&
+          (setupFailure.retryAfterMs as number) >= 0 &&
+          (setupFailure.retryAfterMs as number) <= 300000),
+    );
+    if (setupFailure.category === "local") {
+      assert.equal(setupFailure.operationId, null);
+      assert.equal(setupFailure.status, null);
+      assert.equal(setupFailure.code, null);
+      assert.equal(setupFailure.retryable, null);
+      assert.equal(setupFailure.retryAfterMs, null);
+    } else {
+      assert.notEqual(setupFailure.operationId, null);
+      assert.notEqual(setupFailure.status, null);
+    }
+  }
   if (body.setupAttempts !== undefined) {
     assert.ok(
       Array.isArray(body.setupAttempts) && body.setupAttempts.length <= selectionCases.length * 3,
@@ -1076,6 +1165,38 @@ export function createSelectionOwnership(
     },
   };
 }
+export function selectionSetupFailure(
+  stage: SelectionSetupStage,
+  error: unknown,
+): SelectionSetupFailure {
+  if (!(error instanceof CoordinatorHttpFailure)) {
+    return {
+      stage,
+      category: "local",
+      operationId: null,
+      status: null,
+      code: null,
+      retryable: null,
+      retryAfterMs: null,
+    };
+  }
+  const retryAfterMs =
+    error.retryAfterMs !== null &&
+    Number.isSafeInteger(error.retryAfterMs) &&
+    error.retryAfterMs >= 0 &&
+    error.retryAfterMs <= 300000
+      ? error.retryAfterMs
+      : null;
+  return {
+    stage,
+    category: "coordinator",
+    operationId: error.operationId,
+    status: error.status,
+    code: error.code,
+    retryable: error.retryable,
+    retryAfterMs,
+  };
+}
 async function preparePhase(
   state: Setup,
   phase: "a" | "b",
@@ -1212,6 +1333,10 @@ export async function operateSelection(input: {
   const peers: NativePeer[] = [],
     cases: SelectionCaseProof[] = [];
   let observation: unknown;
+  async function setSetupStage(stage: SelectionSetupStage) {
+    owned.body.setupStage = stage;
+    await journal.save();
+  }
   async function rollout(phase: "a" | "b" | "f") {
     const target =
       phase === "f"
@@ -1246,11 +1371,13 @@ export async function operateSelection(input: {
     return { deployment, configuration };
   }
   try {
+    await setSetupStage("phase-a-rollout");
     const a = await rollout("a");
     owned.body.issuanceDeployment = a.deployment;
     await journal.save();
     const config = a.configuration;
     assert.equal(config.workspace.kind, "computer");
+    await setSetupStage("list-models");
     let models = await roles.call({
       operationId: "listModels",
       path: {},
@@ -1282,7 +1409,9 @@ export async function operateSelection(input: {
           ),
       );
     }
+    await setSetupStage("select-model");
     assert.ok(model, failure);
+    await setSetupStage("create-agent");
     const agent = await roles.call({
       operationId: "createAgent",
       path: {},
@@ -1291,6 +1420,7 @@ export async function operateSelection(input: {
     });
     owned.body.agentId = agent.agentId;
     await journal.save();
+    await setSetupStage("create-conversations");
     for (const name of selectionCases) {
       const conversation = await createConversationWithRetry(
         roles,
@@ -1315,6 +1445,7 @@ export async function operateSelection(input: {
       owned.body.conversations[name] = conversation.conversationId;
       await journal.save();
     }
+    await setSetupStage("create-workspace");
     const createdBinding = await roles.call({
       operationId: "createWorkspace",
       path: {},
@@ -1329,6 +1460,7 @@ export async function operateSelection(input: {
     });
     owned.body.workspaceId = binding.workspaceId;
     await journal.save();
+    await setSetupStage("prepare-writer");
     const writerScope = {
       ...emptySelectionScope(),
       workspaceIds: [binding.workspaceId],
@@ -1340,6 +1472,7 @@ export async function operateSelection(input: {
       await publishNotes(journal, writer, binding, Buffer.from(`selection-input:${randomUUID()}\n`))
     ).workspace;
     const logical = (await writer.negotiate()).deploymentId;
+    await setSetupStage("register-executors");
     for (const [index, executorId] of owned.body.executorIds.entries()) {
       const resources: ResourceScope = {
         ...emptySelectionScope(),
@@ -1381,6 +1514,7 @@ export async function operateSelection(input: {
       );
     }
     const pair = peers as [NativePeer, NativePeer];
+    await setSetupStage("exercise-routing");
     async function perform(name: SelectionCase, configuration: Configuration) {
       const proof = await runCase({
         journal,
@@ -1397,7 +1531,9 @@ export async function operateSelection(input: {
     await perform("preferred-a", a.configuration);
     await Promise.all(peers.map((p) => p.settled()));
     const beforeRollout = await Promise.all(peers.map((p) => p.snapshot()));
+    await setSetupStage("phase-b-rollout");
     const b = await rollout("b");
+    await setSetupStage("exercise-routing");
     assert.deepEqual(await Promise.all(peers.map((p) => p.snapshot())), beforeRollout);
     await perform("preferred-b", b.configuration);
     await perform("override-a", b.configuration);
@@ -1405,8 +1541,18 @@ export async function operateSelection(input: {
     await perform("expired-grant", b.configuration);
     await perform("stale-executor", b.configuration);
     await Promise.all(peers.map((p) => p.settled()));
+    await setSetupStage("phase-f-rollout");
     const f = await rollout("f");
+    await setSetupStage("verify-selection");
     observation = await verifyExistingSelection(state.installed, journal, f.deployment, { cases });
+    await setSetupStage("complete");
+  } catch (error) {
+    owned.body.setupFailure = selectionSetupFailure(
+      owned.body.setupStage ?? "phase-a-rollout",
+      error,
+    );
+    await journal.save();
+    throw error;
   } finally {
     const closure = await Promise.allSettled(peers.map((peer) => peer.close()));
     owned.body.nativeClosure = closure.every((row) => row.status === "fulfilled")

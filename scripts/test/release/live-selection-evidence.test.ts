@@ -24,6 +24,7 @@ import {
   SelectionJournal,
   type SelectionOwnership,
   type SelectionStage,
+  selectionSetupFailure,
   selectionTarget,
   sendSelectionTurn,
   settleOwnedStage,
@@ -134,6 +135,56 @@ test("release-owned durable resources use stable idempotency identities across r
   assert.equal(first.body.workspaceRequestId, second.body.workspaceRequestId);
   assert.notDeepEqual(first.body.conversationRequestIds, second.body.conversationRequestIds);
   assert.notEqual(first.body.roles[0]?.mintRequestId, second.body.roles[0]?.mintRequestId);
+});
+
+test("selection setup failures retain only bounded nonsecret diagnostics", async () => {
+  const owned = await ownership();
+  owned.body.setupStage = "create-agent";
+  owned.body.setupFailure = selectionSetupFailure(
+    owned.body.setupStage,
+    new CoordinatorHttpFailure("createAgent", 507, {
+      code: "quota_exceeded",
+      retryable: false,
+      retryAfterMs: 900000,
+    }),
+  );
+  assertSelectionOwnership(owned);
+  assert.deepEqual(owned.body.setupFailure, {
+    stage: "create-agent",
+    category: "coordinator",
+    operationId: "createAgent",
+    status: 507,
+    code: "quota_exceeded",
+    retryable: false,
+    retryAfterMs: null,
+  });
+  owned.body.setupStage = "create-conversations";
+  owned.body.setupFailure = selectionSetupFailure(
+    owned.body.setupStage,
+    new CoordinatorHttpFailure("createConversation", 409, {
+      code: "workspace.conflict",
+      retryable: false,
+      retryAfterMs: null,
+    }),
+  );
+  assertSelectionOwnership(owned);
+  owned.body.setupStage = "select-model";
+  owned.body.setupFailure = selectionSetupFailure(
+    owned.body.setupStage,
+    new Error("sensitive local detail"),
+  );
+  assertSelectionOwnership(owned);
+  assert.deepEqual(owned.body.setupFailure, {
+    stage: "select-model",
+    category: "local",
+    operationId: null,
+    status: null,
+    code: null,
+    retryable: null,
+    retryAfterMs: null,
+  });
+  owned.body.setupStage = "complete";
+  assert.throws(() => assertSelectionOwnership(owned));
 });
 
 test("phase configuration waits for the exact propagated deployment projection", async () => {

@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "2021eea402e8e2e59fff08c6f2a63e2d5e8f6bcd",
+        "commit": "1ccd3042b2f2aa4dcde94ad4113aff7db13e5d5b",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "126a1b6b133a216e40cc5b2ff5e9338007c27e7850aa4e59258e5fe3670b9b56"
+          "src/content/compatibility-flags": "8cb7b091e2e80b923c954b3ae2818a00aa55726a003afc2aea9bdd89ac8c8e5b"
         },
-        "sha256": "c725e8c44c398169c1da4eaf3da283d75f6903ce5f5e681754259d0a99387a76"
+        "sha256": "511597cf2cbc7ae616fd50a51b658f4dfb4a0b8abc878f50d524a4d8b7b4cc29"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T22:36:45.359Z",
-      "reviewNote": "Reviewed Cloudflare docs 34a360b..2021eea across the watched compatibility tree. The global_fetch_strictly_public text now precisely states that explicit enablement sends same-zone global fetch through Cloudflare's public front door, while absence sends it directly to the zone origin; service bindings and local workerd are unaffected, and edge private-address blocking always applies. A new Python-only external SDK flag begins 2026-04-21. FortiPi is JavaScript, does not enable global_fetch_strictly_public, and does not use same-zone global fetch for internal authority. Retain compatibility date 2026-11-10 and explicit existing flags; SAFE_RETAIN."
+      "reviewedAt": "2026-12-18T09:41:13.261Z",
+      "reviewNote": "Reviewed Cloudflare docs workers-compatibility 2021eea4..1ccd3042. The two configuration pages are byte-identical; the sole watched change adds websocket_send_usv_string and inverse websocket_send_legacy_string, with automatic enablement on 2027-01-26. The new behavior converts lone UTF-16 surrogates passed to WebSocket.send() to U+FFFD; legacy behavior emits invalid WTF-8 and compliant peers close. pedantic_wpt also implies the new behavior from that date. FortiPi pins 2026-11-10, enables neither new flag nor pedantic_wpt, and its Worker WebSocket text frames are JSON-serialized, so this drift does not alter current behavior. nodejs_compat is unchanged; enable_request_signal remains required because its default date is 2026-11-17; request_signal_passthrough is unchanged and explicit; no_web_socket_compression is unchanged, independent, and remains the required compression mitigation. Retain date and existing flags; SAFE_RETAIN."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -120,13 +120,13 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "99b4d32347b029d0d42c0277724feabe70dcbe44",
+        "commit": "df1a65154930eaae4bdbac88f4218906f9c277b4",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "3eac677ad8a62bf97986f5f5a91d0e1f90feb4068f80eae0da7540942566f80d",
-          "packages/chord": "4d6f2227f9e54d9408c3282ebde50a324a16f2a1e9d4a99f9a56adcfcb078dbe",
-          "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
+          "packages/ai": "5674d9d30c5ba1c475f2fb794d0526a69222e1d52fda5256199d2f444d7d6a30",
+          "packages/chord": "8700a58554da399dbdeae47837b72f8cf687fe77d05ae932af48a47ac8a5466a",
+          "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "8f8bba3ff152f6b480dd0bc70bbfc51aede7f3133b4bd9feccc0ea791aa8f4fc",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "9be216c2ec0ffee9ab9248d26951919351a809fe35d28b4e0c4a1efa8c82cde1"
+        "sha256": "ce494c43167e4a95023efff2e2e107d62d56a79c64b30ccadda505a4409cd4f3"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-18T03:35:23.421Z",
-      "reviewNote": "Reviewed Pi 9f191f94..99b4d323. The only watched change makes source-head read-tool UTF-8 limit accounting linear rather than recounting the accumulated text per chunk; output limits and returned content semantics are unchanged. FortiPi retains exact Pi/Chord 1.6.0 and its independently bounded tool outputs. SAFE_RETAIN; future adoption still requires tool limit, truncation, spill custody, path non-disclosure, process-tree, timeout, recovery and deployed-equivalence qualification."
+      "reviewedAt": "2026-12-18T12:21:35.749Z",
+      "reviewNote": "Reviewed Pi 1d39ee36..df1a651 via GitHub API. In watched packages/codemode, the sole runtime-source change clarifies that scripts lack process/require/fs/fetch/timers and must use tools; the other change is changelog text. This is prompt guidance, not enforcement: execution, sandboxing, limits, path/data exposure, cancellation, and cleanup are unchanged. Retain exact Pi/Chord 1.6.0. SAFE_RETAIN."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "7eef6fae3a32acd7063619ef211bb18420e31c48",
-        "version": "v1.20261216.1",
-        "sha256": "a4f08b9c10b4eb16b6ee3abe29a425181208e30107753a41c104855b1578bee8",
+        "commit": "12d79f4236ce9115700f348e7fb9dbd31246c6fc",
+        "version": "v1.20261217.1",
+        "sha256": "4673eaae506bfe5e34d9724ac47375ac97a53e5d8d838f7b7d7dbe5be2e82ce3",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-17T02:29:27.895Z",
-      "reviewNote": "Reviewed workerd v1.20261214.1..v1.20261216.1 at a28e38fd..7eef6fae. The cohort contains broad Node/Web API conformance changes, TypeScript retirement of legacy URL/URLPattern/atob/text-encoder implementations, multithreaded runtime work, Durable Object abort/indexing fixes, container memory and port handling, tracing changes, secret build-output support, and two new releases. FortiPi retains exact Miniflare/workerd 5.20261207.1/1.20261207.1, its no-WebSocket-compression mitigation and deployed malformed-frame proof. The newer cohort is unaged and not adopted. SAFE_RETAIN only for the existing lock; any adoption requires coherent Wrangler/Miniflare/workerd attestation plus exact-candidate durable, container, URL, stream, WebSocket, tracing and provider deployment qualification."
+      "reviewedAt": "2026-12-18T08:36:14.405Z",
+      "reviewNote": "Reviewed workerd v1.20261216.1..v1.20261217.1 (7eef6fae..12d79f42): 38 commits add experimental UDP, fix socket/WebSocket close races, change node:fs symlink traversal, DO/RPC exception and entrypoint internals, pending-stream/SQLite GC, autogated Rust compression, and standalone multithreaded/cgroup sizing. No disclosed security fix compels adoption; v1.20261217.1 was not on npm and had no coherent Wrangler/Miniflare cohort at review time. Retain exact Wrangler 4.172.1 / Miniflare 5.20261207.1 / workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN; adoption requires exact-candidate WebSocket malformed-frame, durable recovery/SQLite/RPC, symlink, stream-GC, compression, tracing, container and provider deployment qualification."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -199,16 +199,16 @@
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
       "snapshot": {
-        "commit": "cff245c75d3edaa1f49a7bf036d6289e9848f7c9",
-        "version": "v12.29.0",
-        "sha256": "3ddcba8776dc23993c462f601ed12eb54b5d5371ef24aca7a7d4104a9b605c49",
+        "commit": "10cf4b1edaee08df8578e4fe84a60e9a42dfcd12",
+        "version": "v12.30.1",
+        "sha256": "367a808be15beb4f169fd26c3a8a9d02495e2b2aae412d7c4f5d58cb28d8f7a6",
         "paths": {}
       },
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-11T12:16:15.380Z",
-      "reviewNote": "Reviewed cb96b2d4..cff245c7 across all 47 commits and the official 12.29.0 notes. Movement includes empty-integrity fail-closed handling, interrupted-install state invalidation, private-umask bin modes, denied-build hardlink sharing, v13 integrity layout, frozen/catalog/local-link fixes, crate/rustup/tool downloads and age gating, resolver ranking, workspace publish directories, exclude-prune overlays and pnpr-only OIDC statements. FortiPi retains authenticated native pnpm 12.25.1: its v9 frozen exact locks have nonempty integrities; it uses no catalog, pnpmfile, crate/tool, hoisted-filter or publishConfig.directory surface; and no trustPolicy, trustLockfile, minimumReleaseAge or npm publish/OIDC fix compels adoption. The new wrapper/native bytes and expanded download/archive/build/hardlink behavior remain unqualified. Private-umask bin handling and interrupted changed-tree recovery are retained limits requiring fresh verified installs or a separately qualified upgrade."
+      "reviewedAt": "2026-12-18T10:41:42.439Z",
+      "reviewNote": "Retain exact pnpm 12.25.1. No semantic change was found in 12.29.0 to 12.30.1 for FortiPi's minimumReleaseAge/strict filtering, trustPolicy: no-downgrade, trustLockfile: false, strict build controls, or current exact parent-scoped overrides. The release otherwise rewrites lockfile candidate verification and changes tool/runtime installs, optional direct-dependency failures, lifecycle/process handling, shims, and native executables. get-pnpm's trusted-credential API targets external installers; the underlying GHSA bootstrap hardening predates 12.25.1, and FortiPi's pinned action/wrapper would not gain that API merely from this pin change. SAFE_RETAIN; requalify lock determinism, release-age/trust policy, lifecycle denial, native identity and all six platforms before adoption."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-18T03:35:23.421Z",
+        "basisReviewedAt": "2026-12-18T12:21:35.749Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 99b4d323: source-head read limit accounting performance, daemon command cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify output limits/truncation, spill custody, path and subject non-disclosure, native process trees, abort/timeout/cleanup, provider auth, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through df1a651: source-head codemode sandbox guidance, Radius OAuth metadata, Chord HostExports validation, read accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, provider auth, code execution and tool boundaries, plugin resolution, output/path/subject non-disclosure, native process trees, abort/cleanup, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
