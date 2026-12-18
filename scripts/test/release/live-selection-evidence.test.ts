@@ -140,6 +140,8 @@ test("release-owned durable resources use stable idempotency identities across r
 test("selection setup failures retain only bounded nonsecret diagnostics", async () => {
   const owned = await ownership();
   owned.body.setupStage = "create-agent";
+  owned.body.setupCase = null;
+  owned.body.setupStep = "enter-stage";
   owned.body.setupFailure = selectionSetupFailure(
     owned.body.setupStage,
     new CoordinatorHttpFailure("createAgent", 507, {
@@ -147,10 +149,14 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
       retryable: false,
       retryAfterMs: 900000,
     }),
+    owned.body.setupCase,
+    owned.body.setupStep,
   );
   assertSelectionOwnership(owned);
   assert.deepEqual(owned.body.setupFailure, {
     stage: "create-agent",
+    case: null,
+    step: "enter-stage",
     category: "coordinator",
     operationId: "createAgent",
     status: 507,
@@ -166,16 +172,24 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
       retryable: false,
       retryAfterMs: null,
     }),
+    owned.body.setupCase,
+    owned.body.setupStep,
   );
   assertSelectionOwnership(owned);
-  owned.body.setupStage = "select-model";
+  owned.body.setupStage = "exercise-routing";
+  owned.body.setupCase = "preferred-a";
+  owned.body.setupStep = "mint-client-role";
   owned.body.setupFailure = selectionSetupFailure(
     owned.body.setupStage,
     new Error("sensitive local detail"),
+    owned.body.setupCase,
+    owned.body.setupStep,
   );
   assertSelectionOwnership(owned);
   assert.deepEqual(owned.body.setupFailure, {
-    stage: "select-model",
+    stage: "exercise-routing",
+    case: "preferred-a",
+    step: "mint-client-role",
     category: "local",
     operationId: null,
     status: null,
@@ -183,8 +197,56 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
     retryable: null,
     retryAfterMs: null,
   });
+  owned.body.setupStep = "verify-task";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  assert.throws(() => assertSelectionOwnership(owned));
+  owned.body.setupStep = "mint-client-role";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  owned.body.setupStep = "expiry-intervention";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  assert.throws(() => assertSelectionOwnership(owned));
+  owned.body.setupStep = "mint-client-role";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  const accessor = new CoordinatorHttpFailure("createAgent", 503, {
+    code: "unavailable",
+    retryable: true,
+    retryAfterMs: 1000,
+  });
+  Object.defineProperty(accessor, "operationId", {
+    get() {
+      throw new Error("sensitive accessor detail");
+    },
+  });
+  assert.equal(selectionSetupFailure("create-agent", accessor).category, "local");
+  const revocable = Proxy.revocable(
+    new CoordinatorHttpFailure("createAgent", 503, {
+      code: "unavailable",
+      retryable: true,
+      retryAfterMs: 1000,
+    }),
+    {},
+  );
+  revocable.revoke();
+  assert.equal(selectionSetupFailure("create-agent", revocable.proxy).category, "local");
   owned.body.setupStage = "complete";
   assert.throws(() => assertSelectionOwnership(owned));
+  const completed = await ownership();
+  completed.body.setupStage = "complete";
+  completed.body.setupCase = null;
+  completed.body.setupStep = null;
+  assert.throws(() => assertSelectionOwnership(completed));
+  const legacy = await ownership();
+  legacy.body.setupStage = "exercise-routing";
+  legacy.body.setupFailure = {
+    stage: "exercise-routing",
+    category: "local",
+    operationId: null,
+    status: null,
+    code: null,
+    retryable: null,
+    retryAfterMs: null,
+  } as NonNullable<SelectionOwnership["body"]["setupFailure"]>;
+  assertSelectionOwnership(legacy);
 });
 
 test("phase configuration waits for the exact propagated deployment projection", async () => {
