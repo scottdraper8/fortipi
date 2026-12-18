@@ -120,11 +120,11 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "912a28620f28cf2447f8c723c3c0bcd5480a36aa",
+        "commit": "1d39ee3688b0a052fe13c66b72107a1c464917ed",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "3eac677ad8a62bf97986f5f5a91d0e1f90feb4068f80eae0da7540942566f80d",
+          "packages/ai": "5674d9d30c5ba1c475f2fb794d0526a69222e1d52fda5256199d2f444d7d6a30",
           "packages/chord": "8700a58554da399dbdeae47837b72f8cf687fe77d05ae932af48a47ac8a5466a",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "e601cb3020d6c4d65d36e1ec0923208d5356e8fe6c4c0a89fb3bd21de91e640c"
+        "sha256": "d5e1e4777a14390a5d60defec027d437400e46493d00f86db4d1c25345695f17"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-18T08:36:14.405Z",
-      "reviewNote": "Reviewed Pi 99b4d323..912a2862 (114 commits). Only packages/chord changed among watched paths: three ERNDL-1887 commits add optional HostExports and thread it through buildFacet/createPlugins/testPlugin/FacetCache so ES imports of missing host-package exports fail plugin builds; CommonJS, dynamic re-exports and unbundleable packages remain unchecked. No watched manifest/version changed (Chord remains source-head 1.10.0), and FortiPi direct imports use Chord 1.6.0 context helpers and a SQLite executor type, not plugin building. Retain the exact Pi/Chord 1.6.0 cohort: pi-durable 1.6.0 itself requires Chord/schema/telemetry 1.6.0. SAFE_RETAIN; adoption requires a coherent Pi-family upgrade plus plugin resolution/conditions, build latency, false-positive/false-negative, Worker bundling and durable recovery qualification."
+      "reviewedAt": "2026-12-18T10:48:55.988Z",
+      "reviewNote": "Reviewed Pi 912a2862..1d39ee36 via GitHub API. The sole packages/ai change is an unreleased optional Radius OAuth product string, sent in the browser authorization query and device-authorization form; omission preserves prior requests, while token and refresh handling remain unchanged. Supplied values are public metadata visible to Radius and potentially browser history. Model schemas, streaming, tool calls, errors, credentials, and response-body handling are unchanged. FortiPi imports only Anthropic/OpenAI/OpenAI Codex providers, not Radius. Retain the coherent Pi/Chord 1.6.0 cohort. SAFE_RETAIN."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -199,16 +199,16 @@
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
       "snapshot": {
-        "commit": "cff245c75d3edaa1f49a7bf036d6289e9848f7c9",
-        "version": "v12.29.0",
-        "sha256": "3ddcba8776dc23993c462f601ed12eb54b5d5371ef24aca7a7d4104a9b605c49",
+        "commit": "10cf4b1edaee08df8578e4fe84a60e9a42dfcd12",
+        "version": "v12.30.1",
+        "sha256": "367a808be15beb4f169fd26c3a8a9d02495e2b2aae412d7c4f5d58cb28d8f7a6",
         "paths": {}
       },
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-11T12:16:15.380Z",
-      "reviewNote": "Reviewed cb96b2d4..cff245c7 across all 47 commits and the official 12.29.0 notes. Movement includes empty-integrity fail-closed handling, interrupted-install state invalidation, private-umask bin modes, denied-build hardlink sharing, v13 integrity layout, frozen/catalog/local-link fixes, crate/rustup/tool downloads and age gating, resolver ranking, workspace publish directories, exclude-prune overlays and pnpr-only OIDC statements. FortiPi retains authenticated native pnpm 12.25.1: its v9 frozen exact locks have nonempty integrities; it uses no catalog, pnpmfile, crate/tool, hoisted-filter or publishConfig.directory surface; and no trustPolicy, trustLockfile, minimumReleaseAge or npm publish/OIDC fix compels adoption. The new wrapper/native bytes and expanded download/archive/build/hardlink behavior remain unqualified. Private-umask bin handling and interrupted changed-tree recovery are retained limits requiring fresh verified installs or a separately qualified upgrade."
+      "reviewedAt": "2026-12-18T10:41:42.439Z",
+      "reviewNote": "Retain exact pnpm 12.25.1. No semantic change was found in 12.29.0 to 12.30.1 for FortiPi's minimumReleaseAge/strict filtering, trustPolicy: no-downgrade, trustLockfile: false, strict build controls, or current exact parent-scoped overrides. The release otherwise rewrites lockfile candidate verification and changes tool/runtime installs, optional direct-dependency failures, lifecycle/process handling, shims, and native executables. get-pnpm's trusted-credential API targets external installers; the underlying GHSA bootstrap hardening predates 12.25.1, and FortiPi's pinned action/wrapper would not gain that API merely from this pin change. SAFE_RETAIN; requalify lock determinism, release-age/trust policy, lifecycle denial, native identity and all six platforms before adoption."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-18T08:36:14.405Z",
+        "basisReviewedAt": "2026-12-18T10:48:55.988Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 912a2862: source-head Chord HostExports plugin validation, read limit accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, plugin resolution and latency, output limits, path/subject non-disclosure, native process trees, abort/cleanup, provider auth, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 1d39ee36: source-head Radius OAuth product metadata, Chord HostExports validation, read accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, provider request metadata and auth, plugin resolution, output/path/subject non-disclosure, native process trees, abort/cleanup, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
