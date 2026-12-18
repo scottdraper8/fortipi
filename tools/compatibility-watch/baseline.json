@@ -120,14 +120,14 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "9f191f94fb96ff051744f1c3719da6aba7fb9276",
+        "commit": "99b4d32347b029d0d42c0277724feabe70dcbe44",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "3eac677ad8a62bf97986f5f5a91d0e1f90feb4068f80eae0da7540942566f80d",
           "packages/chord": "4d6f2227f9e54d9408c3282ebde50a324a16f2a1e9d4a99f9a56adcfcb078dbe",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
-          "packages/durable": "c5712de45545a766bc24eda21a2440eedb4b3015d21493e85486230a06c192d6",
+          "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "8f8bba3ff152f6b480dd0bc70bbfc51aede7f3133b4bd9feccc0ea791aa8f4fc",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "e113aa3c7283c6b4fa619d67064722f87b3e3a8bd33687ab422c884c025a2444"
+        "sha256": "9be216c2ec0ffee9ab9248d26951919351a809fe35d28b4e0c4a1efa8c82cde1"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-18T00:37:26.184Z",
-      "reviewNote": "Reviewed Pi 27b0d102..9f191f94. Agent, AI, Chord, codemode, durable, MCP, schema and telemetry remain byte-identical. pi-env adds a daemon-command local execution environment and refactors remote command cleanup so abort, timeout, lost connection and cleanup terminate full process trees, including Windows job objects. Pi TUI improves alphanumeric model fuzzy ranking. FortiPi retains exact Pi/Chord 1.6.0 and its independently qualified executor/process boundaries. SAFE_RETAIN; future adoption requires native process-tree, timeout, callback, spill, path, cleanup and TUI selection qualification."
+      "reviewedAt": "2026-12-18T03:35:23.421Z",
+      "reviewNote": "Reviewed Pi 9f191f94..99b4d323. The only watched change makes source-head read-tool UTF-8 limit accounting linear rather than recounting the accumulated text per chunk; output limits and returned content semantics are unchanged. FortiPi retains exact Pi/Chord 1.6.0 and its independently bounded tool outputs. SAFE_RETAIN; future adoption still requires tool limit, truncation, spill custody, path non-disclosure, process-tree, timeout, recovery and deployed-equivalence qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-18T00:37:26.184Z",
+        "basisReviewedAt": "2026-12-18T03:35:23.421Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 9f191f94: daemon-owned local commands, remote process-tree cleanup and fuzzy model ranking are not adopted. Future adoption must qualify native process trees, abort/timeout/cleanup, callback/spill/path handling, TUI selection, subject non-disclosure, provider auth, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 99b4d323: source-head read limit accounting performance, daemon command cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify output limits/truncation, spill custody, path and subject non-disclosure, native process trees, abort/timeout/cleanup, provider auth, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
