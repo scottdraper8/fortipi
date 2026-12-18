@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "99b4d32347b029d0d42c0277724feabe70dcbe44",
+        "commit": "912a28620f28cf2447f8c723c3c0bcd5480a36aa",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "3eac677ad8a62bf97986f5f5a91d0e1f90feb4068f80eae0da7540942566f80d",
-          "packages/chord": "4d6f2227f9e54d9408c3282ebde50a324a16f2a1e9d4a99f9a56adcfcb078dbe",
+          "packages/chord": "8700a58554da399dbdeae47837b72f8cf687fe77d05ae932af48a47ac8a5466a",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "8f8bba3ff152f6b480dd0bc70bbfc51aede7f3133b4bd9feccc0ea791aa8f4fc",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "9be216c2ec0ffee9ab9248d26951919351a809fe35d28b4e0c4a1efa8c82cde1"
+        "sha256": "e601cb3020d6c4d65d36e1ec0923208d5356e8fe6c4c0a89fb3bd21de91e640c"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-18T03:35:23.421Z",
-      "reviewNote": "Reviewed Pi 9f191f94..99b4d323. The only watched change makes source-head read-tool UTF-8 limit accounting linear rather than recounting the accumulated text per chunk; output limits and returned content semantics are unchanged. FortiPi retains exact Pi/Chord 1.6.0 and its independently bounded tool outputs. SAFE_RETAIN; future adoption still requires tool limit, truncation, spill custody, path non-disclosure, process-tree, timeout, recovery and deployed-equivalence qualification."
+      "reviewedAt": "2026-12-18T08:36:14.405Z",
+      "reviewNote": "Reviewed Pi 99b4d323..912a2862 (114 commits). Only packages/chord changed among watched paths: three ERNDL-1887 commits add optional HostExports and thread it through buildFacet/createPlugins/testPlugin/FacetCache so ES imports of missing host-package exports fail plugin builds; CommonJS, dynamic re-exports and unbundleable packages remain unchecked. No watched manifest/version changed (Chord remains source-head 1.10.0), and FortiPi direct imports use Chord 1.6.0 context helpers and a SQLite executor type, not plugin building. Retain the exact Pi/Chord 1.6.0 cohort: pi-durable 1.6.0 itself requires Chord/schema/telemetry 1.6.0. SAFE_RETAIN; adoption requires a coherent Pi-family upgrade plus plugin resolution/conditions, build latency, false-positive/false-negative, Worker bundling and durable recovery qualification."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -171,16 +171,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "7eef6fae3a32acd7063619ef211bb18420e31c48",
-        "version": "v1.20261216.1",
-        "sha256": "a4f08b9c10b4eb16b6ee3abe29a425181208e30107753a41c104855b1578bee8",
+        "commit": "12d79f4236ce9115700f348e7fb9dbd31246c6fc",
+        "version": "v1.20261217.1",
+        "sha256": "4673eaae506bfe5e34d9724ac47375ac97a53e5d8d838f7b7d7dbe5be2e82ce3",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-17T02:29:27.895Z",
-      "reviewNote": "Reviewed workerd v1.20261214.1..v1.20261216.1 at a28e38fd..7eef6fae. The cohort contains broad Node/Web API conformance changes, TypeScript retirement of legacy URL/URLPattern/atob/text-encoder implementations, multithreaded runtime work, Durable Object abort/indexing fixes, container memory and port handling, tracing changes, secret build-output support, and two new releases. FortiPi retains exact Miniflare/workerd 5.20261207.1/1.20261207.1, its no-WebSocket-compression mitigation and deployed malformed-frame proof. The newer cohort is unaged and not adopted. SAFE_RETAIN only for the existing lock; any adoption requires coherent Wrangler/Miniflare/workerd attestation plus exact-candidate durable, container, URL, stream, WebSocket, tracing and provider deployment qualification."
+      "reviewedAt": "2026-12-18T08:36:14.405Z",
+      "reviewNote": "Reviewed workerd v1.20261216.1..v1.20261217.1 (7eef6fae..12d79f42): 38 commits add experimental UDP, fix socket/WebSocket close races, change node:fs symlink traversal, DO/RPC exception and entrypoint internals, pending-stream/SQLite GC, autogated Rust compression, and standalone multithreaded/cgroup sizing. No disclosed security fix compels adoption; v1.20261217.1 was not on npm and had no coherent Wrangler/Miniflare cohort at review time. Retain exact Wrangler 4.172.1 / Miniflare 5.20261207.1 / workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN; adoption requires exact-candidate WebSocket malformed-frame, durable recovery/SQLite/RPC, symlink, stream-GC, compression, tracing, container and provider deployment qualification."
     },
     "node": {
       "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-18T03:35:23.421Z",
+        "basisReviewedAt": "2026-12-18T08:36:14.405Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 99b4d323: source-head read limit accounting performance, daemon command cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify output limits/truncation, spill custody, path and subject non-disclosure, native process trees, abort/timeout/cleanup, provider auth, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 912a2862: source-head Chord HostExports plugin validation, read limit accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, plugin resolution and latency, output limits, path/subject non-disclosure, native process trees, abort/cleanup, provider auth, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
