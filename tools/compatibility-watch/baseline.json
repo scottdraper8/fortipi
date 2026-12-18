@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "2021eea402e8e2e59fff08c6f2a63e2d5e8f6bcd",
+        "commit": "1ccd3042b2f2aa4dcde94ad4113aff7db13e5d5b",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "126a1b6b133a216e40cc5b2ff5e9338007c27e7850aa4e59258e5fe3670b9b56"
+          "src/content/compatibility-flags": "8cb7b091e2e80b923c954b3ae2818a00aa55726a003afc2aea9bdd89ac8c8e5b"
         },
-        "sha256": "c725e8c44c398169c1da4eaf3da283d75f6903ce5f5e681754259d0a99387a76"
+        "sha256": "511597cf2cbc7ae616fd50a51b658f4dfb4a0b8abc878f50d524a4d8b7b4cc29"
       },
       "pins": {},
-      "reviewedAt": "2026-12-16T22:36:45.359Z",
-      "reviewNote": "Reviewed Cloudflare docs 34a360b..2021eea across the watched compatibility tree. The global_fetch_strictly_public text now precisely states that explicit enablement sends same-zone global fetch through Cloudflare's public front door, while absence sends it directly to the zone origin; service bindings and local workerd are unaffected, and edge private-address blocking always applies. A new Python-only external SDK flag begins 2026-04-21. FortiPi is JavaScript, does not enable global_fetch_strictly_public, and does not use same-zone global fetch for internal authority. Retain compatibility date 2026-11-10 and explicit existing flags; SAFE_RETAIN."
+      "reviewedAt": "2026-12-18T09:41:13.261Z",
+      "reviewNote": "Reviewed Cloudflare docs workers-compatibility 2021eea4..1ccd3042. The two configuration pages are byte-identical; the sole watched change adds websocket_send_usv_string and inverse websocket_send_legacy_string, with automatic enablement on 2027-01-26. The new behavior converts lone UTF-16 surrogates passed to WebSocket.send() to U+FFFD; legacy behavior emits invalid WTF-8 and compliant peers close. pedantic_wpt also implies the new behavior from that date. FortiPi pins 2026-11-10, enables neither new flag nor pedantic_wpt, and its Worker WebSocket text frames are JSON-serialized, so this drift does not alter current behavior. nodejs_compat is unchanged; enable_request_signal remains required because its default date is 2026-11-17; request_signal_passthrough is unchanged and explicit; no_web_socket_compression is unchanged, independent, and remains the required compression mitigation. Retain date and existing flags; SAFE_RETAIN."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
