@@ -120,13 +120,13 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "1d39ee3688b0a052fe13c66b72107a1c464917ed",
+        "commit": "df1a65154930eaae4bdbac88f4218906f9c277b4",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "5674d9d30c5ba1c475f2fb794d0526a69222e1d52fda5256199d2f444d7d6a30",
           "packages/chord": "8700a58554da399dbdeae47837b72f8cf687fe77d05ae932af48a47ac8a5466a",
-          "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
+          "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "8f8bba3ff152f6b480dd0bc70bbfc51aede7f3133b4bd9feccc0ea791aa8f4fc",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "d5e1e4777a14390a5d60defec027d437400e46493d00f86db4d1c25345695f17"
+        "sha256": "ce494c43167e4a95023efff2e2e107d62d56a79c64b30ccadda505a4409cd4f3"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-18T10:48:55.988Z",
-      "reviewNote": "Reviewed Pi 912a2862..1d39ee36 via GitHub API. The sole packages/ai change is an unreleased optional Radius OAuth product string, sent in the browser authorization query and device-authorization form; omission preserves prior requests, while token and refresh handling remain unchanged. Supplied values are public metadata visible to Radius and potentially browser history. Model schemas, streaming, tool calls, errors, credentials, and response-body handling are unchanged. FortiPi imports only Anthropic/OpenAI/OpenAI Codex providers, not Radius. Retain the coherent Pi/Chord 1.6.0 cohort. SAFE_RETAIN."
+      "reviewedAt": "2026-12-18T12:21:35.749Z",
+      "reviewNote": "Reviewed Pi 1d39ee36..df1a651 via GitHub API. In watched packages/codemode, the sole runtime-source change clarifies that scripts lack process/require/fs/fetch/timers and must use tools; the other change is changelog text. This is prompt guidance, not enforcement: execution, sandboxing, limits, path/data exposure, cancellation, and cleanup are unchanged. Retain exact Pi/Chord 1.6.0. SAFE_RETAIN."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-18T10:48:55.988Z",
+        "basisReviewedAt": "2026-12-18T12:21:35.749Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 1d39ee36: source-head Radius OAuth product metadata, Chord HostExports validation, read accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, provider request metadata and auth, plugin resolution, output/path/subject non-disclosure, native process trees, abort/cleanup, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through df1a651: source-head codemode sandbox guidance, Radius OAuth metadata, Chord HostExports validation, read accounting, daemon cleanup, subject projection and TUI ranking are not adopted. Future adoption must qualify coherent package identity, provider auth, code execution and tool boundaries, plugin resolution, output/path/subject non-disclosure, native process trees, abort/cleanup, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
