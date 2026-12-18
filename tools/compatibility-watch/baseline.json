@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "0689d00c9c2fd148b66c6ba0111ef6d2b7518d1f",
+        "commit": "27b0d10296ce7a314d81151e184386e3dd4ba9cf",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "3eac677ad8a62bf97986f5f5a91d0e1f90feb4068f80eae0da7540942566f80d",
           "packages/chord": "4d6f2227f9e54d9408c3282ebde50a324a16f2a1e9d4a99f9a56adcfcb078dbe",
           "packages/codemode": "3d187d8e0de27a2bd64b0d1de31bad377863cf294cd2d91517019ad72c24754b",
-          "packages/durable": "f414b2797542e8fdd31728967d8ddc5713ffddd353f4343a619ee030bc1a58f2",
+          "packages/durable": "c5712de45545a766bc24eda21a2440eedb4b3015d21493e85486230a06c192d6",
           "packages/env": "03e0aee0d131465165f00f227c65ebf384a382b7b9b5af1a128763b95310f504",
           "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
-          "packages/tui": "7537f2185e0f16c32f9621414b95b787bdeecd50cdfc115c0aaa987b349f5793",
+          "packages/tui": "1c3880d6ef2677348c3f4607fbd224d52c4cf85443119b4fb64e3137da6cd6f3",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "4c1843b191d2e8ecc8a0f3fafd5246dc046e7c55a5c3348950ff8678596c10c3"
+        "sha256": "fa45999acc70dda9608ac71bb5c44d16857267656d22284a27afe018d900b1fa"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-17T19:39:59.004Z",
-      "reviewNote": "Reviewed Pi ddac6a1e..0689d00c. Agent, AI, Chord, MCP, schema, telemetry and TUI remain byte-identical. Durable source adds host-configurable read/bash output windows and a default codemode output-token budget; pi-env changes command-name documentation only. FortiPi retains exact Pi/Chord 1.6.0, uses its own bounded public tools and does not adopt the source-head coding-tool defaults. SAFE_RETAIN; future adoption must pin tool/output budgets and requalify spill custody, truncation, codemode and durable recovery boundaries."
+      "reviewedAt": "2026-12-17T23:28:53.657Z",
+      "reviewNote": "Reviewed Pi 0689d00c..fab80652. Agent, AI, Chord, codemode, env, MCP, schema, telemetry and TUI remain byte-identical. Durable now passes successful structured output/details to bounded nested-call subject projection and names image paths in read diagnostics. FortiPi retains exact Pi/Chord 1.6.0 and adopts neither source-head behavior. SAFE_RETAIN; future adoption must verify subject projection cannot disclose sensitive details, image diagnostics stay within path policy, and nested-call replay, storage and recovery remain deterministic."
     },
     "wrangler": {
       "catalogSha256": "0e360bc91300477480cde21836d1fbe07c91a1c6d10727ea4fc01eb57cba9c3f",
@@ -307,7 +307,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-17T19:39:59.004Z",
+        "basisReviewedAt": "2026-12-17T23:28:53.657Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -338,7 +338,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 0689d00c: source-head configurable coding-tool output windows, codemode default output budget and pi-env naming docs are not adopted. Future adoption must explicitly pin output budgets and qualify spill custody, truncation, codemode, provider auth, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through fab80652: successful nested-call outcome projection and image-path diagnostics are not adopted. Future adoption must qualify bounded subject projection/non-disclosure, image path policy, tool/output budgets, spill custody, codemode, provider auth, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
