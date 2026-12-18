@@ -179,7 +179,7 @@ const selectionSetupStages = [
   "complete",
 ] as const;
 export type SelectionSetupStage = (typeof selectionSetupStages)[number];
-const selectionEvidenceCases: readonly SelectionCase[] = [
+export const selectionEvidenceCases: readonly SelectionCase[] = [
   "preferred-a",
   "preferred-b",
   "override-a",

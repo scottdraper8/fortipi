@@ -21,6 +21,7 @@ import {
   assertSelectionAcceptanceData,
   type SelectionAcceptanceData,
   type SelectionCaseProof,
+  selectionEvidenceCases,
   selectionTarget,
 } from "../../scripts/live-selection-evidence.ts";
 import { type DeploymentIdentity, sha256 } from "../../scripts/verify-release-gates.ts";
@@ -31,7 +32,7 @@ import {
   readSelectionEvidenceData,
 } from "./evidence.ts";
 import { deviceSeedBytes } from "./live-device.ts";
-import { parseSelectionExport, selectionAttempt, selectionCases } from "./live-selection-tools.ts";
+import { parseSelectionExport, selectionAttempt } from "./live-selection-tools.ts";
 import { argumentsFor } from "./run-evidence.ts";
 
 async function metadataFixture(): Promise<{
@@ -131,7 +132,7 @@ async function selectionFixture(): Promise<{
     binding: structuredClone(device.initial.seed.workspace.binding),
     files: [device.initial.seed.workspace.files.find((file) => file.path === "notes.txt")!],
   };
-  const cases: SelectionCaseProof[] = selectionCases.map((name, index) => {
+  const cases: SelectionCaseProof[] = selectionEvidenceCases.map((name, index) => {
     const positive = index < 3,
       selected = targets[name === "preferred-b" ? 1 : 0]!,
       ranked = index === 0 ? ids : [...ids].reverse();
@@ -353,7 +354,7 @@ async function selectionFixture(): Promise<{
     "writer",
     "peer-a",
     "peer-b",
-    ...selectionCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
+    ...selectionEvidenceCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
   ];
   const history = {
     schemaVersion: 1 as const,
