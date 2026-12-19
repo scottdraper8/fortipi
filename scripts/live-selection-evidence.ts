@@ -218,6 +218,29 @@ const selectionSetupSteps = [
   "verify-final-workspace",
 ] as const;
 export type SelectionSetupStep = (typeof selectionSetupSteps)[number];
+const selectionJournalSteps = [
+  "validate",
+  "sanitize",
+  "clone",
+  "persist",
+  "persist-custody",
+  "persist-ownership",
+] as const;
+export type SelectionJournalStep = (typeof selectionJournalSteps)[number];
+const selectionJournalCodes = [
+  "ERR_ASSERTION",
+  "DataCloneError",
+  "EACCES",
+  "EBUSY",
+  "EIO",
+  "EMFILE",
+  "ENFILE",
+  "ENOENT",
+  "ENOSPC",
+  "EPERM",
+] as const;
+export type SelectionJournalCode = (typeof selectionJournalCodes)[number];
+const domExceptionName = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")?.get;
 const selectionVerificationSteps: readonly SelectionSetupStep[] = [
   "verify-client-roles",
   "verify-task",
@@ -284,6 +307,8 @@ export interface SelectionSetupFailure {
   code: string | null;
   retryable: boolean | null;
   retryAfterMs: number | null;
+  journalStep?: SelectionJournalStep | null;
+  journalCode?: SelectionJournalCode | null;
 }
 export interface SelectionOwnership {
   schemaVersion: 1;
@@ -627,7 +652,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     const setupFailure = rawObject(
       body.setupFailure,
       ["stage", "category", "operationId", "status", "code", "retryable", "retryAfterMs"],
-      ["case", "step"],
+      ["case", "step", "journalStep", "journalCode"],
     );
     assert.ok(selectionSetupStages.includes(setupFailure.stage as SelectionSetupStage));
     const hasFailureCase = Object.hasOwn(setupFailure, "case"),
@@ -660,6 +685,18 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     );
     assert.ok(setupFailure.retryable === null || typeof setupFailure.retryable === "boolean");
     assert.ok(
+      setupFailure.journalStep === undefined ||
+        setupFailure.journalStep === null ||
+        selectionJournalSteps.includes(setupFailure.journalStep as SelectionJournalStep),
+    );
+    assert.ok(
+      setupFailure.journalCode === undefined ||
+        setupFailure.journalCode === null ||
+        selectionJournalCodes.includes(setupFailure.journalCode as SelectionJournalCode),
+    );
+    if (setupFailure.journalCode !== undefined && setupFailure.journalCode !== null)
+      assert.ok(setupFailure.journalStep !== undefined && setupFailure.journalStep !== null);
+    assert.ok(
       setupFailure.retryAfterMs === null ||
         (Number.isSafeInteger(setupFailure.retryAfterMs) &&
           (setupFailure.retryAfterMs as number) >= 0 &&
@@ -674,6 +711,8 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     } else {
       assert.notEqual(setupFailure.operationId, null);
       assert.notEqual(setupFailure.status, null);
+      assert.ok(setupFailure.journalStep === undefined || setupFailure.journalStep === null);
+      assert.ok(setupFailure.journalCode === undefined || setupFailure.journalCode === null);
     }
   }
   if (body.setupAttempts !== undefined) {
@@ -847,6 +886,62 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     if (stage.receipt) wire("CommitReceipt", stage.receipt);
   }
 }
+class SelectionJournalError extends Error {
+  readonly journalStep: SelectionJournalStep;
+  readonly journalCode: SelectionJournalCode | null;
+  constructor(journalStep: SelectionJournalStep, journalCode: SelectionJournalCode | null) {
+    super("Selection journal operation unavailable");
+    this.name = "SelectionJournalError";
+    this.journalStep = journalStep;
+    this.journalCode = journalCode;
+  }
+}
+function selectionJournalCode(error: unknown): SelectionJournalCode | null {
+  if (!error || (typeof error !== "object" && typeof error !== "function")) return null;
+  try {
+    if (utilTypes.isProxy(error)) return null;
+    const fields = Object.getOwnPropertyDescriptors(error),
+      code = fields.code && Object.hasOwn(fields.code, "value") ? fields.code.value : undefined,
+      ownName = fields.name && Object.hasOwn(fields.name, "value") ? fields.name.value : undefined,
+      brandedName =
+        error instanceof DOMException && domExceptionName
+          ? Reflect.apply(domExceptionName, error, [])
+          : undefined,
+      name = typeof ownName === "string" ? ownName : brandedName,
+      value = typeof code === "string" ? code : name === "DataCloneError" ? name : undefined;
+    return typeof value === "string" &&
+      selectionJournalCodes.includes(value as SelectionJournalCode)
+      ? (value as SelectionJournalCode)
+      : null;
+  } catch {
+    return null;
+  }
+}
+function selectionJournalError(step: SelectionJournalStep, error: unknown) {
+  try {
+    if (
+      error &&
+      (typeof error === "object" || typeof error === "function") &&
+      !utilTypes.isProxy(error) &&
+      error instanceof SelectionJournalError
+    )
+      return error;
+  } catch {
+    // Unsafe exception objects retain only the bounded outer journal step.
+  }
+  return new SelectionJournalError(step, selectionJournalCode(error));
+}
+function journalSetupFailure(error: unknown): {
+  journalStep: SelectionJournalStep;
+  journalCode: SelectionJournalCode | null;
+} | null {
+  try {
+    if (utilTypes.isProxy(error) || !(error instanceof SelectionJournalError)) return null;
+    return { journalStep: error.journalStep, journalCode: error.journalCode };
+  } catch {
+    return null;
+  }
+}
 export class SelectionJournal {
   readonly tokens: string[] = [];
   readonly custody: Record<string, LiveDeviceCustodyEnvelope> = {};
@@ -858,22 +953,53 @@ export class SelectionJournal {
     ownership: SelectionOwnership,
     custody: Record<string, LiveDeviceCustodyEnvelope>,
   ) => Promise<void>;
+  readonly reportFailure: ((error: unknown) => Promise<void>) | undefined;
   constructor(
     ownership: SelectionOwnership,
     roles: RoleContext,
     key: string,
     persist: SelectionJournal["persist"],
+    reportFailure?: SelectionJournal["reportFailure"],
   ) {
     this.ownership = ownership;
     this.roles = roles;
     this.key = key;
     this.persist = persist;
+    this.reportFailure = reportFailure;
+  }
+  private async fail(step: SelectionJournalStep, error: unknown): Promise<never> {
+    const failure = selectionJournalError(step, error);
+    try {
+      await this.reportFailure?.(failure);
+    } catch {
+      // Diagnostic persistence must not replace the journal failure.
+    }
+    throw failure;
   }
   async save() {
     this.ownership.checkedAt = new Date().toISOString();
-    assertSelectionOwnership(this.ownership);
-    this.roles.assertSanitized(this.ownership, this.tokens);
-    await this.persist(structuredClone(this.ownership), structuredClone(this.custody));
+    try {
+      assertSelectionOwnership(this.ownership);
+    } catch (error) {
+      return this.fail("validate", error);
+    }
+    try {
+      this.roles.assertSanitized(this.ownership, this.tokens);
+    } catch (error) {
+      return this.fail("sanitize", error);
+    }
+    let ownership: SelectionOwnership, custody: Record<string, LiveDeviceCustodyEnvelope>;
+    try {
+      ownership = structuredClone(this.ownership);
+      custody = structuredClone(this.custody);
+    } catch (error) {
+      return this.fail("clone", error);
+    }
+    try {
+      await this.persist(ownership, custody);
+    } catch (error) {
+      return this.fail("persist", error);
+    }
   }
   frame(role: SelectionOwnedRole): LiveDeviceCustodyFrame {
     const deployment = this.ownership.body.issuanceDeployment;
@@ -1474,19 +1600,24 @@ export function selectionSetupFailure(
   step?: SelectionSetupStep | null,
 ): SelectionSetupFailure {
   const coordinator = coordinatorSetupFailure(error),
+    journal = journalSetupFailure(error),
     setupStep = step === undefined && setupCase === null ? "enter-stage" : (step ?? null);
   return {
     stage,
     case: setupCase,
     step: setupStep,
-    ...(coordinator ?? {
-      category: "local" as const,
-      operationId: null,
-      status: null,
-      code: null,
-      retryable: null,
-      retryAfterMs: null,
-    }),
+    ...(coordinator
+      ? { ...coordinator, journalStep: null, journalCode: null }
+      : {
+          category: "local" as const,
+          operationId: null,
+          status: null,
+          code: null,
+          retryable: null,
+          retryAfterMs: null,
+          journalStep: journal?.journalStep ?? null,
+          journalCode: journal?.journalCode ?? null,
+        }),
   };
 }
 async function preparePhase(
@@ -1556,27 +1687,63 @@ export async function operateSelection(input: {
     declared = object(object(state.target.operator).deployment),
     key = adminKey();
   const roles = new RoleContext(string(declared.origin), key);
-  const journal = new SelectionJournal(owned, roles, key, async (ownership, custody) => {
-    await saveJson(
-      resolve(input.directory, "custody/selection-custody.json"),
-      {
-        schemaVersion: 1,
-        sourceCommit: ownership.sourceCommit,
-        candidateSha256: ownership.candidateSha256,
-        scope: ownership.scope,
-        producer: ownership.producer,
-        jobId: ownership.jobId,
-        checkedAt: ownership.checkedAt,
-        body: { roles: custody },
-      },
-      false,
-    );
-    await saveJson(
-      resolve(input.directory, "ownership/selection-ownership.json"),
-      ownership,
-      false,
-    );
-  });
+  const journal = new SelectionJournal(
+    owned,
+    roles,
+    key,
+    async (ownership, custody) => {
+      try {
+        await saveJson(
+          resolve(input.directory, "custody/selection-custody.json"),
+          {
+            schemaVersion: 1,
+            sourceCommit: ownership.sourceCommit,
+            candidateSha256: ownership.candidateSha256,
+            scope: ownership.scope,
+            producer: ownership.producer,
+            jobId: ownership.jobId,
+            checkedAt: ownership.checkedAt,
+            body: { roles: custody },
+          },
+          false,
+        );
+      } catch (error) {
+        throw selectionJournalError("persist-custody", error);
+      }
+      try {
+        await saveJson(
+          resolve(input.directory, "ownership/selection-ownership.json"),
+          ownership,
+          false,
+        );
+      } catch (error) {
+        throw selectionJournalError("persist-ownership", error);
+      }
+    },
+    async (error) => {
+      const failure = selectionSetupFailure(
+        owned.body.setupStage ?? "phase-a-rollout",
+        error,
+        owned.body.setupCase ?? null,
+        owned.body.setupStep,
+      );
+      process.stderr.write(`Selection journal failure ${canonicalJson(failure)}\n`);
+      await saveJson(
+        resolve(input.directory, "diagnostic/selection-journal-failure.json"),
+        {
+          schemaVersion: 1,
+          sourceCommit: owned.sourceCommit,
+          candidateSha256: owned.candidateSha256,
+          scope: owned.scope,
+          producer: owned.producer,
+          jobId: owned.jobId,
+          checkedAt: owned.checkedAt,
+          body: failure,
+        },
+        false,
+      );
+    },
+  );
   // Both empty custody and ownership survive a failure before the first rollout.
   await journal.save();
   function markSetupProgress(

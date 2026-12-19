@@ -268,6 +268,13 @@ jobs:
           path: ${{ runner.temp }}/selection/ownership
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && fromJSON(inputs.target).backend == 'free'
+        with:
+          name: selection-diagnostic-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/selection/diagnostic
+          if-no-files-found: ignore
+          retention-days: 30
   live-device-a:
     needs: initial-installed-deployment
     runs-on: ubuntu-24.04
