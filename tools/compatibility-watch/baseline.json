@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "6ba493e2fc1d912c9397c8aa5fd0e734d7d86f85",
+        "commit": "8844a0ec0da8250bfb4279b013ffc7ed3fbcf23a",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "e740db5e19ffc0944fbe417d902a51129ce15a5aab9c5738b7ed27fffe0ccc2c",
-          "packages/chord": "33b374e4ae73553340697a361a7597ddb75e1b749058e38d5a9f6b1f28756c8f",
+          "packages/ai": "1cde29bd1cd42ee3c720e8055c22601c914d262d66817215d9a1af39488e7be6",
+          "packages/chord": "0e25889afef6742f30e9659472f49f1ee102642387d42ebcf98943b6d6de6418",
           "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "0473bbfa95441a93cc68155bc857371e0453acd46e6b1919925a58041030d7d7",
-          "packages/mcp": "b51dc259ed7ed25ddb8d011d16dd4eafd66cc40f71bcb16e5d390c0b918fc1c5",
+          "packages/mcp": "13cdccdcaf572f4aed71b211a052eddd1d859ae26cbeadf6718d1406158a49b8",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "6c40bcc8a4795775ba22866c49a8a6daab3585662af75a7480a8e898cb0ede00"
+        "sha256": "307c681449317ce02529b0b99c1206ef72486c0893dc561d8654f9502ac0ad43"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-19T00:56:05.611Z",
-      "reviewNote": "Reviewed Pi df1a651..6ba493e. Watched movement is confined to packages/ai, packages/chord and packages/env; durable, agent, codemode, schema, telemetry, MCP and TUI are unchanged. AI adds Google/Gemini catalog and tool-call compatibility metadata outside FortiPi providers. Chord adds lazy immutable-schema fingerprints, Brotli Node assets, future WebSurface signatures, and a fail-closed esbuild-metafile fast path for facet import validation that falls back to prior per-import checks on policy faults, symlinks, non-files or build failures. FortiPi uses only unchanged Chord context/SQLite paths. Env installer/Radius changes are not consumed. Exact Pi/Chord 1.6.0 remains installed. SAFE_RETAIN; future adoption requires coherent attested packages and Chord facet/provider qualification."
+      "reviewedAt": "2026-12-19T02:13:36.842Z",
+      "reviewNote": "Reviewed Pi df1a651..8844a0e. Durable and agent remain byte-identical. AI movement is OpenRouter test-only. Chord adds opt-in V8 code-cache and loaded-module namespace optimizations, while future adoption changes schema objects to identity-retained lazy validation with immutable-schema assumptions and later error timing. FortiPi uses unchanged Chord context/SQLite surfaces and no plugin/cache path. MCP replaces an ESM node:http import with createRequire to avoid lazy Undici/WebSocket facade side effects; FortiPi does not install pi-mcp. Exact Pi/Chord 1.6.0 remains installed. SAFE_RETAIN; future adoption must qualify lazy schema timing/immutability, plugin cache integrity and provider behavior."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -308,7 +308,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-19T00:56:05.611Z",
+        "basisReviewedAt": "2026-12-19T02:13:36.842Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -339,7 +339,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 6ba493e: Google/Gemini metadata, Chord lazy fingerprints/Brotli/WebSurface and facet-builder validation changes, and pi-env installer/Radius changes are not adopted; durable and agent are unchanged. Future adoption must qualify coherent package identity, provider auth, Chord surfaces/import policy, code/tool boundaries, native process trees, abort/cleanup, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 8844a0e: Google/OpenRouter metadata, Chord lazy schema identity/validation, code cache, loaded-module and WebSurface changes, pi-mcp node:http loading and pi-env installer/Radius changes are not adopted; durable and agent are unchanged. Future adoption must qualify coherent package identity, provider auth, schema timing/immutability, Chord plugin/cache surfaces, code/tool boundaries, native process trees, abort/cleanup, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
