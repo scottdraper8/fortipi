@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "8844a0ec0da8250bfb4279b013ffc7ed3fbcf23a",
+        "commit": "d88ca8666c090a4d4983f64393b4305d44c34c25",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
           "packages/ai": "1cde29bd1cd42ee3c720e8055c22601c914d262d66817215d9a1af39488e7be6",
-          "packages/chord": "0e25889afef6742f30e9659472f49f1ee102642387d42ebcf98943b6d6de6418",
+          "packages/chord": "968e81a1cc0f915ae3798a6220e006cf8d4b867430d3df82d817e89a8cc0e1d6",
           "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "0473bbfa95441a93cc68155bc857371e0453acd46e6b1919925a58041030d7d7",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "307c681449317ce02529b0b99c1206ef72486c0893dc561d8654f9502ac0ad43"
+        "sha256": "ef7cf6453bfcc5289f40a339061176f6a2c9124bd794887301c3638ff6fd3d87"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-19T02:13:36.842Z",
-      "reviewNote": "Reviewed Pi df1a651..8844a0e. Durable and agent remain byte-identical. AI movement is OpenRouter test-only. Chord adds opt-in V8 code-cache and loaded-module namespace optimizations, while future adoption changes schema objects to identity-retained lazy validation with immutable-schema assumptions and later error timing. FortiPi uses unchanged Chord context/SQLite surfaces and no plugin/cache path. MCP replaces an ESM node:http import with createRequire to avoid lazy Undici/WebSocket facade side effects; FortiPi does not install pi-mcp. Exact Pi/Chord 1.6.0 remains installed. SAFE_RETAIN; future adoption must qualify lazy schema timing/immutability, plugin cache integrity and provider behavior."
+      "reviewedAt": "2026-12-19T15:24:14.137Z",
+      "reviewNote": "Reviewed Pi 8844a0e..d88ca866. Only watched packages/chord changed; durable, agent, AI, codemode, schema, telemetry, MCP, env and TUI remain byte-identical. Chord adds the read-only Node WebSurface pagePosition API and lazy source-map bookkeeping to map browser stack frames back to plugin sources. FortiPi production imports only @earendil-works/chord/context and type-only @earendil-works/chord/sqlite, with no Chord root, Node-surface or WebSurface imports. Exact Pi/Chord 1.6.0 remains installed. SAFE_RETAIN; future adoption must qualify coherent attested package identity, source-map correctness and non-disclosure, malformed-coordinate handling, retained-set bounds, lifecycle, storage, recovery and deployed equivalence."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -308,7 +308,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-19T02:13:36.842Z",
+        "basisReviewedAt": "2026-12-19T15:24:14.137Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -339,7 +339,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through 8844a0e: Google/OpenRouter metadata, Chord lazy schema identity/validation, code cache, loaded-module and WebSurface changes, pi-mcp node:http loading and pi-env installer/Radius changes are not adopted; durable and agent are unchanged. Future adoption must qualify coherent package identity, provider auth, schema timing/immutability, Chord plugin/cache surfaces, code/tool boundaries, native process trees, abort/cleanup, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through d88ca866: the incremental drift adds only unimported Chord Node WebSurface source-position mapping; prior unadopted provider, lazy-schema, plugin/cache, loaded-module and WebSurface changes remain outside the pin. This does not accept the 1.10.0 npm cohort. Future adoption requires coherent package identity and provenance plus provider auth, schema timing/immutability, source-map correctness and non-disclosure, malformed-coordinate handling, bounded retained-set CPU/memory, lifecycle, abort/cleanup, storage, recovery and deployed equivalence."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
