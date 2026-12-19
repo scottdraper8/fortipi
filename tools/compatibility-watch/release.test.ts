@@ -40,7 +40,12 @@ test("real watched Wrangler feature drift remains an alert while installed asses
         ? { object: { type: "commit", sha: commit } }
         : path.includes("package.json?")
           ? fixture.captures[commit].manifest
-          : fixture.captures[commit].directory,
+          : path.includes("contents/packages/autoconfig?")
+            ? fixture.captures[commit].directory.map((item: { path: string }) => ({
+                ...item,
+                path: item.path.replace("packages/wrangler", "packages/autoconfig"),
+              }))
+            : fixture.captures[commit].directory,
     )(wrangler);
   const old = await observe(fixture.old),
     future = await observe(fixture.next);
