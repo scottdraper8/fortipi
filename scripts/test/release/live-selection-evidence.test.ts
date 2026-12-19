@@ -170,6 +170,8 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
     code: "quota_exceeded",
     retryable: false,
     retryAfterMs: null,
+    journalStep: null,
+    journalCode: null,
   });
   owned.body.setupStage = "create-conversations";
   owned.body.setupFailure = selectionSetupFailure(
@@ -203,6 +205,8 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
     code: null,
     retryable: null,
     retryAfterMs: null,
+    journalStep: null,
+    journalCode: null,
   });
   owned.body.setupStep = "verify-task";
   owned.body.setupFailure.step = owned.body.setupStep;
@@ -273,15 +277,34 @@ test("cleanup effects require a durably persisted intent", async () => {
       new RoleContext("https://fortipi.example.workers.dev", admin),
       admin,
       async () => {
-        throw new Error("persistence unavailable");
+        throw Object.assign(new Error("persistence unavailable"), { code: "ENOSPC" });
       },
     );
-  let effectStarted = false;
-  await assert.rejects(
-    withPersistedSelectionCleanupIntent(failedJournal, false, async () => {
+  let effectStarted = false,
+    persistenceFailure: unknown;
+  try {
+    await withPersistedSelectionCleanupIntent(failedJournal, false, async () => {
       effectStarted = true;
-    }),
-    /persistence unavailable/,
+    });
+  } catch (error) {
+    persistenceFailure = error;
+  }
+  assert.ok(persistenceFailure);
+  assert.deepEqual(
+    selectionSetupFailure("exercise-routing", persistenceFailure, null, "enter-stage"),
+    {
+      stage: "exercise-routing",
+      case: null,
+      step: "enter-stage",
+      category: "local",
+      operationId: null,
+      status: null,
+      code: null,
+      retryable: null,
+      retryAfterMs: null,
+      journalStep: "persist",
+      journalCode: "ENOSPC",
+    },
   );
   assert.equal(effectStarted, false);
   assert.deepEqual(failed, beforeFailedIntent);
@@ -309,6 +332,59 @@ test("cleanup effects require a durably persisted intent", async () => {
     }),
   );
   assert.equal(cleanupCalls, 0);
+
+  let reportedCloneFailure: unknown;
+  const cloneOwnership = await ownership(),
+    cloneJournal = new SelectionJournal(
+      cloneOwnership,
+      new RoleContext("https://fortipi.example.workers.dev", admin),
+      admin,
+      async () => {},
+      async (error) => {
+        reportedCloneFailure = error;
+        throw new Error("diagnostic persistence unavailable");
+      },
+    );
+  (cloneJournal.custody as unknown as Record<string, unknown>).uncloneable = () => {};
+  let cloneFailure: unknown;
+  try {
+    await cloneJournal.save();
+  } catch (error) {
+    cloneFailure = error;
+  }
+  assert.ok(cloneFailure);
+  const cloneDiagnostic = selectionSetupFailure("create-agent", cloneFailure);
+  assert.equal(cloneFailure, reportedCloneFailure);
+  assert.equal(cloneDiagnostic.journalStep, "clone");
+  assert.equal(cloneDiagnostic.journalCode, "DataCloneError");
+
+  let accessorReads = 0;
+  const shadowed = new DOMException("sensitive detail", "DataCloneError");
+  Object.defineProperty(shadowed, "name", {
+    get() {
+      accessorReads++;
+      throw new Error("shadowed accessor must not run");
+    },
+  });
+  const accessorJournal = new SelectionJournal(
+    await ownership(),
+    new RoleContext("https://fortipi.example.workers.dev", admin),
+    admin,
+    async () => {
+      throw shadowed;
+    },
+  );
+  let accessorFailure: unknown;
+  try {
+    await accessorJournal.save();
+  } catch (error) {
+    accessorFailure = error;
+  }
+  assert.ok(accessorFailure);
+  const accessorDiagnostic = selectionSetupFailure("create-agent", accessorFailure);
+  assert.equal(accessorDiagnostic.journalStep, "persist");
+  assert.equal(accessorDiagnostic.journalCode, "DataCloneError");
+  assert.equal(accessorReads, 0);
 
   const entered = await ownership();
   let persisted = false;
