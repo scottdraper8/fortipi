@@ -188,7 +188,7 @@ export const sources: Source[] = [
     id: "wrangler",
     repo: "cloudflare/workers-sdk",
     ref: "main",
-    paths: ["packages/wrangler", "packages/wrangler/package.json"],
+    paths: ["packages/wrangler", "packages/wrangler/package.json", "packages/autoconfig"],
     manifest: { path: "packages/wrangler/package.json", name: "wrangler" },
     pins: [
       pin(worker, "devDependencies", "wrangler"),
