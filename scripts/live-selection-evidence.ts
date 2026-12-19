@@ -311,6 +311,7 @@ export interface SelectionOwnership {
     setupCase?: SelectionCase | null;
     setupStep?: SelectionSetupStep | null;
     setupFailure?: SelectionSetupFailure;
+    cleanupIntentAt?: string;
     phases: {
       phase: "a" | "b" | "f";
       target: TargetDescriptor;
@@ -355,6 +356,7 @@ export interface SelectionCleanup {
 }
 function assertCompletedSelection(body: SelectionOwnership["body"]) {
   assert.ok(body.agentId && body.workspaceId);
+  assert.ok(body.cleanupIntentAt && !Number.isNaN(Date.parse(body.cleanupIntentAt)));
   for (const name of selectionCases) assert.ok(body.conversations[name]);
   assertDeployment(body.issuanceDeployment);
   assert.ok(body.cleanup);
@@ -563,6 +565,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "setupCase",
       "setupStep",
       "setupFailure",
+      "cleanupIntentAt",
     ],
   );
   assertTarget(body.reviewedTarget);
@@ -611,6 +614,11 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
     assert.equal(body.setupCase, undefined);
     assert.equal(body.setupStep, undefined);
   }
+  if (body.cleanupIntentAt !== undefined)
+    assert.ok(
+      typeof body.cleanupIntentAt === "string" && !Number.isNaN(Date.parse(body.cleanupIntentAt)),
+    );
+  if (body.cleanup !== undefined) assert.ok(body.cleanupIntentAt);
   if (body.setupStage === "complete") {
     assert.equal(body.setupFailure, undefined);
     assertCompletedSelection(body as unknown as SelectionOwnership["body"]);
@@ -928,6 +936,49 @@ export class SelectionJournal {
   }
 }
 
+export function assertSelectionCleanupIntent(ownership: SelectionOwnership) {
+  assert.ok(
+    ownership.body.cleanupIntentAt && !Number.isNaN(Date.parse(ownership.body.cleanupIntentAt)),
+    failure,
+  );
+}
+
+export async function withPersistedSelectionCleanupIntent<T>(
+  journal: SelectionJournal,
+  enterCleanupStage: boolean,
+  effect: () => Promise<T>,
+): Promise<T> {
+  const body = journal.ownership.body,
+    previous = {
+      checkedAt: journal.ownership.checkedAt,
+      cleanupIntentAt: body.cleanupIntentAt,
+      setupStage: body.setupStage,
+      setupCase: body.setupCase,
+      setupStep: body.setupStep,
+    };
+  if (enterCleanupStage) {
+    body.setupStage = "cleanup";
+    body.setupCase = null;
+    body.setupStep = "enter-stage";
+  }
+  body.cleanupIntentAt = new Date().toISOString();
+  try {
+    await journal.save();
+  } catch (error) {
+    journal.ownership.checkedAt = previous.checkedAt;
+    if (previous.cleanupIntentAt === undefined) delete body.cleanupIntentAt;
+    else body.cleanupIntentAt = previous.cleanupIntentAt;
+    if (previous.setupStage === undefined) delete body.setupStage;
+    else body.setupStage = previous.setupStage;
+    if (previous.setupCase === undefined) delete body.setupCase;
+    else body.setupCase = previous.setupCase;
+    if (previous.setupStep === undefined) delete body.setupStep;
+    else body.setupStep = previous.setupStep;
+    throw error;
+  }
+  return effect();
+}
+
 /** Save original send coordinates before requesting admission, then its actual
  * receipt before waiting for approval. Unknown replies are never resent. */
 export async function sendSelectionTurn(
@@ -971,6 +1022,7 @@ export async function cleanupSelectionResources(input: {
   settleStage: (stage: SelectionStage) => Promise<void>;
 }): Promise<SelectionCleanup> {
   assertSelectionOwnership(input.ownership);
+  assertSelectionCleanupIntent(input.ownership);
   const body = input.ownership.body;
   const final =
     body.mode === "verify-existing" ? body.issuanceDeployment : body.phases[2]?.deployment;
@@ -1592,10 +1644,47 @@ export async function operateSelection(input: {
         // The original verification failure remains authoritative.
       }
     } finally {
-      if (!primaryFailure)
-        try {
-          await setSetupStage("cleanup");
-        } catch (error) {
+      try {
+        await withPersistedSelectionCleanupIntent(journal, !primaryFailure, async () => {
+          try {
+            owned.body.cleanup = await cleanupSelectionResources({
+              ownership: owned,
+              roles,
+              settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
+            });
+            assert.equal(owned.body.cleanup.state, "complete");
+          } catch (error) {
+            if (!primaryFailure) {
+              primaryFailure = { error };
+              owned.body.setupFailure = selectionSetupFailure(
+                "cleanup",
+                error,
+                null,
+                "enter-stage",
+              );
+            }
+          }
+          try {
+            await journal.save();
+          } catch (error) {
+            if (!primaryFailure) {
+              primaryFailure = { error };
+              owned.body.setupFailure = selectionSetupFailure(
+                "cleanup",
+                error,
+                null,
+                "enter-stage",
+              );
+              try {
+                await journal.save();
+              } catch {
+                // The original cleanup persistence failure remains authoritative.
+              }
+            }
+          }
+        });
+      } catch (error) {
+        if (!primaryFailure) {
           primaryFailure = { error };
           markSetupProgress("cleanup", null, "enter-stage");
           owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
@@ -1603,31 +1692,6 @@ export async function operateSelection(input: {
             await journal.save();
           } catch {
             // The original cleanup-entry persistence failure remains authoritative.
-          }
-        }
-      try {
-        owned.body.cleanup = await cleanupSelectionResources({
-          ownership: owned,
-          roles,
-          settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
-        });
-        assert.equal(owned.body.cleanup.state, "complete");
-      } catch (error) {
-        if (!primaryFailure) {
-          primaryFailure = { error };
-          owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
-        }
-      }
-      try {
-        await journal.save();
-      } catch (error) {
-        if (!primaryFailure) {
-          primaryFailure = { error };
-          owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
-          try {
-            await journal.save();
-          } catch {
-            // The original cleanup persistence failure remains authoritative.
           }
         }
       }
@@ -1897,10 +1961,49 @@ export async function operateSelection(input: {
       // The original selection failure remains authoritative.
     }
   } finally {
-    if (!primaryFailure)
-      try {
-        await setSetupStage("cleanup");
-      } catch (error) {
+    try {
+      await withPersistedSelectionCleanupIntent(journal, !primaryFailure, async () => {
+        const closure = await Promise.allSettled(peers.map((peer) => peer.close()));
+        owned.body.nativeClosure = closure.every((row) => row.status === "fulfilled")
+          ? "closed"
+          : "unknown";
+        try {
+          await journal.save();
+        } catch (error) {
+          if (!primaryFailure) {
+            primaryFailure = { error };
+            owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+          }
+        }
+        try {
+          owned.body.cleanup = await cleanupSelectionResources({
+            ownership: owned,
+            roles,
+            settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
+          });
+          assert.equal(owned.body.cleanup.state, "complete");
+        } catch (error) {
+          if (!primaryFailure) {
+            primaryFailure = { error };
+            owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+          }
+        }
+        try {
+          await journal.save();
+        } catch (error) {
+          if (!primaryFailure) {
+            primaryFailure = { error };
+            owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
+            try {
+              await journal.save();
+            } catch {
+              // The original cleanup persistence failure remains authoritative.
+            }
+          }
+        }
+      });
+    } catch (error) {
+      if (!primaryFailure) {
         primaryFailure = { error };
         markSetupProgress("cleanup", null, "enter-stage");
         owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
@@ -1908,43 +2011,6 @@ export async function operateSelection(input: {
           await journal.save();
         } catch {
           // The original cleanup-entry persistence failure remains authoritative.
-        }
-      }
-    const closure = await Promise.allSettled(peers.map((peer) => peer.close()));
-    owned.body.nativeClosure = closure.every((row) => row.status === "fulfilled")
-      ? "closed"
-      : "unknown";
-    try {
-      await journal.save();
-    } catch (error) {
-      if (!primaryFailure) {
-        primaryFailure = { error };
-        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
-      }
-    }
-    try {
-      owned.body.cleanup = await cleanupSelectionResources({
-        ownership: owned,
-        roles,
-        settleStage: (stage) => settleOwnedStage(journal, state.installed, stage),
-      });
-      assert.equal(owned.body.cleanup.state, "complete");
-    } catch (error) {
-      if (!primaryFailure) {
-        primaryFailure = { error };
-        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
-      }
-    }
-    try {
-      await journal.save();
-    } catch (error) {
-      if (!primaryFailure) {
-        primaryFailure = { error };
-        owned.body.setupFailure = selectionSetupFailure("cleanup", error, null, "enter-stage");
-        try {
-          await journal.save();
-        } catch {
-          // The original cleanup persistence failure remains authoritative.
         }
       }
     }
@@ -2174,6 +2240,7 @@ export async function cleanupLiveSelection(input: { installationPath: string; ou
   );
   const saved = authenticated.ownership.value;
   assertSelectionOwnership(saved);
+  assertSelectionCleanupIntent(saved);
   assert.deepEqual(saved.body.reviewedTarget, state.target);
   const declared = object(object(state.target.operator).deployment),
     deployment = saved.body.issuanceDeployment;
