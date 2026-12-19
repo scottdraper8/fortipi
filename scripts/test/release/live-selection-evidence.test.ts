@@ -16,6 +16,7 @@ import { CoordinatorHttpFailure, RoleContext } from "../../../tests/clients/role
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { TargetDescriptor } from "../../deploy-smoke.ts";
 import {
+  assertSelectionCleanupIntent,
   assertSelectionOwnership,
   awaitPhaseConfiguration,
   cleanupSelectionResources,
@@ -28,6 +29,7 @@ import {
   selectionTarget,
   sendSelectionTurn,
   settleOwnedStage,
+  withPersistedSelectionCleanupIntent,
 } from "../../live-selection-evidence.ts";
 import {
   canonicalJson,
@@ -127,6 +129,11 @@ function declaredA(owned: SelectionOwnership) {
   });
   owned.body.issuanceDeployment = deployment;
   owned.body.workspaceId = "workspace";
+}
+function authorizeCleanup(owned: SelectionOwnership) {
+  owned.body.cleanupIntentAt = new Date().toISOString();
+  assertSelectionOwnership(owned);
+  return owned;
 }
 test("release-owned durable resources use stable idempotency identities across retries", async () => {
   const first = await ownership();
@@ -247,6 +254,82 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
     retryAfterMs: null,
   } as NonNullable<SelectionOwnership["body"]["setupFailure"]>;
   assertSelectionOwnership(legacy);
+});
+
+test("cleanup effects require a durably persisted intent", async () => {
+  const failed = await ownership();
+  failed.body.setupStage = "exercise-routing";
+  failed.body.setupCase = null;
+  failed.body.setupStep = "enter-stage";
+  failed.body.setupFailure = selectionSetupFailure(
+    "exercise-routing",
+    new Error("primary failure"),
+    null,
+    "enter-stage",
+  );
+  const beforeFailedIntent = structuredClone(failed),
+    failedJournal = new SelectionJournal(
+      failed,
+      new RoleContext("https://fortipi.example.workers.dev", admin),
+      admin,
+      async () => {
+        throw new Error("persistence unavailable");
+      },
+    );
+  let effectStarted = false;
+  await assert.rejects(
+    withPersistedSelectionCleanupIntent(failedJournal, false, async () => {
+      effectStarted = true;
+    }),
+    /persistence unavailable/,
+  );
+  assert.equal(effectStarted, false);
+  assert.deepEqual(failed, beforeFailedIntent);
+  assert.equal(failed.body.cleanupIntentAt, undefined);
+  assert.equal(failed.body.setupStage, "exercise-routing");
+  assert.deepEqual(
+    failed.body.setupFailure,
+    selectionSetupFailure("exercise-routing", new Error(), null, "enter-stage"),
+  );
+  assertSelectionOwnership(failed);
+  assert.throws(() => assertSelectionCleanupIntent(failed));
+  let cleanupCalls = 0;
+  const blockedRoles = new RoleContext("https://fortipi.example.workers.dev", admin);
+  blockedRoles.call = (async () => {
+    cleanupCalls++;
+    throw new Error("cleanup effect must not begin");
+  }) as RoleContext["call"];
+  await assert.rejects(
+    cleanupSelectionResources({
+      ownership: failed,
+      roles: blockedRoles,
+      settleStage: async () => {
+        cleanupCalls++;
+      },
+    }),
+  );
+  assert.equal(cleanupCalls, 0);
+
+  const entered = await ownership();
+  let persisted = false;
+  const enteredJournal = new SelectionJournal(
+    entered,
+    new RoleContext("https://fortipi.example.workers.dev", admin),
+    admin,
+    async (saved) => {
+      assert.equal(saved.body.setupStage, "cleanup");
+      assert.equal(saved.body.setupCase, null);
+      assert.equal(saved.body.setupStep, "enter-stage");
+      assert.ok(saved.body.cleanupIntentAt);
+      persisted = true;
+    },
+  );
+  await withPersistedSelectionCleanupIntent(enteredJournal, true, async () => {
+    assert.equal(persisted, true);
+    assert.ok(entered.body.cleanupIntentAt);
+  });
+  assertSelectionOwnership(entered);
+  assertSelectionCleanupIntent(entered);
 });
 
 test("phase configuration waits for the exact propagated deployment projection", async () => {
@@ -598,6 +681,7 @@ test("acknowledged admission before any approval/job remains independently cance
   assertSelectionOwnership(disk);
   assert.equal(disk.body.jobs.length, 0);
   assert.equal(disk.body.admissions[0]?.receipt?.taskId, "accepted-task");
+  authorizeCleanup(disk);
   const cleanup = await cleanupSelectionResources({
     ownership: disk,
     roles,
@@ -659,7 +743,7 @@ test("acknowledged admission before any approval/job remains independently cance
   assert.equal(unknown.body.admissions[1]?.receipt, undefined);
   assert.equal(sends, 2);
   const final = await cleanupSelectionResources({
-    ownership: unknown,
+    ownership: authorizeCleanup(unknown),
     roles,
     settleStage: async () => {},
   });
@@ -742,7 +826,7 @@ test("pre-F durable issuance ownership survives acknowledgement interruption; un
   unknown.mintSha256 = sha256(canonicalJson(unknown.mint));
   await saveJson(path, recovered, false);
   const cleanup = await cleanupSelectionResources({
-    ownership: recovered,
+    ownership: authorizeCleanup(recovered),
     roles,
     settleStage: async () => {
       throw new Error("No stage expected");
@@ -776,8 +860,13 @@ test("pre-F durable issuance ownership survives acknowledgement interruption; un
   assert.equal(disk.body.roles[0]!.credential, undefined);
   assert.equal(mintAttempts, 1);
   assert.equal(
-    (await cleanupSelectionResources({ ownership: disk, roles, settleStage: async () => {} }))
-      .state,
+    (
+      await cleanupSelectionResources({
+        ownership: authorizeCleanup(disk),
+        roles,
+        settleStage: async () => {},
+      })
+    ).state,
     "blocked",
   );
 });
