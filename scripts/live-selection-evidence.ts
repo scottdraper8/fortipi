@@ -2565,30 +2565,6 @@ export async function authenticateSelectionEvidence(input: {
   return data;
 }
 
-if (import.meta.main) {
-  try {
-    const args = cliArgs(),
-      installationPath = resolve(string(args.installation)),
-      out = resolve(string(args.out));
-    if (process.argv[2] === "operate")
-      await operateSelection({
-        installationPath,
-        out,
-        directory: resolve(string(args.directory)),
-        proofsPath: resolve(string(args.proofs)),
-        confirmation: string(args.confirm),
-        ...(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT
-          ? { previous: resolve(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT) }
-          : {}),
-      });
-    else if (process.argv[2] === "cleanup") await cleanupLiveSelection({ installationPath, out });
-    else throw new Error(failure);
-  } catch {
-    process.stderr.write(`${failure}.\n`);
-    process.exitCode = 1;
-  }
-}
-
 export async function settleOwnedStage(
   journal: SelectionJournal,
   installed: Installed,
@@ -3585,5 +3561,29 @@ async function runCase(input: {
     observationAbort.abort();
     stream.close();
     await stream.done.catch(() => {});
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const args = cliArgs(),
+      installationPath = resolve(string(args.installation)),
+      out = resolve(string(args.out));
+    if (process.argv[2] === "operate")
+      await operateSelection({
+        installationPath,
+        out,
+        directory: resolve(string(args.directory)),
+        proofsPath: resolve(string(args.proofs)),
+        confirmation: string(args.confirm),
+        ...(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT
+          ? { previous: resolve(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT) }
+          : {}),
+      });
+    else if (process.argv[2] === "cleanup") await cleanupLiveSelection({ installationPath, out });
+    else throw new Error(failure);
+  } catch {
+    process.stderr.write(`${failure}.\n`);
+    process.exitCode = 1;
   }
 }

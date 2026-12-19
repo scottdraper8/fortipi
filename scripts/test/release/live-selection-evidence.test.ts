@@ -135,6 +135,17 @@ function authorizeCleanup(owned: SelectionOwnership) {
   assertSelectionOwnership(owned);
   return owned;
 }
+test("selection entrypoint initializes routing action constants before execution", async () => {
+  const source = await readFile(
+      new URL("../../live-selection-evidence.ts", import.meta.url),
+      "utf8",
+    ),
+    actions = source.indexOf("const clientActions = ["),
+    entrypoint = source.indexOf("if (import.meta.main) {");
+  assert.ok(actions >= 0 && entrypoint > actions);
+  assert.equal([...source.matchAll(/if \(import\.meta\.main\) \{/g)].length, 1);
+});
+
 test("release-owned durable resources use stable idempotency identities across retries", async () => {
   const first = await ownership();
   const second = await ownership();
