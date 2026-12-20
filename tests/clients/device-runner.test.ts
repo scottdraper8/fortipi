@@ -296,18 +296,14 @@ async function selectionFixture(): Promise<{
       conversationId: task.conversationId,
       admission,
       task,
-      ...(!positive
-        ? {
-            inspectAdmission: {
-              ...admission,
-              taskId: `inspect-${name}`,
-              messageId: `inspect-message-${name}`,
-            },
-          }
-        : {}),
+      inspectAdmission: {
+        ...admission,
+        taskId: `inspect-${name}`,
+        messageId: `inspect-message-${name}`,
+      },
       admittedAt: 200,
       admittedEventSeq: 1,
-      prompts: ["Use the configured workspace."],
+      prompts: ["Inspect the configured workspace.", "Use the configured workspace."],
       before: structuredClone(workspace),
       after: structuredClone(workspace),
       selected,
@@ -373,10 +369,7 @@ async function selectionFixture(): Promise<{
       stages: [],
       executors: [],
       admissions: cases.flatMap((proof) =>
-        (proof.inspectAdmission
-          ? ["inspect" as const, "dispatch" as const]
-          : ["dispatch" as const]
-        ).map((turn) => ({
+        (["inspect", "dispatch"] as const).map((turn) => ({
           name: proof.name,
           turn,
           clientRequestId: `${proof.name}-${turn}`,

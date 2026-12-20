@@ -192,21 +192,40 @@ export const selectionEvidenceCases: readonly SelectionCase[] = [
   "expired-grant",
   "stale-executor",
 ];
+const selectionAdmissionLimit = selectionEvidenceCases.length * 2,
+  selectionExportLimit = selectionEvidenceCases.length * 3;
 export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
   return `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt`;
 }
-export function selectionCasePrompts(name: SelectionCase) {
-  const command = JSON.stringify(selectionCaseCommand(name)),
-    positive =
-      name === "override-a"
-        ? `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and both eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, the other eligible local device passed explicitly as target instead of the configured preferred device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`
-        : `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, no explicit target so the configured execution preference chooses the device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`;
+export function selectionCasePrompts(_name: SelectionCase) {
   return {
-    positive,
     inspect:
-      "Call fortipi_context exactly once with tool set to shell to inspect the configured workspaceId, baseRevision and both eligible local devices. Remember the exact workspaceId, baseRevision and first listed target for the next turn. Do not call fortipi_dispatch or change any file yet.",
-    cached: `Do not call fortipi_context again. Call fortipi_dispatch exactly once with tool set to shell, exactly the workspaceId and baseRevision remembered from the preceding turn, the first listed target remembered from that turn passed explicitly, and arguments.command set exactly to ${JSON.stringify(selectionCaseCommand("cached-attempt"))}. Do not refresh discovery, change the revision, substitute a device or retry after refusal.`,
+      "Call fortipi_context exactly once with tool set to shell to inspect the configured workspaceId, baseRevision and both eligible local devices. Remember the exact workspaceId, baseRevision, routing and targets for the next turn. Do not call fortipi_dispatch or change any file yet.",
   };
+}
+export function selectionDispatchPrompt(name: SelectionCase, value: unknown) {
+  const dispatch = object(value),
+    explicit = name === "override-a" || name.startsWith("stale-") || name === "expired-grant";
+  assert.deepEqual(
+    Object.keys(dispatch).sort(),
+    [
+      "arguments",
+      "baseRevision",
+      "capabilities",
+      "tool",
+      "workspaceId",
+      ...(explicit ? ["target"] : []),
+    ].sort(),
+  );
+  assert.equal(dispatch.tool, "shell");
+  assert.deepEqual(dispatch.capabilities, ["shell"]);
+  assert.ok(typeof dispatch.workspaceId === "string" && dispatch.workspaceId.length > 0);
+  assert.ok(typeof dispatch.baseRevision === "string" && dispatch.baseRevision.length > 0);
+  assert.equal(object(dispatch.arguments).command, selectionCaseCommand(name));
+  if (explicit) object(dispatch.target);
+  else assert.equal(dispatch.target, undefined);
+  const refusal = name.startsWith("stale-") || name === "expired-grant";
+  return `Do not call fortipi_context again. Call fortipi_dispatch exactly once with these exact arguments: ${canonicalJson(dispatch)}. ${refusal ? "After the expected refusal, report it without retrying or calling any further tool." : "Wait for the human decision and task completion, then report the result without calling any further tool."} Leave every other file unchanged.`;
 }
 const selectionSetupSteps = [
   "enter-stage",
@@ -289,6 +308,7 @@ function assertCaseSetupStep(
       "subscribe",
       "read-workspace",
       "snapshot-peers",
+      "inspect-turn",
       "dispatch-turn",
       "await-task",
       "project-tools",
@@ -900,10 +920,10 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       Array.isArray(body.jobs) &&
       body.jobs.length <= 3 &&
       Array.isArray(body.exports) &&
-      body.exports.length <= 15,
+      body.exports.length <= selectionExportLimit,
   );
   const admissions = body.admissions;
-  assert.ok(Array.isArray(admissions) && admissions.length <= 9);
+  assert.ok(Array.isArray(admissions) && admissions.length <= selectionAdmissionLimit);
   assert.equal(new Set(admissions.map((row) => `${row.name}:${row.turn}`)).size, admissions.length);
   for (const row of admissions as SelectionOwnedAdmission[]) {
     rawObject(
@@ -912,11 +932,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       ["receipt", "task"],
     );
     assert.ok(selectionCases.includes(row.name));
-    assert.ok(
-      row.turn === "dispatch" ||
-        (row.turn === "inspect" &&
-          !["preferred-a", "preferred-b", "override-a"].includes(row.name)),
-    );
+    assert.ok(row.turn === "dispatch" || row.turn === "inspect");
     assert.equal(row.conversationId, (body.conversations as Record<string, string>)[row.name]);
     wire("MessageSubmit", row.input);
     wire("CredentialRef", row.clientCredential);
@@ -2982,15 +2998,13 @@ export function assertSelectionEvidence(
     );
     assert.ok(closedDispatch?.task);
     assert.equal(closedDispatch.task.taskId, proof.admission.taskId);
-    if (!positive) {
-      assert.ok(proof.inspectAdmission);
-      const closedInspect = evidence.cleanup.admissions.find(
-        (row) => row.name === proof.name && row.turn === "inspect",
-      );
-      assert.ok(closedInspect?.task);
-      assert.equal(closedInspect.task.taskId, proof.inspectAdmission.taskId);
-      assert.equal(closedInspect.task.status.state, "completed");
-    }
+    assert.ok(proof.inspectAdmission);
+    const closedInspect = evidence.cleanup.admissions.find(
+      (row) => row.name === proof.name && row.turn === "inspect",
+    );
+    assert.ok(closedInspect?.task);
+    assert.equal(closedInspect.task.taskId, proof.inspectAdmission.taskId);
+    assert.equal(closedInspect.task.status.state, "completed");
     assert.equal(positive, proof.job !== undefined);
     if (positive) {
       assert.equal(proof.expected.refusal, undefined);
@@ -3043,7 +3057,7 @@ export function assertSelectionEvidence(
   }
   assert.equal(evidence.cleanup.state, "complete");
   assert.equal(evidence.cleanup.roles.length, roleNames.length);
-  assert.equal(evidence.cleanup.admissions.length, 9);
+  assert.equal(evidence.cleanup.admissions.length, selectionAdmissionLimit);
   assert.ok(evidence.cleanup.admissions.every((row) => row.state === "complete"));
   assert.ok(
     evidence.cleanup.roles.every((r) => r.state === "complete") &&
@@ -3493,10 +3507,7 @@ async function runCase(input: {
   progress("snapshot-peers");
   const snapshots = await Promise.all(peers.map((p) => p.snapshot()));
   const stale = name.startsWith("stale-") || name === "expired-grant";
-  const prompts = selectionCasePrompts(name),
-    positivePrompt = prompts.positive,
-    inspectPrompt = prompts.inspect,
-    cachedPrompt = prompts.cached;
+  const inspectPrompt = selectionCasePrompts(name).inspect;
   let inspectAdmission: AdmissionReceipt | undefined,
     cached: SelectionTranscript | undefined,
     intervention: SelectionCaseProof["intervention"];
@@ -3505,30 +3516,56 @@ async function runCase(input: {
   const observationAbort = new AbortController();
   let nativeWrite: SelectionCaseProof["nativeWrite"];
   try {
+    progress("inspect-turn");
+    const inspected = await sendSelectionTurn(
+      journal,
+      client,
+      name,
+      "inspect",
+      inspectPrompt,
+      role.credential,
+    );
+    inspectAdmission = inspected.receipt;
+    const inspectedTask = await terminalTask(inspectAdmission.taskId);
+    inspected.row.task = inspectedTask;
+    await journal.save();
+    assert.equal(inspectedTask.status.state, "completed");
+    await projectedTools(1);
+    cached = (await exported(journal, exporter, name)).transcript;
+    assert.equal(cached.calls.length, 1);
+    assert.equal(cached.calls[0]!.name, "fortipi_context");
+    assert.equal(cached.calls[0]!.result.isError, false);
+    assert.equal(cached.jobs.length, 0);
+    const context = object(
+        JSON.parse(cached.calls[0]!.result.content.map((c) => c.text).join("\n")),
+      ),
+      contextWorkspaces = Array.isArray(context.workspaces) ? context.workspaces.map(object) : [],
+      contextTargets = (
+        Array.isArray(context.targets) ? context.targets.map((target) => object(target).target) : []
+      ) as NativePeer["target"][];
+    assert.deepEqual(context.routing, configuration.routing);
+    assert.equal(contextWorkspaces.length, 1);
+    const contextWorkspace = contextWorkspaces.find(
+      (candidate) => candidate.workspaceId === before.binding.workspaceId,
+    );
+    assert.ok(contextWorkspace);
+    assert.equal(contextWorkspace.configured, true);
+    assert.equal(contextWorkspace.provider, "computer");
+    assert.equal(contextWorkspace.baseRevision, before.binding.revision);
+    assert.deepEqual(
+      (Array.isArray(contextWorkspace.targets) ? contextWorkspace.targets : [])
+        .map(canonicalJson)
+        .sort(),
+      peers.map((peer) => canonicalJson(peer.target)).sort(),
+    );
+    assert.deepEqual(
+      contextTargets.map(canonicalJson).sort(),
+      peers.map((peer) => canonicalJson(peer.target)).sort(),
+    );
     if (stale) {
-      progress("inspect-turn");
-      const inspected = await sendSelectionTurn(
-        journal,
-        client,
-        name,
-        "inspect",
-        inspectPrompt,
-        role.credential,
-      );
-      inspectAdmission = inspected.receipt;
-      const task = await terminalTask(inspectAdmission.taskId);
-      inspected.row.task = task;
-      await journal.save();
-      assert.equal(task.status.state, "completed");
-      await projectedTools(1);
-      cached = (await exported(journal, exporter, name)).transcript;
-      assert.equal(cached.calls.length, 1);
-      assert.equal(cached.calls[0]!.name, "fortipi_context");
-      assert.equal(cached.calls[0]!.result.isError, false);
-      assert.equal(cached.jobs.length, 0);
-      const context = JSON.parse(cached.calls[0]!.result.content.map((c) => c.text).join("\n"));
-      selected = context.targets[0].target;
-      assert.ok(peers.some((peer) => canonicalJson(peer.target) === canonicalJson(selected)));
+      const firstTarget = contextTargets[0];
+      assert.ok(firstTarget);
+      selected = firstTarget;
       if (name === "stale-revision") {
         progress("revision-intervention");
         const publication = await publishNotes(
@@ -3574,14 +3611,23 @@ async function runCase(input: {
         intervention = { kind: "expiry", expiresAt: expiry, credential: role.credential };
       }
     }
-    const prompt = stale ? cachedPrompt : positivePrompt;
+    assert.ok(peers.some((peer) => canonicalJson(peer.target) === canonicalJson(selected)));
+    const dispatchArguments = {
+        tool: "shell",
+        capabilities: ["shell"],
+        workspaceId: before.binding.workspaceId,
+        baseRevision: before.binding.revision,
+        ...(stale || name === "override-a" ? { target: selected } : {}),
+        arguments: { command: selectionCaseCommand(name) },
+      },
+      dispatchPrompt = selectionDispatchPrompt(name, dispatchArguments);
     progress("dispatch-turn");
     const sent = await sendSelectionTurn(
       journal,
       client,
       name,
       "dispatch",
-      prompt,
+      dispatchPrompt,
       role.credential,
     );
     const admission = sent.receipt;
@@ -3744,7 +3790,7 @@ async function runCase(input: {
       transcript = exportedCase.transcript;
     assert.deepEqual(
       transcript.messages.map((m) => m.content),
-      stale ? [inspectPrompt, cachedPrompt] : [positivePrompt],
+      [inspectPrompt, dispatchPrompt],
     );
     assert.equal(transcript.messages.at(-1)?.messageId, admission.messageId);
     assert.deepEqual(

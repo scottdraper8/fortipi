@@ -31,6 +31,7 @@ import {
   selectionApprovalBoundary,
   selectionCaseCommand,
   selectionCasePrompts,
+  selectionDispatchPrompt,
   selectionObservedJobId,
   selectionSetupFailure,
   selectionTarget,
@@ -153,31 +154,46 @@ test("selection entrypoint initializes routing action constants before execution
   assert.equal([...source.matchAll(/if \(import\.meta\.main\) \{/g)].length, 1);
 });
 
-test("selection prompts require the exact public tool protocol", () => {
-  for (const name of ["preferred-a", "preferred-b"] as const) {
-    const prompt = selectionCasePrompts(name).positive;
-    assert.ok(prompt.indexOf("fortipi_context") < prompt.indexOf("fortipi_dispatch"));
-    assert.match(prompt, /fortipi_context exactly once/);
+test("selection prompts split discovery from one exact dispatch", () => {
+  const target = { kind: "executor", executorId: "executor-a", generation: 1 } as const;
+  assert.throws(() =>
+    selectionDispatchPrompt("preferred-a", {
+      tool: "shell",
+      workspaceId: "workspace",
+      baseRevision: "revision",
+      arguments: { command: selectionCaseCommand("preferred-a") },
+    }),
+  );
+  for (const name of [
+    "preferred-a",
+    "preferred-b",
+    "override-a",
+    "stale-revision",
+    "expired-grant",
+    "stale-executor",
+  ] as const) {
+    const inspect = selectionCasePrompts(name).inspect,
+      refusal = name.startsWith("stale-") || name === "expired-grant",
+      explicit = name === "override-a" || refusal,
+      dispatch = {
+        tool: "shell",
+        capabilities: ["shell"],
+        workspaceId: "workspace",
+        baseRevision: "revision",
+        ...(explicit ? { target } : {}),
+        arguments: { command: selectionCaseCommand(name) },
+      },
+      prompt = selectionDispatchPrompt(name, dispatch);
+    assert.match(inspect, /fortipi_context exactly once/);
+    assert.match(inspect, /Do not call fortipi_dispatch/);
+    assert.match(prompt, /Do not call fortipi_context again/);
     assert.match(prompt, /fortipi_dispatch exactly once/);
-    assert.match(prompt, /tool set to shell/);
-    assert.match(prompt, /no explicit target/);
-    assert.ok(prompt.includes(JSON.stringify(selectionCaseCommand(name))));
-    assert.match(prompt, /Do not finish without both tool calls/);
+    assert.ok(prompt.includes(canonicalJson(dispatch)));
+    if (refusal) assert.match(prompt, /expected refusal.*without retrying/);
+    else assert.match(prompt, /Wait for the human decision and task completion/);
+    assert.ok(inspect.indexOf("fortipi_context") >= 0);
+    assert.ok(prompt.indexOf("fortipi_dispatch") >= 0);
   }
-  const override = selectionCasePrompts("override-a").positive;
-  assert.ok(override.indexOf("fortipi_context") < override.indexOf("fortipi_dispatch"));
-  assert.match(override, /fortipi_context exactly once/);
-  assert.match(override, /fortipi_dispatch exactly once/);
-  assert.match(override, /other eligible local device passed explicitly as target/);
-  assert.ok(override.includes(JSON.stringify(selectionCaseCommand("override-a"))));
-  assert.doesNotMatch(override, /no explicit target/);
-  const stale = selectionCasePrompts("stale-revision");
-  assert.match(stale.inspect, /fortipi_context exactly once/);
-  assert.match(stale.inspect, /Do not call fortipi_dispatch/);
-  assert.match(stale.cached, /Do not call fortipi_context again/);
-  assert.match(stale.cached, /fortipi_dispatch exactly once/);
-  assert.match(stale.cached, /first listed target remembered from that turn passed explicitly/);
-  assert.ok(stale.cached.includes(JSON.stringify(selectionCaseCommand("cached-attempt"))));
 });
 
 test("approval observation fails promptly on real terminal task events", () => {
