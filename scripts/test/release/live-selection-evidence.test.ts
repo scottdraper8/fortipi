@@ -10,6 +10,7 @@ import { protocol } from "../../../packages/fortipi-client/test/fixtures/wire.ts
 import type {
   Configuration,
   CredentialMint,
+  DurableEvent,
   WorkspaceOperationLease,
 } from "../../../packages/fortipi-contract/dist/index.js";
 import { CoordinatorHttpFailure, RoleContext } from "../../../tests/clients/roles.ts";
@@ -19,12 +20,18 @@ import {
   assertSelectionCleanupIntent,
   assertSelectionOwnership,
   awaitPhaseConfiguration,
+  cleanupOperationWithRetry,
   cleanupSelectionResources,
   createConversationWithRetry,
   createSelectionOwnership,
+  recoverSelectionCredentialCleanup,
   SelectionJournal,
   type SelectionOwnership,
   type SelectionStage,
+  selectionApprovalBoundary,
+  selectionCaseCommand,
+  selectionCasePrompts,
+  selectionObservedJobId,
   selectionSetupFailure,
   selectionTarget,
   sendSelectionTurn,
@@ -146,6 +153,106 @@ test("selection entrypoint initializes routing action constants before execution
   assert.equal([...source.matchAll(/if \(import\.meta\.main\) \{/g)].length, 1);
 });
 
+test("selection prompts require the exact public tool protocol", () => {
+  for (const name of ["preferred-a", "preferred-b"] as const) {
+    const prompt = selectionCasePrompts(name).positive;
+    assert.ok(prompt.indexOf("fortipi_context") < prompt.indexOf("fortipi_dispatch"));
+    assert.match(prompt, /fortipi_context exactly once/);
+    assert.match(prompt, /fortipi_dispatch exactly once/);
+    assert.match(prompt, /tool set to shell/);
+    assert.match(prompt, /no explicit target/);
+    assert.ok(prompt.includes(JSON.stringify(selectionCaseCommand(name))));
+    assert.match(prompt, /Do not finish without both tool calls/);
+  }
+  const override = selectionCasePrompts("override-a").positive;
+  assert.ok(override.indexOf("fortipi_context") < override.indexOf("fortipi_dispatch"));
+  assert.match(override, /fortipi_context exactly once/);
+  assert.match(override, /fortipi_dispatch exactly once/);
+  assert.match(override, /other eligible local device passed explicitly as target/);
+  assert.ok(override.includes(JSON.stringify(selectionCaseCommand("override-a"))));
+  assert.doesNotMatch(override, /no explicit target/);
+  const stale = selectionCasePrompts("stale-revision");
+  assert.match(stale.inspect, /fortipi_context exactly once/);
+  assert.match(stale.inspect, /Do not call fortipi_dispatch/);
+  assert.match(stale.cached, /Do not call fortipi_context again/);
+  assert.match(stale.cached, /fortipi_dispatch exactly once/);
+  assert.match(stale.cached, /first listed target remembered from that turn passed explicitly/);
+  assert.ok(stale.cached.includes(JSON.stringify(selectionCaseCommand("cached-attempt"))));
+});
+
+test("approval observation fails promptly on real terminal task events", () => {
+  const base = (eventSeq: number) => ({
+      protocolVersion: "1.0" as const,
+      schemaVersion: "1.0.0" as const,
+      deploymentId: "deployment",
+      conversationId: "conversation",
+      eventId: `event-${eventSeq}`,
+      timestamp: eventSeq,
+      taskId: "task",
+      durability: "durable" as const,
+      eventSeq,
+    }),
+    taskEvent = (
+      eventSeq: number,
+      type: "task.completed" | "task.interrupted",
+      state: "completed" | "failed" | "interrupted" | "cancelled" | "running",
+      jobId?: string,
+    ): DurableEvent => ({
+      ...base(eventSeq),
+      type,
+      ...(jobId ? { jobId } : {}),
+      payload: {
+        taskId: "task",
+        conversationId: "conversation",
+        version: 1,
+        status: { state },
+      },
+    }),
+    approvalEvent = (eventSeq: number): DurableEvent =>
+      ({
+        ...base(eventSeq),
+        type: "approval.requested",
+        jobId: "job",
+        payload: { approvalId: "approval" },
+      }) as DurableEvent;
+  assert.deepEqual(
+    selectionApprovalBoundary(
+      [taskEvent(4, "task.completed", "completed"), approvalEvent(3)],
+      "task",
+    ),
+    { kind: "approval", event: approvalEvent(3) },
+  );
+  assert.deepEqual(
+    selectionApprovalBoundary(
+      [approvalEvent(4), taskEvent(3, "task.completed", "completed")],
+      "task",
+    ),
+    {
+      kind: "terminal",
+      event: taskEvent(3, "task.completed", "completed"),
+      state: "completed",
+    },
+  );
+  const interrupted = taskEvent(2, "task.interrupted", "failed", "job");
+  assert.deepEqual(selectionApprovalBoundary([interrupted], "task"), {
+    kind: "terminal",
+    event: interrupted,
+    state: "failed",
+  });
+  assert.equal(selectionObservedJobId([interrupted], "task", interrupted.eventSeq), "job");
+  assert.throws(() =>
+    selectionObservedJobId(
+      [interrupted, { ...interrupted, eventSeq: 3, eventId: "event-3", jobId: "other-job" }],
+      "task",
+      3,
+    ),
+  );
+  assert.equal(
+    selectionApprovalBoundary([taskEvent(2, "task.completed", "running")], "task"),
+    undefined,
+  );
+});
+
 test("release-owned durable resources use stable idempotency identities across retries", async () => {
   const first = await ownership();
   const second = await ownership();
@@ -250,6 +357,28 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
   );
   revocable.revoke();
   assert.equal(selectionSetupFailure("create-agent", revocable.proxy).category, "local");
+  owned.body.setupObservation = {
+    kind: "task-terminal-before-approval",
+    taskState: "completed",
+    committedToolMessages: 1,
+    approvalRequested: false,
+    jobObserved: false,
+  };
+  owned.body.setupStep = "await-approval";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  assertSelectionOwnership(owned);
+  owned.body.setupObservation.taskState = "interrupted";
+  owned.body.setupObservation.jobObserved = true;
+  assertSelectionOwnership(owned);
+  owned.body.setupObservation.taskState = "completed";
+  owned.body.setupObservation.jobObserved = false;
+  owned.body.setupObservation.committedToolMessages = 17;
+  assert.throws(() => assertSelectionOwnership(owned));
+  owned.body.setupObservation.committedToolMessages = 1;
+  owned.body.setupStep = "dispatch-turn";
+  owned.body.setupFailure.step = owned.body.setupStep;
+  assert.throws(() => assertSelectionOwnership(owned));
+  delete owned.body.setupObservation;
   owned.body.setupStage = "complete";
   assert.throws(() => assertSelectionOwnership(owned));
   const completed = await ownership();
@@ -505,6 +634,162 @@ const writerScope = {
   tools: [],
   actions: ["workspace.read", "workspace.write", "workspaces.read"],
 };
+test("cleanup retries only the exact idempotent operation for classified transient failures", async () => {
+  let now = 1000,
+    calls = 0;
+  const deadlines: number[] = [],
+    result = await cleanupOperationWithRetry(
+      async (deadline) => {
+        deadlines.push(deadline);
+        calls++;
+        if (calls === 1)
+          throw new CoordinatorHttpFailure("revokeCredential", 429, {
+            code: "rate_limited",
+            retryable: true,
+            retryAfterMs: 60000,
+          });
+        return { state: "complete" };
+      },
+      {
+        deadline: 96000,
+        now: () => now,
+        wait: async (ms) => {
+          assert.equal(ms, 60000);
+          now += ms;
+        },
+      },
+    );
+  assert.deepEqual(result, { state: "complete" });
+  assert.equal(calls, 2);
+  assert.deepEqual(deadlines, [96000, 96000]);
+
+  calls = 0;
+  await assert.rejects(
+    cleanupOperationWithRetry(
+      async () => {
+        calls++;
+        throw new CoordinatorHttpFailure("revokeCredential", 403);
+      },
+      { deadline: now + 95000, now: () => now, wait: async () => assert.fail("must not wait") },
+    ),
+  );
+  assert.equal(calls, 1);
+
+  calls = 0;
+  await assert.rejects(
+    cleanupOperationWithRetry(
+      async () => {
+        calls++;
+        throw new CoordinatorHttpFailure("revokeCredential", 429, {
+          code: "rate_limited",
+          retryable: true,
+          retryAfterMs: 60000,
+        });
+      },
+      { deadline: now + 64000, now: () => now, wait: async () => assert.fail("must not wait") },
+    ),
+  );
+  assert.equal(calls, 1);
+
+  let productionCalls = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    productionCalls++;
+    response.setHeader("content-type", "application/json");
+    if (productionCalls === 1) {
+      response.statusCode = 503;
+      response.end(JSON.stringify({ error: "temporarily unavailable" }));
+      return;
+    }
+    response.statusCode = 200;
+    response.end(
+      JSON.stringify({
+        operationId: "recovery-operation",
+        revocationId: "recovery-revocation",
+        state: "complete",
+        pendingRecipients: [],
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const roles = new RoleContext(`http://127.0.0.1:${address.port}`, admin),
+      request = {
+        operationId: "revokeCredential" as const,
+        path: { id: "historical-credential" },
+        query: {},
+        body: {
+          requestId: "40000000-0000-4000-8000-000000000001",
+          expectedGeneration: 1,
+        },
+      },
+      receipt = await cleanupOperationWithRetry(
+        (deadline) => roles.call(structuredClone(request), deadline),
+        { wait: async (ms) => assert.equal(ms, 1000) },
+      );
+    assert.equal(receipt.state, "complete");
+    assert.equal(productionCalls, 2);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("historical cleanup recovery revisits only authenticated unknown credentials", async () => {
+  const owned = await ownership();
+  owned.body.mode = "verify-existing";
+  owned.body.issuanceDeployment = phase(owned, "a");
+  owned.body.nativeClosure = "not-started";
+  owned.body.workspaceId = "workspace";
+  let allowRevocation = false,
+    revocations = 0;
+  const roles = new RoleContext("https://fortipi.example.workers.dev", admin);
+  roles.call = (async (input: { operationId: string; body?: CredentialMint }) => {
+    if (input.operationId === "mintCredential")
+      return {
+        state: "issued",
+        role: "client",
+        expiresAt: input.body?.expiresAt,
+        credential: { credentialId: "recover-writer", generation: 1, grantVersion: 1 },
+        token: "synthetic-recovery-writer-value",
+      };
+    assert.equal(input.operationId, "revokeCredential");
+    revocations++;
+    if (!allowRevocation) throw new CoordinatorHttpFailure("revokeCredential", 403);
+    return {
+      operationId: "recovery-revoke-operation",
+      revocationId: "recovery-revocation",
+      state: revocations === 2 ? "pending" : "complete",
+      pendingRecipients: revocations === 2 ? [{ kind: "agent", id: "recovery-recipient" }] : [],
+    };
+  }) as RoleContext["call"];
+  const journal = new SelectionJournal(owned, roles, admin, async () => {});
+  await journal.mint("writer", writerMint(owned));
+  authorizeCleanup(owned);
+  owned.body.cleanup = await cleanupSelectionResources({
+    ownership: owned,
+    roles,
+    settleStage: async () => {},
+  });
+  assert.equal(owned.body.cleanup.state, "blocked");
+  assert.equal(owned.body.cleanup.roles[0]?.state, "unknown");
+  assert.ok(owned.body.cleanup.roles.slice(1).every((row) => row.state === "not-issued"));
+  delete owned.body.cleanup.finalDeployment;
+  allowRevocation = true;
+  const recovered = await recoverSelectionCredentialCleanup({ ownership: owned, roles });
+  assert.equal(recovered.state, "complete");
+  assert.deepEqual(recovered.recoveredRoles, ["writer"]);
+  assert.deepEqual(recovered.remainingRoles, []);
+  assert.equal(recovered.cleanup.state, "blocked");
+  assert.equal(recovered.cleanup.finalDeployment, undefined);
+  assert.equal(recovered.cleanup.roles[0]?.state, "complete");
+  assert.ok(recovered.cleanup.roles.slice(1).every((row) => row.state === "not-issued"));
+  assert.equal(revocations, 3);
+});
+
 test("conversation setup retries only validated idempotent transient failures", async (t) => {
   const attempts: unknown[] = [],
     received: unknown[] = [];

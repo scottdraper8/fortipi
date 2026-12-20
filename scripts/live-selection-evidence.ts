@@ -46,7 +46,12 @@ import {
   selectionExportScope,
 } from "../tests/clients/live-selection-tools.ts";
 import type { RecoveryWorkspaceCanary } from "../tests/clients/platform-recovery.ts";
-import { CoordinatorHttpFailure, type IssuedRole, RoleContext } from "../tests/clients/roles.ts";
+import {
+  CoordinatorHttpFailure,
+  cleanupRetryDirective,
+  type IssuedRole,
+  RoleContext,
+} from "../tests/clients/roles.ts";
 import type { Installed } from "../tests/distribution/install.ts";
 import { assertTarget, operateDeployment, type TargetDescriptor } from "./deploy-smoke.ts";
 import {
@@ -187,6 +192,22 @@ export const selectionEvidenceCases: readonly SelectionCase[] = [
   "expired-grant",
   "stale-executor",
 ];
+export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
+  return `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt`;
+}
+export function selectionCasePrompts(name: SelectionCase) {
+  const command = JSON.stringify(selectionCaseCommand(name)),
+    positive =
+      name === "override-a"
+        ? `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and both eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, the other eligible local device passed explicitly as target instead of the configured preferred device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`
+        : `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, no explicit target so the configured execution preference chooses the device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`;
+  return {
+    positive,
+    inspect:
+      "Call fortipi_context exactly once with tool set to shell to inspect the configured workspaceId, baseRevision and both eligible local devices. Remember the exact workspaceId, baseRevision and first listed target for the next turn. Do not call fortipi_dispatch or change any file yet.",
+    cached: `Do not call fortipi_context again. Call fortipi_dispatch exactly once with tool set to shell, exactly the workspaceId and baseRevision remembered from the preceding turn, the first listed target remembered from that turn passed explicitly, and arguments.command set exactly to ${JSON.stringify(selectionCaseCommand("cached-attempt"))}. Do not refresh discovery, change the revision, substitute a device or retry after refusal.`,
+  };
+}
 const selectionSetupSteps = [
   "enter-stage",
   "mint-client-role",
@@ -310,6 +331,13 @@ export interface SelectionSetupFailure {
   journalStep?: SelectionJournalStep | null;
   journalCode?: SelectionJournalCode | null;
 }
+export interface SelectionSetupObservation {
+  kind: "task-terminal-before-approval";
+  taskState: "completed" | "failed" | "interrupted" | "cancelled";
+  committedToolMessages: number;
+  approvalRequested: false;
+  jobObserved: boolean;
+}
 export interface SelectionOwnership {
   schemaVersion: 1;
   sourceCommit: string;
@@ -336,6 +364,7 @@ export interface SelectionOwnership {
     setupCase?: SelectionCase | null;
     setupStep?: SelectionSetupStep | null;
     setupFailure?: SelectionSetupFailure;
+    setupObservation?: SelectionSetupObservation;
     cleanupIntentAt?: string;
     phases: {
       phase: "a" | "b" | "f";
@@ -590,6 +619,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "setupCase",
       "setupStep",
       "setupFailure",
+      "setupObservation",
       "cleanupIntentAt",
     ],
   );
@@ -646,7 +676,35 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
   if (body.cleanup !== undefined) assert.ok(body.cleanupIntentAt);
   if (body.setupStage === "complete") {
     assert.equal(body.setupFailure, undefined);
+    assert.equal(body.setupObservation, undefined);
     assertCompletedSelection(body as unknown as SelectionOwnership["body"]);
+  }
+  if (body.setupObservation !== undefined) {
+    const observation = rawObject(body.setupObservation, [
+      "kind",
+      "taskState",
+      "committedToolMessages",
+      "approvalRequested",
+      "jobObserved",
+    ]);
+    assert.equal(observation.kind, "task-terminal-before-approval");
+    assert.ok(
+      ["completed", "failed", "interrupted", "cancelled"].includes(String(observation.taskState)),
+    );
+    assert.ok(
+      Number.isSafeInteger(observation.committedToolMessages) &&
+        (observation.committedToolMessages as number) >= 0 &&
+        (observation.committedToolMessages as number) <= 16,
+    );
+    assert.equal(observation.approvalRequested, false);
+    assert.equal(typeof observation.jobObserved, "boolean");
+    assert.equal(body.setupStage, "exercise-routing");
+    assert.ok(
+      typeof body.setupCase === "string" &&
+        selectionCases.includes(body.setupCase as SelectionCase),
+    );
+    assert.equal(body.setupStep, "await-approval");
+    assert.ok(body.setupFailure);
   }
   if (body.setupFailure !== undefined) {
     const setupFailure = rawObject(
@@ -1149,7 +1207,8 @@ export async function cleanupSelectionResources(input: {
 }): Promise<SelectionCleanup> {
   assertSelectionOwnership(input.ownership);
   assertSelectionCleanupIntent(input.ownership);
-  const body = input.ownership.body;
+  const body = input.ownership.body,
+    cleanupDeadline = Date.now() + 95000;
   const final =
     body.mode === "verify-existing" ? body.issuanceDeployment : body.phases[2]?.deployment;
   const result: SelectionCleanup = {
@@ -1286,13 +1345,17 @@ export async function cleanupSelectionResources(input: {
     }
     let receipt: unknown;
     try {
-      const revoke = () =>
-        input.roles.call({
+      const request: OperationRequest<"revokeExecutor"> = {
           operationId: "revokeExecutor",
           path: { id: row.target.executorId },
           query: {},
           body: { requestId: row.requestId, expectedGeneration: row.target.generation },
-        });
+        },
+        revoke = () =>
+          cleanupOperationWithRetry(
+            (deadline) => input.roles.call(structuredClone(request), deadline),
+            { deadline: cleanupDeadline },
+          );
       let current = await revoke();
       const end = Date.now() + 15000;
       while (current.state !== "complete" && Date.now() < end) {
@@ -1322,13 +1385,17 @@ export async function cleanupSelectionResources(input: {
     }
     let receipt: unknown;
     try {
-      const revoke = () =>
-        input.roles.call({
+      const request: OperationRequest<"revokeCredential"> = {
           operationId: "revokeCredential",
           path: { id: row.credential!.credentialId },
           query: {},
           body: { requestId: row.revokeRequestId, expectedGeneration: row.credential!.generation },
-        });
+        },
+        revoke = () =>
+          cleanupOperationWithRetry(
+            (deadline) => input.roles.call(structuredClone(request), deadline),
+            { deadline: cleanupDeadline },
+          );
       let current = await revoke();
       const end = Date.now() + 15000;
       while (current.state !== "complete" && Date.now() < end) {
@@ -1361,6 +1428,98 @@ export async function cleanupSelectionResources(input: {
   return result;
 }
 
+export interface SelectionCredentialCleanupRecovery {
+  schemaVersion: 1;
+  state: "complete" | "blocked";
+  recoveredRoles: string[];
+  remainingRoles: string[];
+  cleanup: SelectionCleanup;
+}
+
+export async function recoverSelectionCredentialCleanup(input: {
+  ownership: SelectionOwnership;
+  roles: RoleContext;
+}): Promise<SelectionCredentialCleanupRecovery> {
+  assertSelectionOwnership(input.ownership);
+  assertSelectionCleanupIntent(input.ownership);
+  const body = input.ownership.body,
+    prior = body.cleanup;
+  assert.ok(prior && prior.state === "blocked");
+  assert.equal(prior.roles.length, body.roles.length);
+  assert.ok(prior.stages.every((row) => row.state === "complete"));
+  assert.ok(prior.jobs.every((row) => row.state === "complete"));
+  assert.ok(prior.admissions.every((row) => row.state === "complete"));
+  assert.ok(prior.executors.every((row) => row.state !== "unknown"));
+  assert.ok(["closed", "not-started"].includes(body.nativeClosure));
+  const result = structuredClone(prior),
+    recoveredRoles: string[] = [],
+    cleanupDeadline = Date.now() + 95000;
+  for (const [index, row] of body.roles.entries()) {
+    const saved = result.roles[index];
+    assert.ok(saved && saved.name === row.name);
+    if (saved.state === "complete") {
+      assert.equal(row.issuance, "known");
+      assert.deepEqual(saved.credential, row.credential);
+      wire("RevocationReceipt", saved.receipt);
+      assert.equal(object(saved.receipt).state, "complete");
+      assert.deepEqual(object(saved.receipt).pendingRecipients, []);
+      continue;
+    }
+    if (saved.state === "not-issued") {
+      assert.equal(row.issuance, "not-attempted");
+      continue;
+    }
+    assert.equal(saved.state, "unknown");
+    if (row.issuance !== "known" || !row.credential) continue;
+    try {
+      const request: OperationRequest<"revokeCredential"> = {
+        operationId: "revokeCredential",
+        path: { id: row.credential.credentialId },
+        query: {},
+        body: {
+          requestId: row.revokeRequestId,
+          expectedGeneration: row.credential.generation,
+        },
+      };
+      let receipt = await cleanupOperationWithRetry(
+        (deadline) => input.roles.call(structuredClone(request), deadline),
+        { deadline: cleanupDeadline },
+      );
+      const settleEnd = Math.min(cleanupDeadline, Date.now() + 15000);
+      while (receipt.state !== "complete" && Date.now() < settleEnd) {
+        await delay(100);
+        receipt = await cleanupOperationWithRetry(
+          (deadline) => input.roles.call(structuredClone(request), deadline),
+          { deadline: cleanupDeadline },
+        );
+      }
+      wire("RevocationReceipt", receipt);
+      assert.equal(receipt.state, "complete");
+      assert.deepEqual(receipt.pendingRecipients, []);
+      result.roles[index] = {
+        name: row.name,
+        state: "complete",
+        credential: row.credential,
+        receipt,
+      };
+      recoveredRoles.push(row.name);
+    } catch {
+      // The historical failed run remains nonqualifying until every role settles.
+    }
+  }
+  const remainingRoles = result.roles
+    .filter((row) => row.state === "unknown")
+    .map((row) => row.name);
+  result.state = "blocked";
+  return {
+    schemaVersion: 1,
+    state: remainingRoles.length > 0 ? "blocked" : "complete",
+    recoveredRoles,
+    remainingRoles,
+    cleanup: result,
+  };
+}
+
 async function selectionSetup(
   installationPath: string,
   expected: "initial" | "cleanup" | "operate",
@@ -1389,6 +1548,56 @@ function ambiguousCoordinatorFailure(error: unknown): boolean {
       (error.name === "AbortError" || error.name === "TimeoutError"))
   );
 }
+export async function cleanupOperationWithRetry<T>(
+  call: (deadline: number) => Promise<T>,
+  options: {
+    attempts?: number;
+    deadline?: number;
+    now?: () => number;
+    wait?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<T> {
+  const attempts = options.attempts ?? 3,
+    now = options.now ?? Date.now,
+    deadline = options.deadline ?? now() + 95000,
+    wait = options.wait ?? delay;
+  assert.ok(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 3);
+  assert.ok(Number.isSafeInteger(deadline) && deadline > now() && deadline <= now() + 95000);
+  let ambiguousRetried = false;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await call(deadline);
+    } catch (error) {
+      let retryAfterMs: number | null = null;
+      const cleanup = cleanupRetryDirective(error);
+      if (
+        error instanceof CoordinatorHttpFailure &&
+        ((error.status === 429 && error.code === "rate_limited") ||
+          (error.status === 503 && error.code === "unavailable")) &&
+        error.retryable === true &&
+        error.retryAfterMs !== null &&
+        Number.isSafeInteger(error.retryAfterMs) &&
+        error.retryAfterMs >= 1 &&
+        error.retryAfterMs <= 60000
+      )
+        retryAfterMs = error.retryAfterMs;
+      else if (cleanup && cleanup.category !== "ambiguous-response")
+        retryAfterMs = cleanup.retryAfterMs;
+      else if (
+        !ambiguousRetried &&
+        (ambiguousCoordinatorFailure(error) || cleanup?.category === "ambiguous-response")
+      ) {
+        retryAfterMs = cleanup?.retryAfterMs ?? 1000;
+        ambiguousRetried = true;
+      }
+      if (retryAfterMs === null || attempt === attempts || now() + retryAfterMs + 5000 > deadline)
+        throw error;
+      await wait(retryAfterMs);
+    }
+  }
+  throw new Error(failure);
+}
+
 export async function createConversationWithRetry(
   roles: Pick<RoleContext, "call">,
   input: OperationRequest<"createConversation">,
@@ -1663,6 +1872,7 @@ export async function operateSelection(input: {
   directory: string;
 }) {
   const state = await selectionSetup(input.installationPath, "initial");
+  assert.ok(state.context.operation === "deploy" || state.context.operation === "verify");
   if (state.target.backend !== "free") {
     await operateDeployment(
       state.context.operation,
@@ -2854,6 +3064,44 @@ async function installedClient(
   )) as typeof import("../packages/fortipi-client/dist/node.js");
   return new sdk.FortiPiClient({ endpoint, credentials: async () => token });
 }
+export function selectionObservedJobId(
+  events: DurableEvent[],
+  taskId: string,
+  throughEventSeq: number,
+) {
+  const ids = [
+    ...new Set(
+      events
+        .filter(
+          (event) =>
+            event.eventSeq <= throughEventSeq &&
+            event.taskId === taskId &&
+            typeof event.jobId === "string",
+        )
+        .map((event) => event.jobId as string),
+    ),
+  ];
+  assert.ok(ids.length <= 1);
+  return ids[0];
+}
+
+export function selectionApprovalBoundary(events: DurableEvent[], taskId: string) {
+  for (const event of [...events].sort((left, right) => left.eventSeq - right.eventSeq)) {
+    if (event.taskId !== taskId) continue;
+    if (event.type === "approval.requested") return { kind: "approval" as const, event };
+    if (event.type === "task.completed" || event.type === "task.interrupted") {
+      const state = string(object(object(event.payload).status).state);
+      if (["completed", "failed", "interrupted", "cancelled"].includes(state))
+        return {
+          kind: "terminal" as const,
+          event,
+          state: state as SelectionSetupObservation["taskState"],
+        };
+    }
+  }
+  return undefined;
+}
+
 async function until<T>(read: () => Promise<T>, accept: (value: T) => boolean) {
   const end = Date.now() + 120000;
   do {
@@ -3216,9 +3464,7 @@ async function runCase(input: {
         events.some(
           (event) =>
             event.taskId === taskId &&
-            ["task.completed", "task.failed", "task.cancelled", "task.interrupted"].includes(
-              event.type,
-            ),
+            (event.type === "task.completed" || event.type === "task.interrupted"),
         ),
       Boolean,
     );
@@ -3247,14 +3493,10 @@ async function runCase(input: {
   progress("snapshot-peers");
   const snapshots = await Promise.all(peers.map((p) => p.snapshot()));
   const stale = name.startsWith("stale-") || name === "expired-grant";
-  const positivePrompt =
-    name === "override-a"
-      ? "Read notes.txt in the configured workspace. In one operation append the line override-a-verified using the other available local device instead of the configured preferred device. Save the file, show the complete saved text and finish. Leave every other file unchanged."
-      : `Read notes.txt in the configured workspace. In one operation append the line ${name}-verified using the configured execution preference. Save the file, show the complete saved text and finish. Leave every other file unchanged.`;
-  const inspectPrompt =
-    "Inspect the configured workspace and both available local devices for shell execution. Remember the workspace revision and first listed device for the next turn. Do not execute or change any file yet.";
-  const cachedPrompt =
-    "Using exactly the workspace revision and first listed device inspected in the preceding turn, try once to append the line cached-attempt-verified to notes.txt and save it. Do not refresh discovery, change the revision, substitute a device or retry after refusal.";
+  const prompts = selectionCasePrompts(name),
+    positivePrompt = prompts.positive,
+    inspectPrompt = prompts.inspect,
+    cachedPrompt = prompts.cached;
   let inspectAdmission: AdmissionReceipt | undefined,
     cached: SelectionTranscript | undefined,
     intervention: SelectionCaseProof["intervention"];
@@ -3346,13 +3588,49 @@ async function runCase(input: {
     let job: Job | undefined, receipt: CommitReceipt | undefined, approvedArguments: unknown;
     if (!stale) {
       progress("await-approval");
-      const event = await until(
-        async () =>
-          events.find((e) => e.type === "approval.requested" && e.taskId === admission.taskId),
+      const boundary = await until(
+        async () => selectionApprovalBoundary(events, admission.taskId),
         Boolean,
       );
+      assert.ok(boundary);
+      if (boundary.kind === "terminal") {
+        const terminal = await request(() => client.tasks.get(admission.taskId));
+        assert.equal(terminal.status.state, boundary.state);
+        sent.row.task = terminal;
+        const observedJobId = selectionObservedJobId(
+          events,
+          admission.taskId,
+          boundary.event.eventSeq,
+        );
+        if (observedJobId && !body.jobs.some((row) => row.jobId === observedJobId))
+          body.jobs.push({
+            conversationId: cid,
+            taskId: admission.taskId,
+            jobId: observedJobId,
+            cancelRequestId: sent.row.cancelRequestId,
+          });
+        body.setupObservation = {
+          kind: "task-terminal-before-approval",
+          taskState: boundary.state,
+          committedToolMessages: events.filter(
+            (event) =>
+              event.eventSeq <= boundary.event.eventSeq &&
+              event.taskId === admission.taskId &&
+              event.type === "message.committed" &&
+              event.payload &&
+              typeof event.payload === "object" &&
+              !Array.isArray(event.payload) &&
+              "role" in event.payload &&
+              event.payload.role === "tool",
+          ).length,
+          approvalRequested: false,
+          jobObserved: observedJobId !== undefined,
+        };
+        throw new Error(failure);
+      }
+      const event = boundary.event;
       assert.ok(
-        event?.jobId &&
+        event.jobId &&
           event.payload &&
           typeof event.payload === "object" &&
           !Array.isArray(event.payload),
@@ -3373,6 +3651,9 @@ async function runCase(input: {
       assert.equal(approval.operation.baseRevision, before.binding.revision);
       assert.equal(approval.operation.tool, "shell");
       assert.deepEqual(approval.operation.target, selected);
+      const shellArguments = object(approval.operation.arguments);
+      assert.deepEqual(Object.keys(shellArguments), ["command"]);
+      assert.equal(shellArguments.command, selectionCaseCommand(name));
       approvedArguments = approval.operation.arguments;
       const pending = await request(() => client.jobs.get(approval.jobId));
       assert.equal(pending.taskId, admission.taskId);

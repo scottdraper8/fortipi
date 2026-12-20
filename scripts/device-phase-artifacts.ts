@@ -27,7 +27,7 @@ import {
 } from "./verify-release-gates.ts";
 
 export type DevicePhase = "initial" | "a" | "b" | "cleanup";
-export type DeviceJob = DevicePhase | "operate";
+export type DeviceJob = DevicePhase | "operate" | "selection-recovery";
 export interface LoadedDeviceCandidate {
   candidate: CandidateManifest;
   hash: string;
@@ -47,7 +47,7 @@ export interface CurrentDeviceJobContext {
   runnerName: string;
   runnerEnvironment: string;
   runnerOs: string;
-  operation: "deploy" | "verify";
+  operation: "deploy" | "verify" | "recover";
 }
 export interface DeviceJobObservation {
   producer: Producer;
@@ -144,9 +144,11 @@ const jobs: Readonly<Record<DeviceJob, string>> = Object.freeze({
   b: "live-device-b",
   cleanup: "live-device-cleanup",
   operate: "operate",
+  "selection-recovery": "selection-cleanup-recovery",
 });
 const base = `/repos/${REPOSITORY}`;
 const workflowPath = ".github/workflows/deploy.yml";
+const recoveryWorkflowPath = ".github/workflows/selection-cleanup-recovery.yml";
 const maximum = 1_048_576;
 const cipherMaximum = 65_536;
 const phaseFiles: Readonly<Record<DevicePhase, readonly string[]>> = {
@@ -254,11 +256,16 @@ export function currentDeviceJobContext(): CurrentDeviceJobContext {
     throw new Error(reason);
   }
 }
-async function source(loaded: LoadedDeviceCandidate, request: GitHubRequest) {
-  await privilegedCheckout(loaded.candidate);
-  await trustedMain(loaded.candidate, request);
+async function workflowSourceAt(
+  sourceCommit: string,
+  path: string,
+  file: string,
+  request: GitHubRequest,
+) {
+  assert.match(sourceCommit, /^[a-f0-9]{40}$/);
+  assert.ok(path === workflowPath || path === recoveryWorkflowPath);
   const workflow = (
-    await promisify(execFile)("git", ["show", `${loaded.candidate.sourceCommit}:${workflowPath}`], {
+    await promisify(execFile)("git", ["show", `${sourceCommit}:${path}`], {
       cwd: repository,
       encoding: "buffer",
       timeout: 20000,
@@ -266,13 +273,11 @@ async function source(loaded: LoadedDeviceCandidate, request: GitHubRequest) {
       env: { PATH: process.env.PATH, LANG: "C" },
     })
   ).stdout;
-  const registered = object(await request(`${base}/actions/workflows/deploy.yml`));
+  const registered = object(await request(`${base}/actions/workflows/${file}`));
   const workflowId = integer(registered.id);
-  assert.equal(registered.path, workflowPath);
+  assert.equal(registered.path, path);
   assert.equal(registered.state, "active");
-  const content = object(
-    await request(`${base}/contents/${workflowPath}?ref=${loaded.candidate.sourceCommit}`),
-  );
+  const content = object(await request(`${base}/contents/${path}?ref=${sourceCommit}`));
   assert.equal(content.encoding, "base64");
   assert.ok(typeof content.content === "string" && content.content.length <= 4_000_000);
   assert.equal(
@@ -281,27 +286,52 @@ async function source(loaded: LoadedDeviceCandidate, request: GitHubRequest) {
   );
   return { workflowId, workflowSha256: sha256(workflow) };
 }
+
+async function source(loaded: LoadedDeviceCandidate, request: GitHubRequest) {
+  await privilegedCheckout(loaded.candidate);
+  await trustedMain(loaded.candidate, request);
+  return workflowSourceAt(loaded.candidate.sourceCommit, workflowPath, "deploy.yml", request);
+}
+async function observedRun(
+  request: GitHubRequest,
+  producer: Producer,
+  sourceCommit: string,
+  path: string,
+  state: "in_progress" | "completed",
+  conclusions: readonly ("success" | "failure" | "cancelled")[] = ["success"],
+  requireFresh = true,
+) {
+  let conclusion: string | null = null;
+  for (const suffix of ["", `/attempts/${producer.runAttempt}`]) {
+    const value = object(await request(`${base}/actions/runs/${producer.runId}${suffix}`));
+    assert.equal(value.id, producer.runId);
+    assert.equal(value.run_attempt, producer.runAttempt, "Superseded device attempt");
+    assert.equal(value.workflow_id, producer.workflowId);
+    assert.equal(value.head_sha, sourceCommit);
+    assert.equal(value.head_branch, "main");
+    assert.equal(value.event, "workflow_dispatch");
+    assert.equal(string(value.path).split("@")[0], path);
+    assert.equal(object(value.repository).id, REPOSITORY_ID);
+    assert.equal(object(value.head_repository).id, REPOSITORY_ID);
+    assert.equal(value.status, state);
+    conclusion = value.conclusion === null ? null : string(value.conclusion);
+    if (state === "completed")
+      assert.ok(
+        conclusion !== null &&
+          conclusions.includes(conclusion as "success" | "failure" | "cancelled"),
+      );
+    else assert.equal(conclusion, null);
+    if (requireFresh) freshness(string(value.updated_at), 6);
+  }
+  return conclusion;
+}
 async function run(
   loaded: LoadedDeviceCandidate,
   request: GitHubRequest,
   producer: Producer,
   state: "in_progress" | "completed",
 ) {
-  for (const suffix of ["", `/attempts/${producer.runAttempt}`]) {
-    const value = object(await request(`${base}/actions/runs/${producer.runId}${suffix}`));
-    assert.equal(value.id, producer.runId);
-    assert.equal(value.run_attempt, producer.runAttempt, "Superseded device attempt");
-    assert.equal(value.workflow_id, producer.workflowId);
-    assert.equal(value.head_sha, loaded.candidate.sourceCommit);
-    assert.equal(value.head_branch, "main");
-    assert.equal(value.event, "workflow_dispatch");
-    assert.equal(string(value.path).split("@")[0], workflowPath);
-    assert.equal(object(value.repository).id, REPOSITORY_ID);
-    assert.equal(object(value.head_repository).id, REPOSITORY_ID);
-    assert.equal(value.status, state);
-    assert.equal(value.conclusion, state === "completed" ? "success" : null);
-    freshness(string(value.updated_at), 6);
-  }
+  await observedRun(request, producer, loaded.candidate.sourceCommit, workflowPath, state);
 }
 async function selectedJob(request: GitHubRequest, producer: Producer, name: string) {
   const result: Record<string, unknown>[] = [];
@@ -443,6 +473,217 @@ export async function authorizeCurrentDeviceJob(
     await run(loaded, request, producer, "in_progress");
     await trustedMain(loaded.candidate, request);
     return immutable({ producer, job: publicJob, checkedAt: new Date().toISOString() });
+  } catch {
+    throw new Error(reason);
+  }
+}
+
+export async function authorizeSelectionRecoveryJob(
+  context: CurrentDeviceJobContext,
+  request: GitHubRequest,
+): Promise<DeviceJobObservation> {
+  try {
+    const bound = immutable(context);
+    closed(bound, [
+      "job",
+      "runId",
+      "runAttempt",
+      "repository",
+      "repositoryId",
+      "sourceCommit",
+      "ref",
+      "event",
+      "workflowRef",
+      "runnerName",
+      "runnerEnvironment",
+      "runnerOs",
+      "operation",
+    ]);
+    assert.equal(bound.job, "selection-recovery");
+    integer(bound.runId);
+    integer(bound.runAttempt);
+    assert.equal(bound.repository, REPOSITORY);
+    assert.equal(bound.repositoryId, REPOSITORY_ID);
+    assert.match(bound.sourceCommit, /^[a-f0-9]{40}$/);
+    assert.equal(bound.ref, "refs/heads/main");
+    assert.equal(bound.event, "workflow_dispatch");
+    assert.equal(bound.workflowRef, `${REPOSITORY}/${recoveryWorkflowPath}@refs/heads/main`);
+    assert.equal(bound.runnerEnvironment, "github-hosted");
+    assert.equal(bound.runnerOs, "Linux");
+    assert.equal(bound.operation, "recover");
+    string(bound.runnerName);
+    const head = (
+        await promisify(execFile)("git", ["rev-parse", "HEAD"], {
+          cwd: repository,
+          encoding: "utf8",
+          timeout: 20000,
+          maxBuffer: 1024,
+          env: { PATH: process.env.PATH, LANG: "C" },
+        })
+      ).stdout.trim(),
+      dirty = (
+        await promisify(execFile)("git", ["status", "--porcelain", "--untracked-files=no"], {
+          cwd: repository,
+          encoding: "utf8",
+          timeout: 20000,
+          maxBuffer: 1_000_000,
+          env: { PATH: process.env.PATH, LANG: "C" },
+        })
+      ).stdout,
+      recoveryDirty = (
+        await promisify(execFile)(
+          "git",
+          [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            recoveryWorkflowPath,
+            "scripts/device-phase-artifacts.ts",
+            "scripts/live-selection-evidence.ts",
+            "scripts/selection-cleanup-recovery.ts",
+            "tests/clients/roles.ts",
+          ],
+          {
+            cwd: repository,
+            encoding: "utf8",
+            timeout: 20000,
+            maxBuffer: 1_000_000,
+            env: { PATH: process.env.PATH, LANG: "C" },
+          },
+        )
+      ).stdout;
+    assert.equal(head, bound.sourceCommit);
+    assert.equal(dirty, "", "Dirty recovery source");
+    assert.equal(recoveryDirty, "", "Untracked recovery source");
+    const main = object(await request(`${base}/git/ref/heads/main`));
+    assert.equal(object(main.object).sha, bound.sourceCommit);
+    const workflow = await workflowSourceAt(
+        bound.sourceCommit,
+        recoveryWorkflowPath,
+        "selection-cleanup-recovery.yml",
+        request,
+      ),
+      producer: Producer = {
+        ...workflow,
+        workflowPath: recoveryWorkflowPath,
+        runId: bound.runId,
+        runAttempt: bound.runAttempt,
+      };
+    await observedRun(request, producer, bound.sourceCommit, recoveryWorkflowPath, "in_progress");
+    const observed = await job(request, producer, jobs[bound.job], "in_progress");
+    assert.equal(observed.sourceCommit, bound.sourceCommit);
+    assert.equal(observed.runnerName, bound.runnerName);
+    const { sourceCommit: _source, ...publicJob } = observed;
+    const refreshed = object(await request(`${base}/git/ref/heads/main`));
+    assert.equal(object(refreshed.object).sha, bound.sourceCommit);
+    await observedRun(request, producer, bound.sourceCommit, recoveryWorkflowPath, "in_progress");
+    return immutable({ producer, job: publicJob, checkedAt: new Date().toISOString() });
+  } catch {
+    throw new Error(reason);
+  }
+}
+
+export async function readHistoricalSelectionOwnershipArtifacts(
+  input: {
+    loaded: LoadedDeviceCandidate;
+    currentSourceCommit: string;
+    ownership: ArtifactReference;
+    custody: ArtifactReference;
+  },
+  request: DevicePhaseRequest,
+) {
+  try {
+    const bound = immutable(input);
+    closed(bound, ["loaded", "currentSourceCommit", "ownership", "custody"]);
+    loadedCandidate(bound.loaded);
+    assert.match(bound.currentSourceCommit, /^[a-f0-9]{40}$/);
+    assert.notEqual(bound.loaded.candidate.sourceCommit, bound.currentSourceCommit);
+    const comparison = object(
+      await request(
+        `${base}/compare/${bound.loaded.candidate.sourceCommit}%2E%2E%2E${bound.currentSourceCommit}`,
+      ),
+    );
+    assert.equal(comparison.status, "ahead");
+    assert.equal(object(comparison.merge_base_commit).sha, bound.loaded.candidate.sourceCommit);
+    reference(bound.ownership, bound.loaded.hash);
+    reference(bound.custody, bound.loaded.hash);
+    assert.equal(bound.ownership.runId, bound.custody.runId);
+    assert.equal(bound.ownership.runAttempt, bound.custody.runAttempt);
+    const workflow = await workflowSourceAt(
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "deploy.yml",
+        request,
+      ),
+      producer: Producer = {
+        ...workflow,
+        workflowPath,
+        runId: bound.ownership.runId,
+        runAttempt: bound.ownership.runAttempt,
+      },
+      conclusion = await observedRun(
+        request,
+        producer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["failure", "cancelled"],
+        false,
+      ),
+      original = await selectedJob(request, producer, jobs.initial);
+    assert.equal(original.status, "completed");
+    assert.ok(original.conclusion === "failure" || original.conclusion === "cancelled");
+    assert.equal(original.conclusion, conclusion);
+    const labels = Array.isArray(original.labels)
+      ? original.labels.map((label) => string(label))
+      : [];
+    assert.ok(labels.includes("ubuntu-24.04") && !labels.includes("self-hosted"));
+    const startedAt = string(original.started_at),
+      completedAt = string(original.completed_at);
+    assert.ok(time(completedAt) >= time(startedAt));
+    const observed: DeviceJobObservation = {
+      producer,
+      job: {
+        id: integer(original.id),
+        name: jobs.initial,
+        runnerId: integer(original.runner_id),
+        runnerName: string(original.runner_name),
+        labels,
+        startedAt,
+        completedAt,
+      },
+      checkedAt: new Date().toISOString(),
+    };
+    const selected: Record<string, { value: Record<string, unknown>; sha256: string }> = {};
+    for (const [key, prefix, member] of [
+      ["ownership", "selection-ownership", "selection-ownership.json"],
+      ["custody", "selection-custody", "selection-custody.json"],
+    ] as const) {
+      const ref = bound[key];
+      await savedArtifact(bound.loaded, ref, request, observed, prefix, maximum + 65536);
+      const members = await memberSet(ref, { [member]: maximum }, member, request),
+        bytes = members[member];
+      assert.ok(bytes);
+      const value = canonical(bytes, maximum);
+      assert.equal(value.schemaVersion, 1);
+      assert.equal(value.sourceCommit, bound.loaded.candidate.sourceCommit);
+      assert.equal(value.candidateSha256, bound.loaded.hash);
+      assert.equal(value.scope, bound.loaded.candidate.scope);
+      assertProducer(value.producer);
+      assert.deepEqual(value.producer, producer);
+      assert.equal(value.jobId, observed.job.id);
+      assert.ok(
+        time(string(value.checkedAt)) >= time(startedAt) &&
+          time(string(value.checkedAt)) <= time(completedAt),
+      );
+      selected[key] = { value, sha256: sha256(bytes) };
+    }
+    assert.notEqual(bound.ownership.artifactId, bound.custody.artifactId);
+    const ownership = selected.ownership,
+      custody = selected.custody;
+    assert.ok(ownership && custody);
+    return immutable({ ownership, custody, conclusion });
   } catch {
     throw new Error(reason);
   }

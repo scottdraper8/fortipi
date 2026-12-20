@@ -969,14 +969,15 @@ export async function trustedMain(
     assert.equal(target.sha, candidate.sourceCommit, "Existing tag conflicts");
   }
 }
-export async function verifyProducer(
+async function verifyProducerAuthority(
   candidate: CandidateManifest,
   kind: GateKind,
   producer: Producer,
   artifact: ArtifactReference,
   request: GitHubRequest,
-  now = Date.now(),
-  expectedMetadataSha256?: string,
+  now: number,
+  expectedMetadataSha256: string | undefined,
+  requireFreshness: boolean,
 ): Promise<void> {
   assertProducer(producer);
   const rule = policy[kind];
@@ -1011,7 +1012,7 @@ export async function verifyProducer(
     assert.equal(value.status, "completed");
     assert.equal(value.conclusion, "success");
     assert.equal(string(value.path).split("@")[0], producer.workflowPath);
-    freshness(string(value.updated_at), rule.hours, now);
+    if (requireFreshness) freshness(string(value.updated_at), rule.hours, now);
   }
   const content = object(
     await request(`${base}/contents/${producer.workflowPath}?ref=${candidate.sourceCommit}`),
@@ -1086,6 +1087,45 @@ export async function verifyProducer(
       "Receipt bytes differ from actual producer archive",
     );
   }
+}
+
+export async function verifyProducer(
+  candidate: CandidateManifest,
+  kind: GateKind,
+  producer: Producer,
+  artifact: ArtifactReference,
+  request: GitHubRequest,
+  now = Date.now(),
+  expectedMetadataSha256?: string,
+): Promise<void> {
+  return verifyProducerAuthority(
+    candidate,
+    kind,
+    producer,
+    artifact,
+    request,
+    now,
+    expectedMetadataSha256,
+    true,
+  );
+}
+
+export async function verifyHistoricalCandidateProducer(
+  candidate: CandidateManifest,
+  artifact: ArtifactReference,
+  request: GitHubRequest,
+  now = Date.now(),
+): Promise<void> {
+  return verifyProducerAuthority(
+    candidate,
+    "candidate",
+    candidate.producer,
+    artifact,
+    request,
+    now,
+    undefined,
+    false,
+  );
 }
 export interface ProofInput {
   artifact: ArtifactReference;
