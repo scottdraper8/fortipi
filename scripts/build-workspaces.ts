@@ -13,6 +13,12 @@ export const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const publicPackages = ["contract", "client", "tui", "executor", "cli"] as const;
 export const packagePaths = publicPackages.map((name) => `packages/fortipi-${name}`);
 export const projects = [...packagePaths, "apps/worker"];
+export const FULL_SOURCE_TEST_ROOTS = [
+  "scripts/test/release",
+  ...packagePaths.map((path) => `${path}/test`),
+  "apps/worker/test",
+  "tests/clients",
+] as const;
 export const FULL_SOURCE_TEST_TIMEOUT_MS = 40 * 60_000;
 // Source files can each own multiple Wrangler, Miniflare and packager children.
 // Preserve hosted-runner concurrency while bounding larger local hosts.
@@ -175,21 +181,17 @@ export async function tests(
     paths.has(gates) ? [gates] : [],
     paths.has(provenance) ? [provenance] : [],
   ])
-    if (selected.length)
-      await execute(
-        process.execPath,
-        [
-          ...diagnostics,
-          ...(observeProcesses && selected.length > 1
-            ? [`--test-concurrency=${SOURCE_TEST_CONCURRENCY}`]
-            : []),
-          "--test",
-          "--test-reporter=tap",
-          ...selected,
-        ],
-        directory,
-        remainingTimeout(),
-      );
+    if (selected.length) {
+      const arguments_ =
+        observeProcesses && selected.length > 1
+          ? [
+              join(directory, "scripts/source-test-runner.ts"),
+              `--concurrency=${SOURCE_TEST_CONCURRENCY}`,
+              ...selected,
+            ]
+          : [...diagnostics, "--test", "--test-reporter=tap", ...selected];
+      await execute(process.execPath, arguments_, directory, remainingTimeout());
+    }
 }
 
 async function assertWorkerBuildInputsClean(): Promise<void> {
@@ -394,16 +396,7 @@ export async function main(command: string | undefined): Promise<void> {
     case "test":
       await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts", "--check"]);
       await generateWorkerValidators();
-      await tests(
-        [
-          ...packagePaths.map((p) => `${p}/test`),
-          "apps/worker/test",
-          "scripts/test/release",
-          "tests/clients",
-        ],
-        true,
-        FULL_SOURCE_TEST_TIMEOUT_MS,
-      );
+      await tests([...FULL_SOURCE_TEST_ROOTS], true, FULL_SOURCE_TEST_TIMEOUT_MS);
       return;
     case "test:executor": {
       const windowsCi = process.platform === "win32" && process.env.GITHUB_ACTIONS === "true";
