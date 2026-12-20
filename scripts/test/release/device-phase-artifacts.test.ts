@@ -103,6 +103,11 @@ test("historical selection recovery binds a failed ancestor run to exact separat
   assert.equal(actual.conclusion, "failure");
   assert.deepEqual(actual.ownership.value, f.ownershipJournal);
   assert.equal(actual.custody.value.jobId, f.ownershipJournal.jobId);
+  f.fault("cancelled-job");
+  assert.equal(
+    (await readHistoricalSelectionOwnershipArtifacts(historical, f.request)).conclusion,
+    "cancelled",
+  );
   for (const fault of [
     "wrong-window",
     "attempt-after-zip",

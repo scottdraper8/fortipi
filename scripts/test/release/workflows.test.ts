@@ -506,7 +506,7 @@ test("selection cleanup recovery authenticates historical custody without becomi
   assert.ok(authorization > 0 && recovery > authorization && upload > recovery);
   assert.equal(object(steps[authorization]?.env).GITHUB_TOKEN, "$" + "{{ github.token }}");
   assert.equal(object(steps[authorization]?.env).FORTIPI_ADMIN_TOKEN, undefined);
-  assert.equal(object(steps[recovery]?.env).GITHUB_TOKEN, undefined);
+  assert.equal(object(steps[recovery]?.env).GITHUB_TOKEN, "");
   assert.equal(
     object(steps[recovery]?.env).FORTIPI_ADMIN_TOKEN,
     "$" + "{{ secrets.FORTIPI_ADMIN_TOKEN }}",

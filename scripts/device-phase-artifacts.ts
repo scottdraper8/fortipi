@@ -529,9 +529,33 @@ export async function authorizeSelectionRecoveryJob(
           maxBuffer: 1_000_000,
           env: { PATH: process.env.PATH, LANG: "C" },
         })
+      ).stdout,
+      recoveryDirty = (
+        await promisify(execFile)(
+          "git",
+          [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            recoveryWorkflowPath,
+            "scripts/device-phase-artifacts.ts",
+            "scripts/live-selection-evidence.ts",
+            "scripts/selection-cleanup-recovery.ts",
+            "tests/clients/roles.ts",
+          ],
+          {
+            cwd: repository,
+            encoding: "utf8",
+            timeout: 20000,
+            maxBuffer: 1_000_000,
+            env: { PATH: process.env.PATH, LANG: "C" },
+          },
+        )
       ).stdout;
     assert.equal(head, bound.sourceCommit);
     assert.equal(dirty, "", "Dirty recovery source");
+    assert.equal(recoveryDirty, "", "Untracked recovery source");
     const main = object(await request(`${base}/git/ref/heads/main`));
     assert.equal(object(main.object).sha, bound.sourceCommit);
     const workflow = await workflowSourceAt(

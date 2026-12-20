@@ -89,6 +89,7 @@ jobs:
           --out "$RUNNER_TEMP/selection-recovery/authorization.json"
       - name: Settle authenticated unknown credentials
         env:
+          GITHUB_TOKEN: ""
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
           CONFIRM: ${{ inputs.confirm }}
         run: >-

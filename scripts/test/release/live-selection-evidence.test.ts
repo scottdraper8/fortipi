@@ -29,7 +29,9 @@ import {
   type SelectionOwnership,
   type SelectionStage,
   selectionApprovalBoundary,
+  selectionCaseCommand,
   selectionCasePrompts,
+  selectionObservedJobId,
   selectionSetupFailure,
   selectionTarget,
   sendSelectionTurn,
@@ -159,7 +161,7 @@ test("selection prompts require the exact public tool protocol", () => {
     assert.match(prompt, /fortipi_dispatch exactly once/);
     assert.match(prompt, /tool set to shell/);
     assert.match(prompt, /no explicit target/);
-    assert.match(prompt, new RegExp(`${name}-verified`));
+    assert.ok(prompt.includes(JSON.stringify(selectionCaseCommand(name))));
     assert.match(prompt, /Do not finish without both tool calls/);
   }
   const override = selectionCasePrompts("override-a").positive;
@@ -167,6 +169,7 @@ test("selection prompts require the exact public tool protocol", () => {
   assert.match(override, /fortipi_context exactly once/);
   assert.match(override, /fortipi_dispatch exactly once/);
   assert.match(override, /other eligible local device passed explicitly as target/);
+  assert.ok(override.includes(JSON.stringify(selectionCaseCommand("override-a"))));
   assert.doesNotMatch(override, /no explicit target/);
   const stale = selectionCasePrompts("stale-revision");
   assert.match(stale.inspect, /fortipi_context exactly once/);
@@ -174,38 +177,78 @@ test("selection prompts require the exact public tool protocol", () => {
   assert.match(stale.cached, /Do not call fortipi_context again/);
   assert.match(stale.cached, /fortipi_dispatch exactly once/);
   assert.match(stale.cached, /first listed target remembered from that turn passed explicitly/);
+  assert.ok(stale.cached.includes(JSON.stringify(selectionCaseCommand("cached-attempt"))));
 });
 
-test("approval observation fails promptly when the task terminates without a job", () => {
-  const event = (eventSeq: number, type: DurableEvent["type"], state?: string): DurableEvent =>
-    ({
-      eventSeq,
-      type,
-      taskId: "task",
+test("approval observation fails promptly on real terminal task events", () => {
+  const base = (eventSeq: number) => ({
+      protocolVersion: "1.0" as const,
+      schemaVersion: "1.0.0" as const,
+      deploymentId: "deployment",
+      conversationId: "conversation",
+      eventId: `event-${eventSeq}`,
       timestamp: eventSeq,
-      payload: state ? { state } : { approvalId: "approval" },
-      ...(type === "approval.requested" ? { jobId: "job" } : {}),
-    }) as DurableEvent;
+      taskId: "task",
+      durability: "durable" as const,
+      eventSeq,
+    }),
+    taskEvent = (
+      eventSeq: number,
+      type: "task.completed" | "task.interrupted",
+      state: "completed" | "failed" | "interrupted" | "cancelled" | "running",
+      jobId?: string,
+    ): DurableEvent => ({
+      ...base(eventSeq),
+      type,
+      ...(jobId ? { jobId } : {}),
+      payload: {
+        taskId: "task",
+        conversationId: "conversation",
+        version: 1,
+        status: { state },
+      },
+    }),
+    approvalEvent = (eventSeq: number): DurableEvent =>
+      ({
+        ...base(eventSeq),
+        type: "approval.requested",
+        jobId: "job",
+        payload: { approvalId: "approval" },
+      }) as DurableEvent;
   assert.deepEqual(
     selectionApprovalBoundary(
-      [event(4, "task.state.changed", "completed"), event(3, "approval.requested")],
+      [taskEvent(4, "task.completed", "completed"), approvalEvent(3)],
       "task",
     ),
-    { kind: "approval", event: event(3, "approval.requested") },
+    { kind: "approval", event: approvalEvent(3) },
   );
   assert.deepEqual(
     selectionApprovalBoundary(
-      [event(4, "approval.requested"), event(3, "task.state.changed", "completed")],
+      [approvalEvent(4), taskEvent(3, "task.completed", "completed")],
       "task",
     ),
     {
       kind: "terminal",
-      event: event(3, "task.state.changed", "completed"),
+      event: taskEvent(3, "task.completed", "completed"),
       state: "completed",
     },
   );
+  const interrupted = taskEvent(2, "task.interrupted", "failed", "job");
+  assert.deepEqual(selectionApprovalBoundary([interrupted], "task"), {
+    kind: "terminal",
+    event: interrupted,
+    state: "failed",
+  });
+  assert.equal(selectionObservedJobId([interrupted], "task", interrupted.eventSeq), "job");
+  assert.throws(() =>
+    selectionObservedJobId(
+      [interrupted, { ...interrupted, eventSeq: 3, eventId: "event-3", jobId: "other-job" }],
+      "task",
+      3,
+    ),
+  );
   assert.equal(
-    selectionApprovalBoundary([event(2, "task.state.changed", "running")], "task"),
+    selectionApprovalBoundary([taskEvent(2, "task.completed", "running")], "task"),
     undefined,
   );
 });
@@ -324,6 +367,11 @@ test("selection setup failures retain only bounded nonsecret diagnostics", async
   owned.body.setupStep = "await-approval";
   owned.body.setupFailure.step = owned.body.setupStep;
   assertSelectionOwnership(owned);
+  owned.body.setupObservation.taskState = "interrupted";
+  owned.body.setupObservation.jobObserved = true;
+  assertSelectionOwnership(owned);
+  owned.body.setupObservation.taskState = "completed";
+  owned.body.setupObservation.jobObserved = false;
   owned.body.setupObservation.committedToolMessages = 17;
   assert.throws(() => assertSelectionOwnership(owned));
   owned.body.setupObservation.committedToolMessages = 1;
@@ -714,8 +762,8 @@ test("historical cleanup recovery revisits only authenticated unknown credential
     return {
       operationId: "recovery-revoke-operation",
       revocationId: "recovery-revocation",
-      state: "complete",
-      pendingRecipients: [],
+      state: revocations === 2 ? "pending" : "complete",
+      pendingRecipients: revocations === 2 ? [{ kind: "agent", id: "recovery-recipient" }] : [],
     };
   }) as RoleContext["call"];
   const journal = new SelectionJournal(owned, roles, admin, async () => {});
@@ -739,7 +787,7 @@ test("historical cleanup recovery revisits only authenticated unknown credential
   assert.equal(recovered.cleanup.finalDeployment, undefined);
   assert.equal(recovered.cleanup.roles[0]?.state, "complete");
   assert.ok(recovered.cleanup.roles.slice(1).every((row) => row.state === "not-issued"));
-  assert.equal(revocations, 2);
+  assert.equal(revocations, 3);
 });
 
 test("conversation setup retries only validated idempotent transient failures", async (t) => {

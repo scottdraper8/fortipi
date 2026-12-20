@@ -192,17 +192,20 @@ export const selectionEvidenceCases: readonly SelectionCase[] = [
   "expired-grant",
   "stale-executor",
 ];
+export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
+  return `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt`;
+}
 export function selectionCasePrompts(name: SelectionCase) {
-  const positive =
-    name === "override-a"
-      ? "Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and both eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, the other eligible local device passed explicitly as target instead of the configured preferred device, and arguments.command set to one shell command that reads notes.txt, appends exactly the line override-a-verified, saves the file and prints the complete saved text. Do not finish without both tool calls. Leave every other file unchanged."
-      : `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, no explicit target so the configured execution preference chooses the device, and arguments.command set to one shell command that reads notes.txt, appends exactly the line ${name}-verified, saves the file and prints the complete saved text. Do not finish without both tool calls. Leave every other file unchanged.`;
+  const command = JSON.stringify(selectionCaseCommand(name)),
+    positive =
+      name === "override-a"
+        ? `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and both eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, the other eligible local device passed explicitly as target instead of the configured preferred device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`
+        : `Call fortipi_context exactly once first with tool set to shell to discover the configured workspaceId, baseRevision and eligible local devices. Then call fortipi_dispatch exactly once with tool set to shell, the discovered workspaceId and baseRevision, no explicit target so the configured execution preference chooses the device, and arguments.command set exactly to ${command}. Do not finish without both tool calls. Leave every other file unchanged.`;
   return {
     positive,
     inspect:
       "Call fortipi_context exactly once with tool set to shell to inspect the configured workspaceId, baseRevision and both eligible local devices. Remember the exact workspaceId, baseRevision and first listed target for the next turn. Do not call fortipi_dispatch or change any file yet.",
-    cached:
-      "Do not call fortipi_context again. Call fortipi_dispatch exactly once with tool set to shell, exactly the workspaceId and baseRevision remembered from the preceding turn, the first listed target remembered from that turn passed explicitly, and arguments.command set to one shell command that tries once to append exactly the line cached-attempt-verified to notes.txt and save it. Do not refresh discovery, change the revision, substitute a device or retry after refusal.",
+    cached: `Do not call fortipi_context again. Call fortipi_dispatch exactly once with tool set to shell, exactly the workspaceId and baseRevision remembered from the preceding turn, the first listed target remembered from that turn passed explicitly, and arguments.command set exactly to ${JSON.stringify(selectionCaseCommand("cached-attempt"))}. Do not refresh discovery, change the revision, substitute a device or retry after refusal.`,
   };
 }
 const selectionSetupSteps = [
@@ -330,10 +333,10 @@ export interface SelectionSetupFailure {
 }
 export interface SelectionSetupObservation {
   kind: "task-terminal-before-approval";
-  taskState: "completed" | "failed" | "cancelled";
+  taskState: "completed" | "failed" | "interrupted" | "cancelled";
   committedToolMessages: number;
   approvalRequested: false;
-  jobObserved: false;
+  jobObserved: boolean;
 }
 export interface SelectionOwnership {
   schemaVersion: 1;
@@ -685,14 +688,16 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "jobObserved",
     ]);
     assert.equal(observation.kind, "task-terminal-before-approval");
-    assert.ok(["completed", "failed", "cancelled"].includes(String(observation.taskState)));
+    assert.ok(
+      ["completed", "failed", "interrupted", "cancelled"].includes(String(observation.taskState)),
+    );
     assert.ok(
       Number.isSafeInteger(observation.committedToolMessages) &&
         (observation.committedToolMessages as number) >= 0 &&
         (observation.committedToolMessages as number) <= 16,
     );
     assert.equal(observation.approvalRequested, false);
-    assert.equal(observation.jobObserved, false);
+    assert.equal(typeof observation.jobObserved, "boolean");
     assert.equal(body.setupStage, "exercise-routing");
     assert.ok(
       typeof body.setupCase === "string" &&
@@ -1468,18 +1473,26 @@ export async function recoverSelectionCredentialCleanup(input: {
     if (row.issuance !== "known" || !row.credential) continue;
     try {
       const request: OperationRequest<"revokeCredential"> = {
-          operationId: "revokeCredential",
-          path: { id: row.credential.credentialId },
-          query: {},
-          body: {
-            requestId: row.revokeRequestId,
-            expectedGeneration: row.credential.generation,
-          },
+        operationId: "revokeCredential",
+        path: { id: row.credential.credentialId },
+        query: {},
+        body: {
+          requestId: row.revokeRequestId,
+          expectedGeneration: row.credential.generation,
         },
+      };
+      let receipt = await cleanupOperationWithRetry(
+        (deadline) => input.roles.call(structuredClone(request), deadline),
+        { deadline: cleanupDeadline },
+      );
+      const settleEnd = Math.min(cleanupDeadline, Date.now() + 15000);
+      while (receipt.state !== "complete" && Date.now() < settleEnd) {
+        await delay(100);
         receipt = await cleanupOperationWithRetry(
           (deadline) => input.roles.call(structuredClone(request), deadline),
           { deadline: cleanupDeadline },
         );
+      }
       wire("RevocationReceipt", receipt);
       assert.equal(receipt.state, "complete");
       assert.deepEqual(receipt.pendingRecipients, []);
@@ -1497,7 +1510,7 @@ export async function recoverSelectionCredentialCleanup(input: {
   const remainingRoles = result.roles
     .filter((row) => row.state === "unknown")
     .map((row) => row.name);
-  result.state = remainingRoles.length > 0 || !result.finalDeployment ? "blocked" : "complete";
+  result.state = "blocked";
   return {
     schemaVersion: 1,
     state: remainingRoles.length > 0 ? "blocked" : "complete",
@@ -3051,23 +3064,40 @@ async function installedClient(
   )) as typeof import("../packages/fortipi-client/dist/node.js");
   return new sdk.FortiPiClient({ endpoint, credentials: async () => token });
 }
+export function selectionObservedJobId(
+  events: DurableEvent[],
+  taskId: string,
+  throughEventSeq: number,
+) {
+  const ids = [
+    ...new Set(
+      events
+        .filter(
+          (event) =>
+            event.eventSeq <= throughEventSeq &&
+            event.taskId === taskId &&
+            typeof event.jobId === "string",
+        )
+        .map((event) => event.jobId as string),
+    ),
+  ];
+  assert.ok(ids.length <= 1);
+  return ids[0];
+}
+
 export function selectionApprovalBoundary(events: DurableEvent[], taskId: string) {
   for (const event of [...events].sort((left, right) => left.eventSeq - right.eventSeq)) {
     if (event.taskId !== taskId) continue;
     if (event.type === "approval.requested") return { kind: "approval" as const, event };
-    if (
-      event.type === "task.state.changed" &&
-      event.payload &&
-      typeof event.payload === "object" &&
-      !Array.isArray(event.payload) &&
-      "state" in event.payload &&
-      ["completed", "failed", "cancelled"].includes(String(event.payload.state))
-    )
-      return {
-        kind: "terminal" as const,
-        event,
-        state: String(event.payload.state) as "completed" | "failed" | "cancelled",
-      };
+    if (event.type === "task.completed" || event.type === "task.interrupted") {
+      const state = string(object(object(event.payload).status).state);
+      if (["completed", "failed", "interrupted", "cancelled"].includes(state))
+        return {
+          kind: "terminal" as const,
+          event,
+          state: state as SelectionSetupObservation["taskState"],
+        };
+    }
   }
   return undefined;
 }
@@ -3434,9 +3464,7 @@ async function runCase(input: {
         events.some(
           (event) =>
             event.taskId === taskId &&
-            ["task.completed", "task.failed", "task.cancelled", "task.interrupted"].includes(
-              event.type,
-            ),
+            (event.type === "task.completed" || event.type === "task.interrupted"),
         ),
       Boolean,
     );
@@ -3569,6 +3597,18 @@ async function runCase(input: {
         const terminal = await request(() => client.tasks.get(admission.taskId));
         assert.equal(terminal.status.state, boundary.state);
         sent.row.task = terminal;
+        const observedJobId = selectionObservedJobId(
+          events,
+          admission.taskId,
+          boundary.event.eventSeq,
+        );
+        if (observedJobId && !body.jobs.some((row) => row.jobId === observedJobId))
+          body.jobs.push({
+            conversationId: cid,
+            taskId: admission.taskId,
+            jobId: observedJobId,
+            cancelRequestId: sent.row.cancelRequestId,
+          });
         body.setupObservation = {
           kind: "task-terminal-before-approval",
           taskState: boundary.state,
@@ -3584,7 +3624,7 @@ async function runCase(input: {
               event.payload.role === "tool",
           ).length,
           approvalRequested: false,
-          jobObserved: false,
+          jobObserved: observedJobId !== undefined,
         };
         throw new Error(failure);
       }
@@ -3611,6 +3651,9 @@ async function runCase(input: {
       assert.equal(approval.operation.baseRevision, before.binding.revision);
       assert.equal(approval.operation.tool, "shell");
       assert.deepEqual(approval.operation.target, selected);
+      const shellArguments = object(approval.operation.arguments);
+      assert.deepEqual(Object.keys(shellArguments), ["command"]);
+      assert.equal(shellArguments.command, selectionCaseCommand(name));
       approvedArguments = approval.operation.arguments;
       const pending = await request(() => client.jobs.get(approval.jobId));
       assert.equal(pending.taskId, admission.taskId);

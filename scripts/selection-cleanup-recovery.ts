@@ -19,6 +19,7 @@ import {
 import type { ArtifactReference, Producer } from "./verify-release-gates.ts";
 import {
   assertCandidate,
+  assertDeployment,
   assertProducer,
   canonicalJson,
   cliArgs,
@@ -218,7 +219,9 @@ export async function authorizeHistoricalSelectionCleanup(input: {
   assert.deepEqual(ownership.body.reviewedTarget, target);
   const declared = object(object(target.operator).deployment),
     deployment = ownership.body.issuanceDeployment;
-  assert.ok(deployment);
+  assertDeployment(deployment);
+  assert.equal(deployment.sourceCommit, ownership.sourceCommit);
+  assert.equal(deployment.candidateSha256, candidateSha256);
   assert.equal(deployment.origin, declared.origin);
   assert.equal(deployment.workerName, declared.name);
   assert.equal(deployment.accountBindingSha256, target.accountBindingSha256);
