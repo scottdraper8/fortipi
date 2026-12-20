@@ -190,13 +190,8 @@ export async function authorizeHistoricalSelectionCleanup(input: {
   const current = await authorizeSelectionRecoveryJob(context, request);
   assert.equal(candidateReference.candidateSha256, ownershipReference.candidateSha256);
   assert.equal(candidateReference.candidateSha256, custodyReference.candidateSha256);
-  const candidateArchive = await request.verifyArtifactMembers(
-    candidateReference,
-    Object.freeze({ "candidate.json": 8_000_000 }),
-  );
-  assert.deepEqual(candidateArchive.names, ["candidate.json"]);
-  const candidateBytes = candidateArchive.members["candidate.json"];
-  assert.ok(candidateBytes);
+  const candidateBytes = await request.verifyArtifact(candidateReference, "candidate.json");
+  assert.ok(candidateBytes && candidateBytes.length <= 8_000_000);
   const candidate: unknown = JSON.parse(candidateBytes.toString("utf8"));
   assertCandidate(candidate);
   assert.equal(candidateBytes.toString("utf8"), `${canonicalJson(candidate)}\n`);
