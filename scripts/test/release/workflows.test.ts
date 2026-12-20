@@ -535,6 +535,8 @@ test("selection cleanup recovery authenticates historical custody without becomi
     execute = source.slice(
       source.indexOf("export async function executeAuthorizedSelectionCleanup"),
     );
+  assert.match(source, /request\.verifyArtifact\(candidateReference, "candidate\.json"\)/);
+  assert.doesNotMatch(source, /verifyArtifactMembers\(\s*candidateReference/);
   assert.ok(execute.indexOf("canonicalAuthorization(authorizationPath)") >= 0);
   assert.ok(
     execute.indexOf("canonicalAuthorization(authorizationPath)") <
