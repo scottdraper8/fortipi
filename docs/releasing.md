@@ -3,9 +3,14 @@
 The v0.1.0 migration retains the pre-release ControlPlane namespace as the unbound
 `RetiredControlPlane` class and creates a fresh `ControlPlane` namespace. Pre-release
 qualification state is therefore preserved but cannot consume v0.1.0 control capacity.
-Release qualification uses stable idempotency identities for its agent and workspace,
-then reads the workspace's current revision before mutation. Retries therefore reuse the
-same capacity reservations while using fresh conversations and ephemeral credentials.
+Release qualification derives stable agent and workspace request identities from the
+exact candidate digest, then reads the workspace's current revision before mutation.
+The same candidate reuses only those two identities; conversations, credentials,
+executors and effect requests remain fresh. A complete fresh-workspace selection retains
+six of the Free profile's eight versions, leaving a two-publication margin. Retries can
+consume that margin and are not capacity-free. Qualification fails closed at the bound;
+it does not raise retention, delete revisions or reuse effect identities. Historical
+cleanup uses the request identities persisted in the failed run's ownership artifact.
 
 Only the parent operator dispatches release/deploy workflows. Source tooling passing is not a published or deployed release. Required evidence remains unavailable until the actual producers run successfully at the final source, version, scope and image. `fortipi-ci-test` is permanently nonpublishable.
 
