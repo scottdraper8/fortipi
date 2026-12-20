@@ -341,7 +341,7 @@ async function fixture(
         },
       });
     if (path.includes("/git/matching-refs/")) return send([]);
-    if (path.includes(`/compare/${c.sourceCommit}...`))
+    if (path.includes(`/compare/${c.sourceCommit}%2E%2E%2E`))
       return send({
         status: "ahead",
         ahead_by: 1,

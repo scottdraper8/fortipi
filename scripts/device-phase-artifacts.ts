@@ -577,7 +577,7 @@ export async function readHistoricalSelectionOwnershipArtifacts(
     assert.notEqual(bound.loaded.candidate.sourceCommit, bound.currentSourceCommit);
     const comparison = object(
       await request(
-        `${base}/compare/${bound.loaded.candidate.sourceCommit}...${bound.currentSourceCommit}`,
+        `${base}/compare/${bound.loaded.candidate.sourceCommit}%2E%2E%2E${bound.currentSourceCommit}`,
       ),
     );
     assert.equal(comparison.status, "ahead");
