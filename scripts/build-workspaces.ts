@@ -1,7 +1,17 @@
 import { execFile, spawn } from "node:child_process";
 import { chmod, copyFile, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -14,10 +24,17 @@ export const publicPackages = ["contract", "client", "tui", "executor", "cli"] a
 export const packagePaths = publicPackages.map((name) => `packages/fortipi-${name}`);
 export const projects = [...packagePaths, "apps/worker"];
 export const FULL_SOURCE_TEST_ROOTS = [
-  "scripts/test/release",
   ...packagePaths.map((path) => `${path}/test`),
   "apps/worker/test",
+  "scripts/test/release",
   "tests/clients",
+] as const;
+export const FULL_SOURCE_TEST_PRIORITY = [
+  "scripts/test/release/live-recovery-evidence.test.ts",
+  "scripts/test/release/application-recovery-coordinator.test.ts",
+  "scripts/test/release/platform-recovery.test.ts",
+  "scripts/test/release/distribution.test.ts",
+  "scripts/test/release/application-recovery-existing.test.ts",
 ] as const;
 export const FULL_SOURCE_TEST_TIMEOUT_MS = 40 * 60_000;
 // Source files can each own multiple Wrangler, Miniflare and packager children.
@@ -97,6 +114,36 @@ export async function filesBelow(path: string): Promise<string[]> {
   return result.sort();
 }
 
+export function fullSourceTestAdmission(
+  files: readonly string[],
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const path = platform === "win32" ? win32 : posix;
+  const identities = files.map((file) => path.resolve(file));
+  if (new Set(identities).size !== files.length) return [...files];
+  const priority = FULL_SOURCE_TEST_PRIORITY.map((file) => path.resolve(directory, file));
+  const selected = new Set(identities);
+  if (!priority.every((file) => selected.has(file))) return [...files];
+  const prioritySet = new Set(priority);
+  const remaining = files.filter((_, index) => !prioritySet.has(identities[index] as string));
+  if (remaining.length !== files.length - priority.length) return [...files];
+  const positions = new Map(
+    priority.map((file, index) => [Math.floor((index * files.length) / priority.length), file]),
+  );
+  const byIdentity = new Map(
+    identities.map((identity, index) => [identity, files[index] as string]),
+  );
+  const ordered: string[] = [];
+  let remainingIndex = 0;
+  for (let index = 0; index < files.length; index += 1) {
+    const priorityIdentity = positions.get(index);
+    if (priorityIdentity !== undefined) ordered.push(byIdentity.get(priorityIdentity) as string);
+    else ordered.push(remaining[remainingIndex++] as string);
+  }
+  return ordered;
+}
+
 export async function tests(
   roots: string[],
   observeProcesses = false,
@@ -159,8 +206,12 @@ export async function tests(
   );
   // These files assert wall-clock approval and child-process deadlines. Keep
   // them free from unrelated instrumented Windows I/O without changing a deadline.
+  const fullCorpus =
+    observeProcesses &&
+    roots.length === FULL_SOURCE_TEST_ROOTS.length &&
+    roots.every((root, index) => root === FULL_SOURCE_TEST_ROOTS[index]);
   const primary = [
-    parallel,
+    fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel,
     ...(windowsMetrics
       ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
       : []),
