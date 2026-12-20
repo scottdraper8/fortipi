@@ -55,6 +55,7 @@ const jobNames = {
   b: "live-device-b",
   cleanup: "live-device-cleanup",
   operate: "operate",
+  "selection-recovery": "selection-cleanup-recovery",
 } as const;
 
 function workspace(note: string, revision: string) {

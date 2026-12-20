@@ -1,0 +1,105 @@
+name: Recover failed selection cleanup
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Exact historical candidate ArtifactReference JSON
+        type: string
+        required: true
+      ownership:
+        description: Exact historical selection ownership ArtifactReference JSON
+        type: string
+        required: true
+      custody:
+        description: Exact historical selection custody ArtifactReference JSON
+        type: string
+        required: true
+      target:
+        description: Validated nonsecret TargetDescriptor JSON
+        type: string
+        required: true
+      confirm:
+        description: recover selection cleanup RUN ATTEMPT CANDIDATE_SHA256
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fortipi-selection-cleanup-recovery
+  cancel-in-progress: false
+env:
+  CI: "true"
+  OPERATION: recover
+jobs:
+  selection-cleanup-recovery:
+    if: github.ref == 'refs/heads/main' && github.repository == 'scottdraper8/fortipi'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443 github.com:443 nodejs.org:443 registry.npmjs.org:443
+            release-assets.githubusercontent.com:443 objects.githubusercontent.com:443
+            *.actions.githubusercontent.com:443 *.blob.core.windows.net:443 *.stepsecurity.io:443
+            *.workers.dev:443
+      - name: Require Linux hardener service active
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "26.13.1"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12.25.1
+          run_install: false
+          cache: false
+      - run: node scripts/install-dependencies.ts
+      - run: node scripts/build-workspaces.ts build:evidence
+      - name: Save bounded recovery references
+        env:
+          CANDIDATE_REFERENCE: ${{ inputs.candidate }}
+          OWNERSHIP_REFERENCE: ${{ inputs.ownership }}
+          CUSTODY_REFERENCE: ${{ inputs.custody }}
+          TARGET_REFERENCE: ${{ inputs.target }}
+        run: |
+          node scripts/prepare-release.ts descriptor --kind candidate --out "$RUNNER_TEMP/candidate-reference.json"
+          JOURNAL_REFERENCE="$OWNERSHIP_REFERENCE" node scripts/prepare-release.ts descriptor --kind journal --out "$RUNNER_TEMP/ownership-reference.json"
+          JOURNAL_REFERENCE="$CUSTODY_REFERENCE" node scripts/prepare-release.ts descriptor --kind journal --out "$RUNNER_TEMP/custody-reference.json"
+          node scripts/prepare-release.ts descriptor --kind target --out "$RUNNER_TEMP/target.json"
+      - name: Authenticate historical custody before protected credentials
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/selection-cleanup-recovery.ts authorize
+          --candidate "$RUNNER_TEMP/candidate-reference.json"
+          --ownership "$RUNNER_TEMP/ownership-reference.json"
+          --custody "$RUNNER_TEMP/custody-reference.json"
+          --target "$RUNNER_TEMP/target.json"
+          --out "$RUNNER_TEMP/selection-recovery/authorization.json"
+      - name: Settle authenticated unknown credentials
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: >-
+          node scripts/selection-cleanup-recovery.ts recover
+          --authorization "$RUNNER_TEMP/selection-recovery/authorization.json"
+          --confirm "$CONFIRM"
+          --out "$RUNNER_TEMP/selection-recovery/selection-recovery.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: selection-recovery-${{ github.sha }}-${{ fromJSON(inputs.ownership).runId }}-${{ fromJSON(inputs.ownership).runAttempt }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/selection-recovery
+          if-no-files-found: error
+          retention-days: 30

@@ -7,6 +7,7 @@ import { readArtifactZip } from "../../artifact-zip.ts";
 import { repository } from "../../build-workspaces.ts";
 import {
   authorizeCurrentDeviceJob,
+  authorizeSelectionRecoveryJob,
   type CurrentDeviceJobContext,
   type DeviceOwnershipJournal,
   type DevicePhase,
@@ -17,6 +18,7 @@ import {
   readDeviceCustodyArtifact,
   readDeviceOwnershipArtifact,
   readDevicePhaseArtifact,
+  readHistoricalSelectionOwnershipArtifacts,
   readSelectionOwnershipArtifacts,
 } from "../../device-phase-artifacts.ts";
 import {
@@ -41,6 +43,7 @@ const jobNames = {
   a: "live-device-a",
   b: "live-device-b",
   cleanup: "live-device-cleanup",
+  "selection-recovery": "selection-cleanup-recovery",
 } as const;
 const names = {
   initial: [
@@ -72,6 +75,53 @@ test("selection ownership and custody authenticate the failed initial job window
     await assert.rejects(readSelectionOwnershipArtifacts(f.selectionInput, f.request));
   }
 });
+
+test("current immutable-main recovery job is independently authenticated before protected cleanup", async (t) => {
+  const f = await fixture(t);
+  f.recovery();
+  const actual = await authorizeSelectionRecoveryJob(f.context, f.request);
+  assert.equal(actual.producer.workflowPath, ".github/workflows/selection-cleanup-recovery.yml");
+  assert.equal(actual.producer.workflowId, 72);
+  assert.equal(actual.job.name, "selection-cleanup-recovery");
+  for (const fault of ["main", "workflow-bytes", "attempt", "self-hosted"]) {
+    f.fault(fault);
+    await assert.rejects(authorizeSelectionRecoveryJob(f.context, f.request));
+  }
+});
+
+test("historical selection recovery binds a failed ancestor run to exact separate ownership and custody artifacts", async (t) => {
+  const f = await fixture(t, "initial", true, true);
+  f.historical();
+  f.fault("failed-job");
+  const historical = {
+    loaded: f.selectionInput.loaded,
+    currentSourceCommit: "e".repeat(40),
+    ownership: f.selectionInput.ownership,
+    custody: f.selectionInput.custody,
+  };
+  const actual = await readHistoricalSelectionOwnershipArtifacts(historical, f.request);
+  assert.equal(actual.conclusion, "failure");
+  assert.deepEqual(actual.ownership.value, f.ownershipJournal);
+  assert.equal(actual.custody.value.jobId, f.ownershipJournal.jobId);
+  for (const fault of [
+    "wrong-window",
+    "attempt-after-zip",
+    "foreign-repo",
+    "skipped-job",
+    "workflow-bytes",
+  ]) {
+    f.fault(fault);
+    await assert.rejects(readHistoricalSelectionOwnershipArtifacts(historical, f.request));
+  }
+  f.fault("");
+  await assert.rejects(readHistoricalSelectionOwnershipArtifacts(historical, f.request));
+  await assert.rejects(
+    readHistoricalSelectionOwnershipArtifacts(
+      { ...historical, currentSourceCommit: f.selectionInput.loaded.candidate.sourceCommit },
+      f.request,
+    ),
+  );
+});
 async function fixture(
   t: TestContext,
   phase: DevicePhase = "a",
@@ -83,7 +133,10 @@ async function fixture(
   const c = candidate();
   c.sourceCommit = await git("rev-parse", "HEAD");
   const hash = sha256(`${canonicalJson(c)}\n`);
-  const workflow = await readFile(resolve(repository, ".github/workflows/deploy.yml"));
+  const workflow = await readFile(resolve(repository, ".github/workflows/deploy.yml")),
+    recoveryWorkflow = await readFile(
+      resolve(repository, ".github/workflows/selection-cleanup-recovery.yml"),
+    );
   const now = Date.now();
   // Actual GitHub API examples/records use whole UTC seconds, independently
   // of the repository-generated records' millisecond precision.
@@ -288,15 +341,33 @@ async function fixture(
         },
       });
     if (path.includes("/git/matching-refs/")) return send([]);
+    if (path.includes(`/compare/${c.sourceCommit}...`))
+      return send({
+        status: "ahead",
+        ahead_by: 1,
+        behind_by: 0,
+        total_commits: 1,
+        merge_base_commit: { sha: c.sourceCommit },
+      });
     if (path.includes("/contents/"))
       return send({
         encoding: "base64",
-        content: (fault === "workflow-bytes" ? Buffer.from("wrong source\n") : workflow).toString(
-          "base64",
-        ),
+        content: (fault === "workflow-bytes"
+          ? Buffer.from("wrong source\n")
+          : context.job === "selection-recovery"
+            ? recoveryWorkflow
+            : workflow
+        ).toString("base64"),
       });
     if (path.includes("/actions/workflows/"))
-      return send({ id: 71, path: producer.workflowPath, state: "active" });
+      return send({
+        id: context.job === "selection-recovery" ? 72 : 71,
+        path:
+          context.job === "selection-recovery"
+            ? ".github/workflows/selection-cleanup-recovery.yml"
+            : producer.workflowPath,
+        state: "active",
+      });
     if (path.includes("/jobs?"))
       return send({
         total_count: 2 + prior.length,
@@ -335,7 +406,7 @@ async function fixture(
             completed_at: null,
             runner_id: 199,
             runner_name: "GitHub-hosted-current",
-            labels: ["ubuntu-24.04"],
+            labels: fault === "self-hosted" ? ["ubuntu-24.04", "self-hosted"] : ["ubuntu-24.04"],
           },
         ],
       });
@@ -388,13 +459,22 @@ async function fixture(
       return send({
         id: 81,
         run_attempt: fault === "attempt" || (fault === "attempt-after-zip" && reads > 0) ? 2 : 1,
-        workflow_id: 71,
+        workflow_id: context.job === "selection-recovery" ? 72 : 71,
         head_sha: fault === "source" ? "d".repeat(40) : c.sourceCommit,
         head_branch: "main",
         event: "workflow_dispatch",
-        path: producer.workflowPath,
+        path:
+          context.job === "selection-recovery"
+            ? ".github/workflows/selection-cleanup-recovery.yml"
+            : producer.workflowPath,
         status: historical ? "completed" : "in_progress",
-        conclusion: historical ? "success" : null,
+        conclusion: historical
+          ? fault === "failed-job"
+            ? "failure"
+            : fault === "cancelled-job"
+              ? "cancelled"
+              : "success"
+          : null,
         repository: { id: REPOSITORY_ID },
         head_repository: { id: REPOSITORY_ID },
         updated_at: wireTime(now - 1000),
@@ -465,6 +545,12 @@ async function fixture(
     historical: () => {
       historical = true;
       input.context = { mode: "historical" };
+    },
+    recovery: () => {
+      context.job = "selection-recovery";
+      context.operation = "recover";
+      context.workflowRef = `${REPOSITORY}/.github/workflows/selection-cleanup-recovery.yml@refs/heads/main`;
+      activeJob = "selection-cleanup-recovery";
     },
     async rewrite(change: (metadata: DevicePhaseMetadata) => void, extra = false) {
       change(metadata);

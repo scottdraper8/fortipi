@@ -111,6 +111,26 @@ class CleanupFailure extends Error {
     this.retryAfterMs = retryAfterMs;
   }
 }
+export function cleanupRetryDirective(
+  error: unknown,
+):
+  | { category: "rate-limited" | "unavailable" | "ambiguous-response"; retryAfterMs: number }
+  | undefined {
+  if (!(error instanceof CleanupFailure)) return undefined;
+  if (
+    error.category === "http-non-ok" &&
+    error.status === 429 &&
+    error.retryAfterMs !== undefined &&
+    error.retryAfterMs >= 1 &&
+    error.retryAfterMs <= 60000
+  )
+    return { category: "rate-limited", retryAfterMs: error.retryAfterMs };
+  if (error.category === "http-non-ok" && error.status === 503)
+    return { category: "unavailable", retryAfterMs: 1000 };
+  if (error.category === "json-read-failure" && (error.status === 200 || error.status === 202))
+    return { category: "ambiguous-response", retryAfterMs: 1000 };
+  return undefined;
+}
 function rateLimitWait(response: Response, value: unknown): number | undefined {
   receiptValidation.assert("ErrorBody", value);
   const { error } = value as ErrorBody;

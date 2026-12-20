@@ -68,6 +68,7 @@ import {
   trustedMain,
   verifyCurrentReadiness,
   verifyDeploymentGates,
+  verifyHistoricalCandidateProducer,
   verifyPayload,
   verifyProducer,
   verifyReleaseGates,
@@ -723,7 +724,7 @@ test("real HTTP GitHub verification binds current attempt, paginated jobs, workf
           head_branch: "main",
         },
         created_at: new Date(now - 10000).toISOString(),
-        expires_at: new Date(now + 3600000).toISOString(),
+        expires_at: new Date(now + 48 * 3600000).toISOString(),
       };
     else if (path.includes("/actions/runs/10")) value = run;
     else {
@@ -818,6 +819,24 @@ test("real HTTP GitHub verification binds current attempt, paginated jobs, workf
       ref,
       githubRequest(undefined, server.transport),
       now,
+    );
+    const historicalNow = now + 25 * 3600000;
+    await assert.rejects(
+      verifyProducer(
+        c,
+        "candidate",
+        c.producer,
+        ref,
+        githubRequest(undefined, server.transport),
+        historicalNow,
+      ),
+      /Stale\/future proof/,
+    );
+    await verifyHistoricalCandidateProducer(
+      c,
+      ref,
+      githubRequest(undefined, server.transport),
+      historicalNow,
     );
     mutate = "substitute";
     await assert.rejects(

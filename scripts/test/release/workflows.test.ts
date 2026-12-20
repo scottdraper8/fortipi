@@ -469,3 +469,77 @@ test("CI authenticates a retained candidate without repacking and source CI requ
   );
   assert.equal(aliases.includes('["tests/clients/run-evidence.ts", "local", ...extra]'), false);
 });
+
+test("selection cleanup recovery authenticates historical custody without becoming release authority", async () => {
+  const path = ".github/workflows/selection-cleanup-recovery.yml",
+    workflow = object(parse(await readFile(resolve(repository, path), "utf8"))),
+    inputs = object(object(object(workflow.on).workflow_dispatch).inputs),
+    job = object(object(workflow.jobs)["selection-cleanup-recovery"]);
+  assert.deepEqual(Object.keys(inputs).sort(), [
+    "candidate",
+    "confirm",
+    "custody",
+    "ownership",
+    "target",
+  ]);
+  assert.deepEqual(workflow.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(workflow.env, { CI: "true", OPERATION: "recover" });
+  assert.equal(job.environment, "production");
+  assert.equal(job["timeout-minutes"], 10);
+  assert.match(String(job.if), /refs\/heads\/main/);
+  assertRunnerHardeningPolicy(
+    path,
+    workflow.permissions,
+    workflow.env,
+    "selection-cleanup-recovery",
+    job,
+  );
+  assert.ok(Array.isArray(job.steps));
+  const steps = job.steps.map(object),
+    authorization = steps.findIndex((step) =>
+      String(step.run).includes("selection-cleanup-recovery.ts authorize"),
+    ),
+    recovery = steps.findIndex((step) =>
+      String(step.run).includes("selection-cleanup-recovery.ts recover"),
+    ),
+    upload = steps.findIndex((step) => String(step.uses).startsWith("actions/upload-artifact@"));
+  assert.ok(authorization > 0 && recovery > authorization && upload > recovery);
+  assert.equal(object(steps[authorization]?.env).GITHUB_TOKEN, "$" + "{{ github.token }}");
+  assert.equal(object(steps[authorization]?.env).FORTIPI_ADMIN_TOKEN, undefined);
+  assert.equal(object(steps[recovery]?.env).GITHUB_TOKEN, undefined);
+  assert.equal(
+    object(steps[recovery]?.env).FORTIPI_ADMIN_TOKEN,
+    "$" + "{{ secrets.FORTIPI_ADMIN_TOKEN }}",
+  );
+  for (const step of steps.slice(0, recovery)) {
+    const env = object(step.env ?? {});
+    assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined);
+    assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
+    assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined);
+  }
+  assert.match(String(object(steps[upload]?.with).name), /^selection-recovery-/);
+  assert.equal(object(steps[upload]?.with)["if-no-files-found"], "error");
+  assert.equal(object(steps[upload]?.with)["retention-days"], 30);
+  assert.equal(
+    steps.some((step) =>
+      /operateSelection|operateDeployment|live-device-evidence\.ts phase/.test(
+        String(step.run ?? ""),
+      ),
+    ),
+    false,
+  );
+  const source = await readFile(
+      resolve(repository, "scripts/selection-cleanup-recovery.ts"),
+      "utf8",
+    ),
+    execute = source.slice(
+      source.indexOf("export async function executeAuthorizedSelectionCleanup"),
+    );
+  assert.ok(execute.indexOf("canonicalAuthorization(authorizationPath)") >= 0);
+  assert.ok(
+    execute.indexOf("canonicalAuthorization(authorizationPath)") <
+      execute.indexOf("process.env.FORTIPI_ADMIN_TOKEN"),
+  );
+  assert.match(execute, /recoveryOnly: true/);
+  assert.match(execute, /qualified: false/);
+});
