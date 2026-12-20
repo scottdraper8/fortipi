@@ -114,6 +114,15 @@ export async function filesBelow(path: string): Promise<string[]> {
   return result.sort();
 }
 
+export function fullSourceTestPriorityPositions(totalFiles: number): number[] {
+  const start = Math.floor((2 * totalFiles) / 3);
+  const end = Math.floor((7 * totalFiles) / 8);
+  const positions = FULL_SOURCE_TEST_PRIORITY.map((_, index) =>
+    Math.floor(start + (index * (end - start)) / (FULL_SOURCE_TEST_PRIORITY.length - 1)),
+  );
+  return new Set(positions).size === positions.length ? positions : [];
+}
+
 export function fullSourceTestAdmission(
   files: readonly string[],
   directory: string,
@@ -128,9 +137,9 @@ export function fullSourceTestAdmission(
   const prioritySet = new Set(priority);
   const remaining = files.filter((_, index) => !prioritySet.has(identities[index] as string));
   if (remaining.length !== files.length - priority.length) return [...files];
-  const positions = new Map(
-    priority.map((file, index) => [Math.floor((index * files.length) / priority.length), file]),
-  );
+  const priorityPositions = fullSourceTestPriorityPositions(files.length);
+  if (priorityPositions.length !== priority.length) return [...files];
+  const positions = new Map(priority.map((file, index) => [priorityPositions[index], file]));
   const byIdentity = new Map(
     identities.map((identity, index) => [identity, files[index] as string]),
   );

@@ -10,6 +10,7 @@ import {
   FULL_SOURCE_TEST_PRIORITY,
   FULL_SOURCE_TEST_ROOTS,
   fullSourceTestAdmission,
+  fullSourceTestPriorityPositions,
   repository,
   SOURCE_TEST_CONCURRENCY,
   tests,
@@ -33,6 +34,7 @@ async function fixture(fail?: "ordinary" | "gates") {
     "packages/fortipi-executor/test/ordinary.test.ts",
     provenance,
     startup,
+    ...Array.from({ length: 16 }, (_, index) => `apps/worker/test/ordinary-${index}.test.ts`),
     orderedRelease,
     ...FULL_SOURCE_TEST_PRIORITY,
     profiler,
@@ -122,11 +124,10 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
     assert.equal(r.calls.length, 6);
     const ordinaryCall = r.calls[0]?.files ?? [];
     const priorityFiles = FULL_SOURCE_TEST_PRIORITY.map((path) => join(f.directory, path));
+    const priorityPositions = fullSourceTestPriorityPositions(ordinaryCall.length);
+    assert.equal(priorityPositions.length, priorityFiles.length);
     for (const [index, path] of priorityFiles.entries())
-      assert.equal(
-        ordinaryCall[Math.floor((index * ordinaryCall.length) / priorityFiles.length)],
-        path,
-      );
+      assert.equal(ordinaryCall[priorityPositions[index] as number], path);
     const prioritySet = new Set(priorityFiles);
     const expectedNonPriority = roots.flatMap((root) =>
       f.files
@@ -142,6 +143,10 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
     assert.deepEqual(
       ordinaryCall.filter((path) => !prioritySet.has(path)),
       expectedNonPriority,
+    );
+    assert.deepEqual(
+      ordinaryCall.slice(0, priorityPositions[0]),
+      expectedNonPriority.slice(0, priorityPositions[0]),
     );
     const selected = r.calls.flatMap((c) => c.files);
     assert.equal(new Set(selected).size, selected.length);
@@ -182,7 +187,10 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
         execute: subset.execute,
         now: subset.now,
       });
-      assert.equal(subset.calls.length, root === "scripts/test/release" ? 3 : 1);
+      assert.equal(
+        subset.calls.length,
+        root === "scripts/test/release" ? 3 : root === "apps/worker/test" ? 2 : 1,
+      );
       assert.deepEqual(
         subset.calls.flatMap((call) => call.files).sort(),
         f.files
@@ -211,14 +219,17 @@ test("full source priority is complete-set-only and separator-safe", () => {
     ["linux", posix, "/repo"],
     ["win32", win32, "C:\\repo"],
   ] as const) {
-    const normal = Array.from({ length: 10 }, (_, index) =>
+    const normal = Array.from({ length: 35 }, (_, index) =>
       path.resolve(directory, `apps/worker/test/normal-${index}.test.ts`),
     );
     const priority = FULL_SOURCE_TEST_PRIORITY.map((file) => path.resolve(directory, file));
     const selected = [...normal.slice(0, 4), ...priority, ...normal.slice(4)];
     const ordered = fullSourceTestAdmission(selected, directory, platform);
+    const positions = fullSourceTestPriorityPositions(ordered.length);
+    assert.deepEqual(positions, [26, 28, 30, 32, 35]);
     for (const [index, file] of priority.entries())
-      assert.equal(ordered[Math.floor((index * ordered.length) / priority.length)], file);
+      assert.equal(ordered[positions[index] as number], file);
+    assert.deepEqual(ordered.slice(0, positions[0]), normal.slice(0, positions[0]));
     assert.deepEqual(
       ordered.filter((file) => !priority.includes(file)),
       normal,
