@@ -583,13 +583,16 @@ async function controlled() {
     // deliberately do not satisfy the separate detailed infrastructure oracle.
     const integratedDirectory = resolve(root, "proofs/integrated/payload");
     observePhase("setup-integrated-files");
-    for (const id of integratedClaims)
-      await saveJson(resolve(integratedDirectory, `claims/${id}.json`), {
+    for (const id of integratedClaims) {
+      const claimPath = resolve(integratedDirectory, `claims/${id}.json`);
+      await saveJson(claimPath, {
         id,
         outcome: "pass",
         identity: { sourceCommit, candidateSha256: manifestHash },
         observation: { fixture: "outer source protocol only" },
       });
+      await chmod(claimPath, 0o644);
+    }
     observePhase("setup-integrated-inventory");
     const integratedFiles = await inventory(integratedDirectory);
     const integratedGate: GateReceipt = {
