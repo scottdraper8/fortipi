@@ -10,7 +10,7 @@ import { imageInputs } from "../../apps/worker/container/inputs.ts";
 import { canonicalJson } from "../../packages/fortipi-contract/src/canonical-json.ts";
 import { checkPins } from "../../scripts/check-pins.ts";
 import { dependencyPatches } from "../../scripts/dependency-patches.ts";
-import { installedReferenceIds, sources } from "./catalog.ts";
+import { installedReferenceIds, releaseSources, sources } from "./catalog.ts";
 import { exitCode, hash, localPins, type Result, type Snapshot } from "./watch.ts";
 
 export const installedReferences = installedReferenceIds;
@@ -282,7 +282,7 @@ export function assessReleaseReport(
   assert.equal(r.format, 2);
   assert.equal(r.sourceCommit, basis.sourceCommit);
   time(r.checkedAt, now, true);
-  assert.equal(r.catalogSha256, releaseHash(sources));
+  assert.equal(r.catalogSha256, releaseHash(releaseSources));
   assert.equal(r.baselineSha256, releaseHash(baselineValue));
   assert.equal(r.cohortSha256, basis.cohortSha256);
   assert.deepEqual(r.validationInputs, basis.validationInputs);
@@ -317,8 +317,11 @@ export function assessReleaseReport(
   time(watch.checkedAt, now, true);
   assert.equal(watch.checkedAt, r.checkedAt);
   assert.ok(Array.isArray(watch.results));
-  assert.deepEqual(watch.results.map((v) => object(v).id).sort(), sources.map((s) => s.id).sort());
-  for (const source of sources) {
+  assert.deepEqual(
+    watch.results.map((v) => object(v).id).sort(),
+    releaseSources.map((s) => s.id).sort(),
+  );
+  for (const source of releaseSources) {
     const row = closed(
       watch.results.find((v) => object(v).id === source.id),
       ["id", "outcome", "classification", "baseline", "observed", "pins", "action", "links"],
@@ -419,7 +422,7 @@ export async function createReleaseReport(
     format: 2,
     sourceCommit,
     checkedAt,
-    catalogSha256: releaseHash(sources),
+    catalogSha256: releaseHash(releaseSources),
     baselineSha256: releaseHash(baseline),
     cohortSha256: basis.cohortSha256,
     validationInputs: basis.validationInputs,

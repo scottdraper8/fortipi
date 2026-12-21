@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { mock, test } from "node:test";
 import type { Source } from "./catalog.ts";
-import { installedReferenceIds, sources } from "./catalog.ts";
+import { installedReferenceIds, lookaheadSources, releaseSources, sources } from "./catalog.ts";
 import {
   type Baseline,
   check,
@@ -59,9 +59,9 @@ const baseline: Baseline = {
 
 const installedWatchIds = ["pi-runtime", "agents-lifecycle", "computer-fuse", "wrangler"];
 const outcomeInventory = (): Pick<Result, "id" | "outcome">[] =>
-  sources.map(({ id }) => ({ id, outcome: "unchanged" }));
+  releaseSources.map(({ id }) => ({ id, outcome: "unchanged" }));
 
-test("required-current preserves unresolved installed lookahead and the full-watch failure", () => {
+test("required-current preserves unresolved installed drift and the release-inventory failure", () => {
   assert.deepEqual([...installedReferenceIds], installedWatchIds);
   assert.equal(requiredCurrentExitCode(outcomeInventory()), 0);
   for (const id of installedWatchIds) {
@@ -70,7 +70,7 @@ test("required-current preserves unresolved installed lookahead and the full-wat
     assert.ok(row);
     row.outcome = "review-required";
     const before = structuredClone(rows);
-    assert.equal(exitCode(rows), 1, "Full scheduled/manual watch still requires review");
+    assert.equal(exitCode(rows), 1, "The release-source aggregate still requires review");
     assert.equal(requiredCurrentExitCode(rows), 0);
     assert.deepEqual(rows, before, "Selecting the predicate cannot acknowledge or remove drift");
   }
@@ -81,8 +81,16 @@ test("required-current preserves unresolved installed lookahead and the full-wat
 });
 
 test("required-current refuses every current policy or release-reference drift", () => {
-  const current = sources.filter((source) => !installedWatchIds.includes(source.id));
+  const current = releaseSources.filter((source) => !installedWatchIds.includes(source.id));
   assert.equal(current.length, 13);
+  assert.deepEqual(
+    new Set(lookaheadSources.map(({ id }) => id)),
+    new Set([...installedWatchIds, "node-lookahead"]),
+  );
+  assert.equal(
+    releaseSources.some(({ id }) => id === "node-lookahead"),
+    false,
+  );
   for (const source of current) {
     const rows = outcomeInventory();
     const row = rows.find((item) => item.id === source.id);
@@ -93,13 +101,24 @@ test("required-current refuses every current policy or release-reference drift",
 });
 
 test("required-current refuses unavailable and malformed inventories across both groups", () => {
-  for (const source of sources)
+  for (const source of releaseSources)
     for (const outcome of ["unknown", "check-unavailable"] as const) {
       const rows = outcomeInventory();
       const row = rows.find((item) => item.id === source.id);
       assert.ok(row);
       row.outcome = outcome;
       assert.equal(requiredCurrentExitCode(rows), 2, `${source.id}:${outcome}`);
+    }
+  for (const source of lookaheadSources)
+    for (const outcome of ["unknown", "check-unavailable"] as const) {
+      const rows = lookaheadSources.map(({ id }) => ({
+        id,
+        outcome: "unchanged" as Result["outcome"],
+      }));
+      const row = rows.find((item) => item.id === source.id);
+      assert.ok(row);
+      row.outcome = outcome;
+      assert.equal(exitCode(rows), 2, `${source.id}:${outcome}`);
     }
   const rows = outcomeInventory();
   assert.ok(rows[0]);
@@ -236,14 +255,105 @@ test("release-note edits and moved tags require review; branch targets resolve t
   assert.equal(exitCode(retagged), 1);
 });
 
+test("supported release lines select the numeric stable maximum from one bounded ref page", async () => {
+  const release: Source = {
+    ...source,
+    id: "node",
+    repo: "nodejs/node",
+    paths: [],
+    ref: "",
+    releaseMajor: 26,
+  };
+  const annotatedTag = "a".repeat(40);
+  const commit = "b".repeat(40);
+  const refs = [
+    { ref: "refs/tags/v26.9.0", object: { type: "commit", sha: "c".repeat(40) } },
+    { ref: "refs/tags/v26.15.0", object: { type: "commit", sha: "d".repeat(40) } },
+    { ref: "refs/tags/v26.16.0-alpha.1", object: { type: "commit", sha: "e".repeat(40) } },
+    { ref: "refs/tags/v26.15.1", object: { type: "tag", sha: annotatedTag } },
+  ];
+  const requests: string[] = [];
+  const requestStable = async (path: string): Promise<unknown> => {
+    requests.push(path);
+    if (path.endsWith("git/matching-refs/tags/v26.?per_page=100")) return refs;
+    if (path.endsWith("releases/tags/v26.15.1"))
+      return {
+        ...fixture.release,
+        id: 26_015_001,
+        tag_name: "v26.15.1",
+        target_commitish: "v26.x",
+        prerelease: false,
+      };
+    if (path.endsWith(`git/tags/${annotatedTag}`))
+      return { object: { type: "commit", sha: commit } };
+    assert.fail(`Unexpected stable release request: ${path}`);
+  };
+  const observed = await observer(requestStable)(release);
+  assert.equal(observed.version, "v26.15.1");
+  assert.equal(observed.commit, commit);
+  assert.deepEqual(requests, [
+    "repos/nodejs/node/git/matching-refs/tags/v26.?per_page=100",
+    "repos/nodejs/node/releases/tags/v26.15.1",
+    `repos/nodejs/node/git/tags/${annotatedTag}`,
+  ]);
+
+  for (const invalid of [
+    [],
+    Array.from({ length: 100 }, (_, index) => ({
+      ref: `refs/tags/v26.${index}.0`,
+      object: { type: "commit", sha: "f".repeat(40) },
+    })),
+    [{ ref: "refs/tags/v26.16.0-alpha.1", object: { type: "commit", sha: "f".repeat(40) } }],
+    [{ ref: "refs/tags/v26.016.0", object: { type: "commit", sha: "f".repeat(40) } }],
+    [{ ref: "refs/tags/v26.16.00", object: { type: "commit", sha: "f".repeat(40) } }],
+    [
+      {
+        ref: "refs/tags/v26.9007199254740992.0",
+        object: { type: "commit", sha: "f".repeat(40) },
+      },
+    ],
+    [{ ref: "refs/tags/v26.16.0+build.1", object: { type: "commit", sha: "f".repeat(40) } }],
+    [{ ref: "refs/tags/v26.16.0", object: { type: "blob", sha: "f".repeat(40) } }],
+    [{ ref: "refs/tags/v26.16.0", object: { type: "commit", sha: "not-a-sha" } }],
+    [{ ref: 26, object: { type: "commit", sha: "f".repeat(40) } }],
+  ])
+    await assert.rejects(() =>
+      observer(async (path) => {
+        assert.ok(path.endsWith("git/matching-refs/tags/v26.?per_page=100"));
+        return invalid;
+      })(release),
+    );
+
+  for (const invalidRelease of [
+    { tag_name: "v26.15.0", draft: false, prerelease: false },
+    { tag_name: "v26.15.1", draft: true, prerelease: false },
+    { tag_name: "v26.15.1", draft: false, prerelease: true },
+  ])
+    await assert.rejects(() =>
+      observer(async (path) => {
+        if (path.endsWith("git/matching-refs/tags/v26.?per_page=100")) return refs;
+        if (path.endsWith("releases/tags/v26.15.1"))
+          return { ...fixture.release, ...invalidRelease };
+        assert.fail(`Unexpected invalid release request: ${path}`);
+      })(release),
+    );
+});
+
 test("Meson annotated release resolves the source commit; moved tags, notes and archive/license pins require review", async () => {
   const meson = sources.find((item) => item.id === "meson");
   assert.ok(meson);
   const reviewed = JSON.parse(
     await readFile(new URL("baseline.json", import.meta.url), "utf8"),
   ) as Baseline;
-  const prior = reviewed.entries.meson;
-  assert.ok(prior);
+  const baselineMeson = reviewed.entries.meson;
+  assert.ok(baselineMeson);
+  const prior = structuredClone(baselineMeson);
+  prior.snapshot = {
+    commit: "70598bb7825f0f804fb31ec2795de5e79e7692a0",
+    version: "1.12.1",
+    sha256: "734811a67e79942c53dd3df64bf2e2b16ec7669c7328e0c73670740d616daddc",
+    paths: {},
+  };
   const onlyMeson: Baseline = { format: 1, entries: { meson: prior } };
   const requests: string[] = [];
   const mesonRequest = async (path: string): Promise<unknown> => {

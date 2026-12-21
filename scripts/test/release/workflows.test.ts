@@ -79,8 +79,8 @@ test("compatibility workflows keep PR scope explicit and installed release gates
   assert.deepEqual(
     watchSteps.map((step) => ({ run: step.run, if: step.if })),
     [
-      { run: `${command} --required-current`, if: "github.event_name == 'pull_request'" },
-      { run: command, if: "github.event_name != 'pull_request'" },
+      { run: `${command} --required-current`, if: undefined },
+      { run: command, if: "${{ !cancelled() && github.event_name != 'pull_request' }}" },
     ],
   );
   for (const step of watchSteps)

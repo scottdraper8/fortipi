@@ -190,10 +190,10 @@ test("kit membership, payload and notices are independently bound, including neg
   assert.throws(() => verifyKitInventory(linked, inventory));
 
   const revision = { node: "26.13.1", pnpm: "12.22.0", tar: "8.1.0" };
-  const manifest = (pnpm: string) => ({
+  const manifest = (pnpm: string, node = "26.13.1") => ({
     packageManager: `pnpm@${pnpm}`,
     engines: { pnpm },
-    fortipi: { toolchain: { pnpm } },
+    fortipi: { toolchain: { node, pnpm } },
   });
   const bytes = (value: unknown) => Buffer.from(JSON.stringify(value));
   for (const pnpm of ["12.22.0", "12.23.0"]) {
@@ -220,6 +220,23 @@ test("kit membership, payload and notices are independently bound, including neg
     assert.throws(
       () => verifySourceKitToolchain({ ...revision, pnpm }, bytes(manifest(pnpm))),
       /exact stable semver/,
+    );
+  verifySourceKitToolchain(
+    { node: "26.15.1", pnpm: "12.25.1", tar: "8.1.0" },
+    bytes(manifest("12.25.1", "26.15.1")),
+  );
+  assert.throws(
+    () =>
+      verifySourceKitToolchain(
+        { ...revision, node: "26.15.1" },
+        bytes(manifest("12.22.0", "26.13.1")),
+      ),
+    /toolchain differs/,
+  );
+  for (const node of ["^26.15.1", "26.15", "26.15.1-rc.1", "026.15.1", "26.15.01"])
+    assert.throws(
+      () => verifySourceKitToolchain({ ...revision, node }, bytes(manifest("12.22.0", node))),
+      /Node must be exact stable semver/,
     );
   assert.throws(() => verifySourceKitToolchain(revision, undefined), /bytes missing/);
   for (const value of [null, {}, { ...manifest("12.22.0"), fortipi: {} }])

@@ -82,7 +82,7 @@ const deploymentCliErrorCodes = new Set([
   "existing_bootstrap_required",
   "invalid_secret_name",
   "wrangler_secret_prompt_requires_terminal",
-  "verified_node_26_13_required",
+  "verified_node_26_15_required",
   "pinned_wrangler_required",
   "invalid_wrangler_bin",
   "explicit_wrangler_paths_required",

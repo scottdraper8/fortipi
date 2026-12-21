@@ -16,7 +16,7 @@ import {
 
 const host = JSON.stringify({
   diagnostic: "source-test-host",
-  node: "26.13.1",
+  node: "26.15.1",
   availableParallelism: 4,
   files: 1,
 });

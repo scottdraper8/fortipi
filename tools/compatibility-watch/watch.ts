@@ -4,7 +4,13 @@ import { createHash } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { installedReferenceIds, type Source, sources } from "./catalog.ts";
+import {
+  installedReferenceIds,
+  lookaheadSources,
+  releaseSources,
+  type Source,
+  sources,
+} from "./catalog.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sha = /^[a-f0-9]{40}$/;
@@ -161,17 +167,64 @@ export function observer(request: Request): (source: Source) => Promise<Snapshot
   return async (source) => {
     const base = `repos/${source.repo}/`;
     if (!source.paths.length) {
-      const release = object(await request(`${base}releases/latest`));
+      let release: JsonObject;
+      let version: string;
+      let tag: JsonObject;
+      if (source.releaseMajor === undefined) {
+        release = object(await request(`${base}releases/latest`));
+        version = text(release.tag_name);
+        const tagRef = object(await request(`${base}git/ref/tags/${encodeURIComponent(version)}`));
+        tag = object(tagRef.object);
+      } else {
+        assert.ok(Number.isSafeInteger(source.releaseMajor) && source.releaseMajor > 0);
+        const pageSize = 100;
+        const refs = await request(
+          `${base}git/matching-refs/tags/v${source.releaseMajor}.?per_page=${pageSize}`,
+        );
+        assert.ok(Array.isArray(refs) && refs.length > 0 && refs.length < pageSize);
+        const stable = refs
+          .map((value) => {
+            const ref = object(value);
+            const name = text(ref.ref);
+            const target = object(ref.object);
+            assert.ok(target.type === "tag" || target.type === "commit");
+            assert.match(text(target.sha), sha);
+            const match = new RegExp(
+              `^refs/tags/v${source.releaseMajor}\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$`,
+            ).exec(name);
+            if (!match) return null;
+            const minor = Number(match[1]);
+            const patch = Number(match[2]);
+            assert.ok(Number.isSafeInteger(minor) && Number.isSafeInteger(patch));
+            return {
+              version: name.slice("refs/tags/".length),
+              minor,
+              patch,
+              tag: target,
+            };
+          })
+          .filter((value) => value !== null)
+          .sort((left, right) => left.minor - right.minor || left.patch - right.patch);
+        assert.ok(stable.length > 0, "No stable release found on supported major");
+        const selected = stable.at(-1);
+        assert.ok(selected);
+        assert.equal(
+          stable.filter((candidate) => candidate.version === selected.version).length,
+          1,
+          "Duplicate stable release ref",
+        );
+        version = selected.version;
+        tag = selected.tag;
+        release = object(await request(`${base}releases/tags/${encodeURIComponent(version)}`));
+        assert.equal(release.tag_name, version);
+      }
       assert.equal(release.draft, false);
       assert.equal(release.prerelease, false);
       assert.ok(Number.isSafeInteger(release.id) && Number(release.id) > 0);
-      const version = text(release.tag_name);
       assert.match(version, /^[A-Za-z0-9@._/+-]+$/);
       const target = text(release.target_commitish);
       assert.ok(typeof release.body === "string");
       assert.ok(Number.isFinite(Date.parse(text(release.published_at))));
-      const tagRef = object(await request(`${base}git/ref/tags/${encodeURIComponent(version)}`));
-      let tag = object(tagRef.object);
       assert.match(text(tag.sha), sha);
       const tagSha = tag.sha;
       if (tag.type === "tag") {
@@ -283,16 +336,22 @@ export async function check(
   observe: (source: Source) => Promise<Snapshot>,
   pins: (source: Source) => Promise<Record<string, string>> = localPins,
   catalog = sources,
+  baselineCatalog = catalog,
 ): Promise<Result[]> {
   let entries: JsonObject;
   try {
     const parsed = object(baseline);
     assert.equal(parsed.format, 1);
     entries = object(parsed.entries);
-    assert.deepEqual(Object.keys(entries).sort(), catalog.map((s) => s.id).sort());
+    assert.deepEqual(Object.keys(entries).sort(), baselineCatalog.map((s) => s.id).sort());
     assert.ok(
       catalog.length > 0 &&
-        catalog.length <= 17 &&
+        baselineCatalog.length >= catalog.length &&
+        baselineCatalog.length <= 18 &&
+        new Set(baselineCatalog.map((s) => s.id)).size === baselineCatalog.length &&
+        catalog.every((source) =>
+          baselineCatalog.some((candidate) => candidate.id === source.id),
+        ) &&
         new Set(catalog.map((s) => s.id)).size === catalog.length,
     );
   } catch {
@@ -384,7 +443,7 @@ export const exitCode = (results: readonly Pick<Result, "outcome">[]): number =>
 export function requiredCurrentExitCode(
   results: readonly Pick<Result, "id" | "outcome">[],
 ): number {
-  const expected = new Set(sources.map((source) => source.id));
+  const expected = new Set(releaseSources.map((source) => source.id));
   const seen = new Set<string>();
   for (const result of results) {
     if (
@@ -397,7 +456,11 @@ export function requiredCurrentExitCode(
       return 2;
     seen.add(result.id);
   }
-  if (expected.size !== sources.length || seen.size !== expected.size || exitCode(results) === 2)
+  if (
+    expected.size !== releaseSources.length ||
+    seen.size !== expected.size ||
+    exitCode(results) === 2
+  )
     return 2;
   const installed = new Set<string>(installedReferenceIds);
   return exitCode(results.filter((result) => !installed.has(result.id)));
@@ -437,9 +500,22 @@ async function main(): Promise<void> {
   } catch {
     baseline = null;
   }
-  const results = await check(baseline, observer(githubRequest(args.includes("--gh"))));
+  const releaseMode = args.includes("--release") || args.includes("--required-current");
+  const catalog = releaseMode ? releaseSources : lookaheadSources;
+  const results = await check(
+    baseline,
+    observer(githubRequest(args.includes("--gh"))),
+    localPins,
+    catalog,
+    sources,
+  );
   const checkedAt = new Date().toISOString();
-  let report: unknown = { format: 1, checkedAt, results };
+  let report: unknown = {
+    format: 1,
+    checkedAt,
+    mode: releaseMode ? "release-sources" : "lookahead",
+    results,
+  };
   let code = exitCode(results);
   if (args.includes("--required-current")) {
     code = requiredCurrentExitCode(results);
@@ -448,7 +524,6 @@ async function main(): Promise<void> {
       checkedAt,
       mode: "required-current",
       results,
-      lookaheadExitCode: exitCode(results),
       requiredCurrentExitCode: code,
     };
   }

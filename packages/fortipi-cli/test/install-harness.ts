@@ -23,7 +23,7 @@ export async function installConsumer(directory: string): Promise<Record<string,
   // Never run installed prepare/Wrangler on an ineligible local host.
   assert.equal(process.platform, "linux", "Installed CLI proof requires actual Linux");
   assert.ok(isAbsolute(directory));
-  assert.equal(process.versions.node, "26.13.1");
+  assert.equal(process.versions.node, "26.15.1");
   const assets = await verifyAssets();
   // actualCapsule calls stageAndPack for all five bundles. Keep it in THIS process:
   // serialized candidate entries cannot recreate the stager's private authority.

@@ -58,7 +58,7 @@ export async function verifyAssets(
       /^[a-f0-9]{64}$/.test(manifest.lockSha256) &&
       canonicalJson(manifest.toolchain) ===
         canonicalJson({
-          node: "26.13.1",
+          node: "26.15.1",
           pnpm: "12.25.1",
           wrangler: "4.172.1",
           compiler: "7.0.2",

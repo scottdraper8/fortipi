@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "d88ca8666c090a4d4983f64393b4305d44c34c25",
+        "commit": "35e8250230f930e6231f4775fb145f073a05c563",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "1cde29bd1cd42ee3c720e8055c22601c914d262d66817215d9a1af39488e7be6",
-          "packages/chord": "968e81a1cc0f915ae3798a6220e006cf8d4b867430d3df82d817e89a8cc0e1d6",
+          "packages/ai": "1acee5b2e8e7afd2b5a133a37ed8877e5eb633e9ea1068c8fb8ac3310ba5f2a9",
+          "packages/chord": "bf4d7955e81c9c8789182cc52b5db4114e03fc5197a15d9c44a8736d73391b59",
           "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
           "packages/env": "0473bbfa95441a93cc68155bc857371e0453acd46e6b1919925a58041030d7d7",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "ef7cf6453bfcc5289f40a339061176f6a2c9124bd794887301c3638ff6fd3d87"
+        "sha256": "7f6a3907cbac329b23fad4857dd01128e301d6cb1852c0843d623ac3914c28dd"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-19T15:24:14.137Z",
-      "reviewNote": "Reviewed Pi 8844a0e..d88ca866. Only watched packages/chord changed; durable, agent, AI, codemode, schema, telemetry, MCP, env and TUI remain byte-identical. Chord adds the read-only Node WebSurface pagePosition API and lazy source-map bookkeeping to map browser stack frames back to plugin sources. FortiPi production imports only @earendil-works/chord/context and type-only @earendil-works/chord/sqlite, with no Chord root, Node-surface or WebSurface imports. Exact Pi/Chord 1.6.0 remains installed. SAFE_RETAIN; future adoption must qualify coherent attested package identity, source-map correctness and non-disclosure, malformed-coordinate handling, retained-set bounds, lifecycle, storage, recovery and deployed equivalence."
+      "reviewedAt": "2026-12-20T23:55:39.190Z",
+      "reviewNote": "Compared Pi d88ca866..35e82502, a 294-commit range, at both endpoints across every watched path. Among watched paths only packages/ai and packages/chord differ. AI adds optional Provider.getDefaultModelId passthrough; Chord changes locale/script matching and date/number formatting in surface modules. FortiPi has no getDefaultModelId reference and imports only chord/context and chord/sqlite, not Chord surfaces; exact Pi/Chord 1.6.0 and Agents 0.34.0 pins remain. This acknowledgement is limited to watched-path drift and does not clear non-watched history or tooling security. SAFE_RETAIN for the watched package delta; coherent-cohort and exact-candidate qualification remain mandatory."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -184,18 +184,18 @@
       "reviewNote": "Reviewed workerd v1.20261216.1..v1.20261217.1 (7eef6fae..12d79f42): 38 commits add experimental UDP, fix socket/WebSocket close races, change node:fs symlink traversal, DO/RPC exception and entrypoint internals, pending-stream/SQLite GC, autogated Rust compression, and standalone multithreaded/cgroup sizing. No disclosed security fix compels adoption; v1.20261217.1 was not on npm and had no coherent Wrangler/Miniflare cohort at review time. Retain exact Wrangler 4.172.1 / Miniflare 5.20261207.1 / workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN; adoption requires exact-candidate WebSocket malformed-frame, durable recovery/SQLite/RPC, symlink, stream-GC, compression, tracing, container and provider deployment qualification."
     },
     "node": {
-      "catalogSha256": "e43b786ec6a81281948a787f866b37513cc84e4dccbbaefdf8f48a63aeb26d75",
+      "catalogSha256": "0a488087c41ec420785d701b374ddaec6ba80d9cc422ad935b82918978dc6869",
       "snapshot": {
-        "commit": "7c14245ae82613eb286cd763a40b0b9848bcbdc8",
-        "version": "v27.0.0-alpha.0.4.0",
-        "sha256": "ab82de95f493d01efdadb1b10d88c1974930b2ce8acf252884a04ccd7db69b6c",
+        "commit": "941629326e97614302fbb7094fc4881da338ca26",
+        "version": "v26.15.1",
+        "sha256": "b48ee5989be09f39f7a0d38d64e83402251a15983c62048462aa1937761bacd5",
         "paths": {}
       },
       "pins": {
-        "package.json#fortipi/toolchain/node": "26.13.1"
+        "package.json#fortipi/toolchain/node": "26.15.1"
       },
-      "reviewedAt": "2026-12-17T17:55:29.709Z",
-      "reviewNote": "Reviewed Node v27.0.0-alpha.0.4.0. The alpha updates roots, permissions, env-file handling, SQLite, crypto, streams, networking and experimental QUIC/FFI surfaces, but FortiPi remains exact-pinned and qualified on Node 26.13.1 across its six native runner generations. No Node 27 bytes are adopted. SAFE_RETAIN; any runtime change requires an aged stable release, native ABI/toolchain review and full cross-platform candidate qualification."
+      "reviewedAt": "2026-12-20T23:55:39.190Z",
+      "reviewNote": "Reviewed and adopted Node 26.15.1 (94162932) on the supported stable line. The official 2026-12-17 advisory rates CVE-2026-143945 critical: V8 14.6 JSON.parse memory corruption affects Node 26 through 26.15.0 and permits remote crash with demonstrated code execution; 26.15.1 backports the fix. The Darwin arm64 archive matches the checksum list signed by active release key 890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4; bundled npm is 11.21.3 and NODE_MODULE_VERSION remains 147. Exact host/CLI guards and >= package floors move together. Native, installed-consumer and candidate qualification remain required."
     },
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
@@ -236,8 +236,8 @@
       "pins": {
         "package.json#devDependencies/node-pty": "1.1.0"
       },
-      "reviewedAt": "2026-11-11T09:06:45.505Z",
-      "reviewNote": "Reviewed official v1.1.0 release/tag: native terminal I/O, platform builds and prebuild handling. Matches pin; source build under Node 26.13.0 remains required. Native installed Windows/macOS/Linux behavior is not established by this reference."
+      "reviewedAt": "2026-12-20T23:55:39.190Z",
+      "reviewNote": "Reviewed official node-pty v1.1.0 release/tag for native terminal I/O, platform builds and prebuild handling. The prior Node 26.13.0 source build is a historical observation, not a current requirement. Node 26.15.1 retains NODE_MODULE_VERSION 147, but actual source build/load, PTY input/output, rendered cells and installed Windows/macOS/Linux behavior require fresh foundation/native qualification."
     },
     "libfuse": {
       "catalogSha256": "3f4cd07118bee259cd6a48e0cbfd59184cb838d0294a59dced254700883109c9",
@@ -257,9 +257,9 @@
     "meson": {
       "catalogSha256": "0b5373e27fbb31c27f01648f0ba421670278667c9d418f4439d2df86478b39ff",
       "snapshot": {
-        "commit": "70598bb7825f0f804fb31ec2795de5e79e7692a0",
-        "version": "1.12.1",
-        "sha256": "734811a67e79942c53dd3df64bf2e2b16ec7669c7328e0c73670740d616daddc",
+        "commit": "1708723ba3cfac007e2bbd8220142225b6abea17",
+        "version": "1.13.0",
+        "sha256": "c8aff63ed441ab1d3537266acbc2654da7a5dbaa779f6a3c1d695bef71cc3e62",
         "paths": {}
       },
       "pins": {
@@ -268,8 +268,8 @@
         "tools/unstale/platform-tools.json#meson/sourceArchiveSha256": "b2e94cdeb1f0a773b10760c1add9bb4d359e79d35528679324e3eb679c8ac662",
         "tools/unstale/platform-tools.json#meson/licenseSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
-      "reviewedAt": "2026-11-12T03:10:28.983Z",
-      "reviewNote": "Reviewed official latest stable 1.12.1 release (empty notes), annotated tag958d178 to source70598bb, original meson.py/coredata.py (Python3.10+), pinned archive/entrypoint and Apache-2.0 COPYING identities. Retain exact source/archive/license pins. GitHub tag verification remains false/bad_email; no verified-signature or security claim. Release identity is a watch pointer; Python identity, build-option/API compatibility and actual FUSE rebuild/replacement/relink I/O remain separate acceptance."
+      "reviewedAt": "2026-12-20T23:55:39.190Z",
+      "reviewNote": "Reviewed Meson 1.12.1..1.13.0 (70598bb7..1708723b), including the complete 1.13.0 release notes and source metadata. Python remains >=3.10, setup retains Apache-2.0 licensing, and no security designation requires adoption. The release changes compiler/program discovery, subproject/target arguments, introspection, Rust/Cargo, CMake and test behavior. FortiPi retains exact authenticated Meson 1.12.1 source/archive/license and private-Python closure; no 1.13.0 bytes enter the image. Existing FUSE 3.18.3 rebuild, replacement, relink and I/O qualification remains separate. SAFE_RETAIN."
     },
     "github-hosted-runners": {
       "catalogSha256": "fc3eeb8ab8526faea25db5f5c098064c863fdccf7f7f7f5ae9471c04d04e7ff9",
@@ -284,12 +284,24 @@
       "pins": {},
       "reviewedAt": "2026-12-15T12:00:56.267Z",
       "reviewNote": "Reviewed the official GitHub-hosted runner catalog. The conservative supported range is Ubuntu 24.04 LTS and 26.04, macOS 15 and 26 arm64, and Windows Server 2022 and 2025. The newest explicit labels equal the advertised ubuntu-latest, macos-latest and windows-latest generations. Floating latest labels remain prohibited; a catalog change requires source review, matrix advancement and fresh native release evidence."
+    },
+    "node-lookahead": {
+      "catalogSha256": "e8c1864c70e8c0aa01bf9970c771623a14be52914eb2525b8bf01e1cc94cd621",
+      "snapshot": {
+        "commit": "7c14245ae82613eb286cd763a40b0b9848bcbdc8",
+        "version": "v27.0.0-alpha.0.4.0",
+        "sha256": "ab82de95f493d01efdadb1b10d88c1974930b2ce8acf252884a04ccd7db69b6c",
+        "paths": {}
+      },
+      "pins": {},
+      "reviewedAt": "2026-12-20T23:55:43.652Z",
+      "reviewNote": "Reviewed global Node lookahead v27.0.0-alpha.0.4.0. It contains the CVE-2026-143945 V8 JSON parser fix but remains a different-major alpha even though GitHub marks prerelease:false. FortiPi adopts authenticated Node 26.15.1 instead; no Node 27 bytes are adopted. SAFE_RETAIN as nonblocking lookahead only; any major upgrade requires stable release, native ABI/toolchain and full cross-platform candidate qualification."
     }
   },
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "1f7e7c7bebc6933b282c4f241269f399ec88470d15288386042f6346f3168fe7",
+      "rootManifest": "73947aca9cb7d62c0e2460b8930112bb38fc727a72fd8f3cf5f7abfb727bedc3",
       "rootLock": "d32ecc10939d7e5b4d4ae8c559279ea929e13ace75629b79ad7c28ecbdb72d19",
       "workspaceInputs": "0ffaa062132db081fcaaf708fbbb93ca7483897e0a067538a8a71f0614466050",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
@@ -299,16 +311,16 @@
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "894c427a8361fda4fdeb2cfd84655fecd7c02882",
-        "packages": "d255d38dca8aa759cabadb873ac203b739eccec3"
+        "worker": "263b43b8f110dd03dc580457753fb713bf824870",
+        "packages": "ac64a3d1fef7b115e8c59694d03037726c9a1478"
       }
     },
-    "cohortSha256": "d661e6c18ce2b432f708218044896a1b9c50c345fab0d7922018a3a2dbca3291",
+    "cohortSha256": "fefb51fdd6929646b3a3fd03b0111b0d213fc87e4d42839f52bc7af6bee909a2",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-19T15:24:14.137Z",
+        "basisReviewedAt": "2026-12-20T23:55:39.190Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -339,7 +351,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain installed. Reviewed through d88ca866: the incremental drift adds only unimported Chord Node WebSurface source-position mapping; prior unadopted provider, lazy-schema, plugin/cache, loaded-module and WebSurface changes remain outside the pin. This does not accept the 1.10.0 npm cohort. Future adoption requires coherent package identity and provenance plus provider auth, schema timing/immutability, source-map correctness and non-disclosure, malformed-coordinate handling, bounded retained-set CPU/memory, lifecycle, abort/cleanup, storage, recovery and deployed equivalence."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain the release-bound cohort with the real PiHarness durable loop. Compared watched paths through 35e82502: only optional unconsumed pi-ai provider-default support and unimported Chord localization surfaces changed. This acknowledgement does not accept the 1.10.0/unreleased source cohort or clear non-watched history. Future adoption requires coherent package identity and provenance plus provider auth/model selection, replay/idempotency, recovery, cancellation, tool authorization, storage and deployed equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
