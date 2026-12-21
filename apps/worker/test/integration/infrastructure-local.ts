@@ -30,6 +30,38 @@ import { stageWorkspace } from "./workspace-portability.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
+async function observedInfrastructureHelper<T>(name: string, operation: () => T | Promise<T>) {
+  const began = performance.now();
+  process.stderr.write(
+    `${JSON.stringify({ diagnostic: "local-infrastructure-helper", name, event: "enter" })}\n`,
+  );
+  try {
+    const result = await operation();
+    process.stderr.write(
+      `${JSON.stringify({
+        diagnostic: "local-infrastructure-helper",
+        name,
+        event: "exit",
+        elapsedMs: Math.round(performance.now() - began),
+        outcome: "pass",
+      })}\n`,
+    );
+    return result;
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        diagnostic: "local-infrastructure-helper",
+        name,
+        event: "exit",
+        elapsedMs: Math.round(performance.now() - began),
+        outcome: "fail",
+        errorClass: error instanceof Error ? error.name : "UnknownFailure",
+      })}\n`,
+    );
+    throw error;
+  }
+}
+
 /** Completes the SAME original LOCAL observation using genuine companion
  * results. This is shared by the runner and its bounded composition check;
  * neither invocation creates a Gate or authenticates an artifact producer. */
@@ -41,25 +73,33 @@ export async function completeLocalInfrastructureObservation(prior: {
 }) {
   // Each helper owns local runtimes or native state; serial execution keeps each
   // retained observation isolated from hosted-runner resource contention.
-  const details = await runLocalInfrastructureDetails();
-  const output = await runInfrastructureLocalOutput();
-  const refusalRestoration = await produceLocalRefusalRestoration();
-  const defaultComputerDeclarations = await produceDefaultComputerDeclarations();
-  const observation = verifyLocalInfrastructureObservation(
-    {
-      ...prior.observation,
-      localInfrastructureDetails: {
-        schemaVersion: 1,
-        baseBoundsSha256: prior.baseBoundsSha256,
-        retention: prior.retention,
-        retirement: prior.retirement,
-        output,
-        refusalRestoration,
-        defaultComputerDeclarations,
-        ...details,
+  const details = await observedInfrastructureHelper("details", runLocalInfrastructureDetails);
+  const output = await observedInfrastructureHelper("output", runInfrastructureLocalOutput);
+  const refusalRestoration = await observedInfrastructureHelper(
+    "refusal-restoration",
+    produceLocalRefusalRestoration,
+  );
+  const defaultComputerDeclarations = await observedInfrastructureHelper(
+    "default-computer-declarations",
+    produceDefaultComputerDeclarations,
+  );
+  const observation = await observedInfrastructureHelper("verification", () =>
+    verifyLocalInfrastructureObservation(
+      {
+        ...prior.observation,
+        localInfrastructureDetails: {
+          schemaVersion: 1,
+          baseBoundsSha256: prior.baseBoundsSha256,
+          retention: prior.retention,
+          retirement: prior.retirement,
+          output,
+          refusalRestoration,
+          defaultComputerDeclarations,
+          ...details,
+        },
       },
-    },
-    prior.baseBoundsSha256,
+      prior.baseBoundsSha256,
+    ),
   );
   return {
     observation,
