@@ -344,11 +344,13 @@ test("Windows executor deadline owners run without unrelated file contention", a
     const root = "packages/fortipi-executor/test",
       preclaim = join(directory, root, "preclaim.test.ts"),
       provision = join(directory, root, "provision.test.ts"),
+      transport = join(directory, root, "transport.test.ts"),
       ordinary = join(directory, root, "ordinary.test.ts"),
       calls: string[][] = [];
     await mkdir(dirname(preclaim), { recursive: true });
     await writeFile(preclaim, "");
     await writeFile(provision, "");
+    await writeFile(transport, "");
     await writeFile(ordinary, "");
     await tests([root], false, 10_000, {
       directory,
@@ -359,7 +361,7 @@ test("Windows executor deadline owners run without unrelated file contention", a
         calls.push(args);
       },
     });
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     for (const args of calls)
       assert.deepEqual(args.slice(0, 4), [
         "--require",
@@ -370,6 +372,7 @@ test("Windows executor deadline owners run without unrelated file contention", a
     assert.deepEqual(calls[0]?.slice(4), [ordinary]);
     assert.deepEqual(calls[1]?.slice(4), [preclaim]);
     assert.deepEqual(calls[2]?.slice(4), [provision]);
+    assert.deepEqual(calls[3]?.slice(4), [transport]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

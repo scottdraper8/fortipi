@@ -203,6 +203,7 @@ export async function tests(
   const windowsDeadlineOwners = new Set([
     join(directory, "packages/fortipi-executor/test/preclaim.test.ts"),
     join(directory, "packages/fortipi-executor/test/provision.test.ts"),
+    join(directory, "packages/fortipi-executor/test/transport.test.ts"),
   ]);
   const parallel = [...paths].filter(
     (path) =>
@@ -213,8 +214,8 @@ export async function tests(
       path !== startup &&
       !(windowsMetrics && windowsDeadlineOwners.has(path)),
   );
-  // These files assert wall-clock approval and child-process deadlines. Keep
-  // them free from unrelated instrumented Windows I/O without changing a deadline.
+  // These files assert wall-clock approval, child-process or transfer-lease deadlines.
+  // Keep them free from unrelated instrumented Windows I/O without changing a deadline.
   const fullCorpus =
     observeProcesses &&
     roots.length === FULL_SOURCE_TEST_ROOTS.length &&
