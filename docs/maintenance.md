@@ -1,8 +1,8 @@
 # Compatibility maintenance
 
-The standalone **Compatibility review** workflow runs a weekly public, read-only
-full watch plus `workflow_dispatch`. Pull requests changing this guard use the
-separate `--required-current` policy below. Integration into the default branch
+The standalone **Compatibility review** workflow runs weekly public, read-only
+required-current and lookahead checks plus `workflow_dispatch`. Pull requests run
+the required-current mode only. Integration into the default branch
 activates the schedule. It uses Node builtins and `contents: read`; no Cloudflare
 account, npm or model credentials are needed. It writes an Actions summary and a small JSON report
 to the job log (normal repository log retention); it creates no issues, comments,
@@ -11,10 +11,12 @@ messages, update PRs or artifacts. There is no product startup polling.
 Run from the repository root with the pinned Node toolchain:
 
 ```sh
-node tools/compatibility-watch/watch.ts
-# PR policy, retaining all sixteen observations and the original full-watch exit code:
+# Release-required observations, including the supported Node 26 stable line:
 node tools/compatibility-watch/watch.ts --required-current
+# Separate installed/global lookahead observations:
+node tools/compatibility-watch/watch.ts
 # Optional local public reads using existing gh authentication, without exposing tokens:
+node tools/compatibility-watch/watch.ts --gh --required-current
 node tools/compatibility-watch/watch.ts --gh
 node --test tools/compatibility-watch/watch.test.ts
 ```
@@ -27,14 +29,20 @@ directory tree hashes. Pi watches the used package family and shared runtime sou
 unrelated coding-agent guides and evals are outside this product's dependency scope.
 Each repository ref resolves once per run; all its paths
 are read at that commit. Release tags resolve to actual commits, including annotated tags;
-retargeting a tag requires review. Latest published stable releases are pointers, potentially
-from a different major; default-branch package versions can be unreleased.
+retargeting a tag requires review. The release-required Node entry selects the
+highest exact stable `v26.<minor>.<patch>` tag from one bounded matching-ref page,
+authenticates its GitHub release and resolves its tag to a commit. The separate
+Node lookahead follows GitHub's global latest release, which may be a different-major
+alpha even when GitHub reports `prerelease:false`. Other latest-release pointers may
+also be from a different major; default-branch package versions can be unreleased.
 Neither versions nor semver labels establish breaking changes or safety.
 
 Requests are GET-only to `api.github.com`, without redirects or retries: at most
-64 requests, three concurrent sources, 10 seconds per request, 90 seconds total and
-512 KiB per response. Empty, malformed, missing or potentially truncated responses
-cannot turn green. GitHub rate limits/outages fail explicitly. The separate
+64 requests per client, three concurrent sources, 10 seconds per request, 90 seconds
+total and 512 KiB per response. Release/required-current and lookahead runs create
+separate clients and inventories; their worst cases are 63 and 28 requests,
+respectively. Empty, malformed, missing or potentially truncated responses cannot
+turn green. GitHub rate limits/outages fail explicitly. The separate
 workflow retains existing Action/version pins and StepSecurity block egress;
 allowed hosts serve GitHub public reads/checkout, Node setup, StepSecurity,
 PyPI metadata and OSV advisories.
@@ -52,7 +60,7 @@ only security updates can create PRs. Proposed changes still require the matchin
 lock, archive and license review. Installation uses the TypeScript bootstrap and
 its verified private environment; the discovery file is not a second installer.
 
-Default full-watch outcomes:
+Default lookahead outcomes:
 
 | Outcome                                           | Meaning and action                                                                                                                                         |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -60,13 +68,15 @@ Default full-watch outcomes:
 | `review-required` (exit 1)                        | Upstream content/release identity or a local pin changed. Inspect source, commit/diff and release-note links. Classification stays unknown until reviewed. |
 | `check-unavailable` / `unknown` (exit 2)          | Access/timeout/HTTP failure, unfamiliar response, incomplete baseline or unreviewed catalog. Restore observation/review; never report an all-clear.        |
 
-On PRs, `--required-current` preserves all sixteen results and the original
-aggregate exit code separately from its selected process exit code. Any
-`unknown`/`check-unavailable`, malformed observation or incomplete catalog across
-all sixteen still fails with exit 2. Available `review-required` drift in any of
-the twelve current policy/latest-release references still fails with exit 1.
-Only available `review-required` changes confined to the four installed-reference
-watch entries (Pi, Agents, Computer, Wrangler) may leave this PR command at exit 0.
+`--required-current` observes exactly seventeen release sources. Any
+`unknown`/`check-unavailable`, malformed observation or incomplete active inventory
+fails with exit 2. Available `review-required` drift in any of the thirteen current
+policy/latest-release references still fails with exit 1. Only available
+`review-required` changes confined to the four installed-reference watch entries
+(Pi, Agents, Computer, Wrangler) may leave this command at exit 0. The separate
+five-source lookahead inventory consists of those four installed references plus
+the global Node lookahead; it has its own exit code and is never fetched by
+`--required-current` or `--release`.
 Their installed pins, locks, facts and security remain independently enforced by
 required CI and candidate preparation using `--release`.
 This PR command does not validate installed pins: valid local-pin drift in those
@@ -77,7 +87,7 @@ This corrects maintenance coupling: source or Worker-cohort metadata changes do
 not require acknowledging unrelated future-main changes to validate the guard.
 A successful PR-mode check does not approve or acknowledge those upstream
 snapshots, imply an upgrade, or establish full compatibility. Scheduled and
-manual full-watch runs retain their nonzero alerts; baseline updates still require
+manual lookahead runs retain their nonzero alerts; baseline updates still require
 individual review. Python metadata/advisory and mechanism checks remain fatal.
 
 For each changed entry:
@@ -146,9 +156,9 @@ Update only the reviewed Meson baseline entry; other reference records retain th
 original evidence and timestamps. Security-only Dependabot remains separate.
 
 Release candidate and required CI assessment use `node tools/compatibility-watch/watch.ts --release`.
-This separate predicate keeps all sixteen lookahead results and their original
-exit code in a format2 report. The scheduled/manual full-watch command above keeps
-its honest nonzero alerts; PR mode supplies no installed-release authority.
+The format2 report contains exactly the seventeen release-source observations;
+the separate five-source lookahead command keeps its own honest nonzero alerts
+and is not fetched by release assessment. PR mode supplies no installed-release authority.
 Four source-committed installed references (Pi, Agents, Computer, Wrangler) bind
 exact pins and archives, declared patches, both locks, current product trees and
 reviewed image inputs. The candidate separately binds the authenticated final
@@ -156,8 +166,8 @@ image metadata and source kit from the qualified image producer; source-bound
 image outputs cannot be part of a source-committed compatibility fixed point.
 A nonpublishable PR merge candidate may exercise a qualified head image, but only
 a publishable candidate requires and authorizes the identical final source/image
-commit. The other twelve references—five Cloudflare policy/flag sources and seven
-latest-release sources—must be freshly unchanged. Future main is neither
+commit. The other thirteen references—five Cloudflare policy/flag sources and eight
+runner/latest-release sources, including the supported Node 26 line—must be freshly unchanged. Future main is neither
 installed code nor a blanket safety claim.
 
 A reviewed installed reference records its immutable primary byte identities,

@@ -896,24 +896,28 @@ export function verifySourceKitToolchain(
   const manifest = json<{
     packageManager?: unknown;
     engines?: { pnpm?: unknown };
-    fortipi?: { toolchain?: { pnpm?: unknown } };
+    fortipi?: { toolchain?: { node?: unknown; pnpm?: unknown } };
   }>(manifestBytes);
   assert.ok(
     manifest && typeof manifest === "object" && !Array.isArray(manifest),
     "Archived source manifest must be an object",
   );
+  const exactStableSemver = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
+  const node = manifest.fortipi?.toolchain?.node;
   const pnpm = manifest.fortipi?.toolchain?.pnpm;
   assert.ok(
-    typeof pnpm === "string" &&
-      /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(pnpm) &&
-      pnpm.trim() === pnpm,
+    typeof node === "string" && exactStableSemver.test(node) && node.trim() === node,
+    "Archived source Node must be exact stable semver",
+  );
+  assert.ok(
+    typeof pnpm === "string" && exactStableSemver.test(pnpm) && pnpm.trim() === pnpm,
     "Archived source pnpm must be exact stable semver",
   );
   assert.equal(manifest.packageManager, `pnpm@${pnpm}`, "Archived packageManager differs");
   assert.equal(manifest.engines?.pnpm, pnpm, "Archived pnpm engine differs");
   assert.deepEqual(
     [revision.node, revision.pnpm, revision.tar],
-    ["26.13.1", pnpm, "8.1.0"],
+    [node, pnpm, "8.1.0"],
     "Source kit toolchain differs from authenticated source",
   );
 }

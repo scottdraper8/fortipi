@@ -13,7 +13,7 @@ import {
   CompatibilityPreparationFailure,
   retainCompatibilityReport,
 } from "../../scripts/prepare-release.ts";
-import { sources } from "./catalog.ts";
+import { releaseSources, sources } from "./catalog.ts";
 import { controlledCompatibility } from "./fixtures/release.ts";
 import {
   assertCompatibilityDetail,
@@ -24,7 +24,7 @@ import {
   releaseHash,
   validateReleaseReport,
 } from "./release.ts";
-import { check, exitCode, hash, observer, type Snapshot } from "./watch.ts";
+import { check, exitCode, hash, observer } from "./watch.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 
@@ -58,6 +58,8 @@ test("real watched Wrangler feature drift remains an alert while installed asses
     b,
     async (source) => (source.id === "wrangler" ? future : b.entries[source.id]!.snapshot),
     async (source) => basis.pins[source.id]!,
+    releaseSources,
+    sources,
   );
   assert.equal(exitCode(observations), 1);
   assert.equal(observations.find((r) => r.id === "wrangler")!.outcome, "review-required");
@@ -84,6 +86,25 @@ test("required current references, source bindings, fresh evidence and detail2 r
   const { basis, baseline, report } = await controlledCompatibility(root);
   assessReleaseReport(report, basis, baseline);
   assessReleaseReport(JSON.parse(canonicalJson(report)), basis, baseline);
+  assert.equal(
+    report.lookahead.results.some((row) => row.id === "node-lookahead"),
+    false,
+  );
+  const foreign = structuredClone(report);
+  const lookaheadEntry = baseline.entries["node-lookahead"];
+  assert.ok(lookaheadEntry);
+  foreign.lookahead.results.push({
+    id: "node-lookahead",
+    outcome: "unchanged",
+    classification: "reviewed-reference",
+    baseline: lookaheadEntry.snapshot,
+    observed: lookaheadEntry.snapshot,
+    pins: {},
+    action: "Synthetic foreign release row.",
+    links: [],
+  });
+  foreign.lookahead.exitCode = exitCode(foreign.lookahead.results);
+  assert.throws(() => assessReleaseReport(foreign, basis, baseline));
   const changed = structuredClone(report),
     row = changed.lookahead.results.find((r) => r.id === "workers-policy")!;
   row.observed = { ...row.observed!, paths: { ...row.observed!.paths } };
@@ -124,7 +145,7 @@ test("required current references, source bindings, fresh evidence and detail2 r
     other.cohortSha256 = releaseHash(other.cohort);
     assert.throws(() => assessReleaseReport(report, other, baseline));
   }
-  const bytes = Buffer.from(canonicalJson(report) + "\n"),
+  const bytes = Buffer.from(`${canonicalJson(report)}\n`),
     candidate = "c".repeat(64),
     detail = compatibilityDetail(report, bytes, candidate);
   assertCompatibilityDetail(detail, report, bytes, candidate);

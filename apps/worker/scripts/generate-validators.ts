@@ -14,7 +14,7 @@ import {
   treeParameters,
 } from "../src/validation/custom-schemas.ts";
 
-assert.equal(process.versions.node, "26.13.1", "Pinned Node required");
+assert.equal(process.versions.node, "26.15.1", "Pinned Node required");
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const worker = resolve(repository, "apps/worker");

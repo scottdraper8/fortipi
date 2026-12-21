@@ -152,7 +152,7 @@ export function collectWranglerStartupHelper() {
   };
 }
 export async function wranglerBin(): Promise<string> {
-  check(process.versions.node === "26.13.1", "verified_node_26_13_required", 3);
+  check(process.versions.node === "26.15.1", "verified_node_26_15_required", 3);
   const path = createRequire(import.meta.url).resolve("wrangler/package.json");
   const manifest = JSON.parse(await readFile(path, "utf8")) as {
     version: string;

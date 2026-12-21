@@ -1,32 +1,49 @@
 import { ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { observeDiagnosticLines } from "./bounded-diagnostic-lines.ts";
 import type { KernelObservation } from "./owned-runtime-roles.ts";
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const root = realpathSync(dirname(dirname(fileURLToPath(import.meta.url))));
 const testPath =
   /^(?:packages\/fortipi-[a-z]+\/test|apps\/worker\/test|scripts\/test\/release|tests\/clients)\/[A-Za-z0-9._/-]+\.(?:test|spec)\.ts$/;
 
 /** Repository test paths only; callers outside these roots stay unidentified. */
 export function sourceRecoveryPath(argument = process.argv[1]): string | null {
   if (!argument) return null;
-  const path = relative(root, resolve(argument)).replaceAll("\\", "/");
-  return testPath.test(path) && !path.split("/").includes("..") ? path : null;
+  try {
+    const path = relative(root, realpathSync(resolve(argument))).replaceAll("\\", "/");
+    return testPath.test(path) && !path.split("/").includes("..") ? path : null;
+  } catch {
+    return null;
+  }
 }
 
-const selected = new Map<string, string>();
-for (const argument of process.argv.slice(1)) {
-  const path = relative(root, argument).replaceAll("\\", "/");
-  if (testPath.test(path) && !path.split("/").includes("..")) selected.set(resolve(argument), path);
-}
+let sourceTestObserverStarted = false;
 
-// Only the test driver observes its own direct children. Never print argv,
-// environment, child output, arbitrary paths or library error descriptions.
-if (process.execArgv.includes("--test") && selected.size > 0 && selected.size <= 512) {
+/** Observe one allowlisted test driver's direct children without exposing its arguments. */
+export function observeSourceTestProcesses(arguments_: readonly string[]): boolean {
+  if (sourceTestObserverStarted) return false;
+  const selected = new Map<string, string>();
+  const selectedPaths = new Set<string>();
+  for (const argument of arguments_) {
+    const path = sourceRecoveryPath(argument);
+    if (path === null) continue;
+    const absolute = resolve(argument);
+    selected.set(absolute, path);
+    selected.set(realpathSync(absolute), path);
+    selectedPaths.add(path);
+  }
+  if (
+    selectedPaths.size === 0 ||
+    selectedPaths.size > 512 ||
+    selectedPaths.size !== arguments_.length
+  )
+    return false;
+  sourceTestObserverStarted = true;
   const began = performance.now();
   let active = 0;
   const emit = (record: Record<string, string | number | null>) =>
@@ -35,7 +52,7 @@ if (process.execArgv.includes("--test") && selected.size > 0 && selected.size <=
     diagnostic: "source-test-host",
     node: process.versions.node,
     availableParallelism: availableParallelism(),
-    files: selected.size,
+    files: selectedPaths.size,
   });
   subscribe("child_process", (message: unknown) => {
     if (message === null || typeof message !== "object") return;
@@ -43,8 +60,15 @@ if (process.execArgv.includes("--test") && selected.size > 0 && selected.size <=
     if (!(child instanceof ChildProcess)) return;
     child.once("spawn", () => {
       const matches = child.spawnargs.flatMap((argument) => {
-        const path = selected.get(resolve(argument));
-        return path === undefined ? [] : [path];
+        const absolute = resolve(argument);
+        const direct = selected.get(absolute);
+        if (direct !== undefined) return [direct];
+        try {
+          const path = selected.get(realpathSync(absolute));
+          return path === undefined ? [] : [path];
+        } catch {
+          return [];
+        }
       });
       if (matches.length !== 1) return;
       const path = matches[0];
@@ -79,7 +103,12 @@ if (process.execArgv.includes("--test") && selected.size > 0 && selected.size <=
       });
     });
   });
+  return true;
 }
+
+// CLI test drivers retain automatic observation; the ordered runner arms the
+// same observer explicitly before starting its process-isolated children.
+if (process.execArgv.includes("--test")) observeSourceTestProcesses(process.argv.slice(1));
 
 // Reviewed literal names only. New/dynamic/private names remain null; this is
 // diagnostic data, never an assertion result or release authority.

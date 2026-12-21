@@ -6,7 +6,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "packageManager": "pnpm@12.25.1",
   "engines": {
-    "node": ">=26.13.1",
+    "node": ">=26.15.1",
     "pnpm": "12.25.1"
   },
   "scripts": {
@@ -50,12 +50,12 @@
   },
   "fortipi": {
     "toolchain": {
-      "node": "26.13.1",
+      "node": "26.15.1",
       "pnpm": "12.25.1",
       "python": "3.15.2",
       "go": "1.27.4",
       "preCommit": "4.7.0",
-      "npm": "11.20.0"
+      "npm": "11.21.3"
     },
     "actions": {
       "step-security/harden-runner": {

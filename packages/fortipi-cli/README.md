@@ -1,7 +1,7 @@
 # FortiPi CLI
 
 Management CLI with a build-time producer for the genuine Worker bundle, contracts,
-templates, image-source context and original notices. Exactly Node 26.13.1 is
+templates, image-source context and original notices. Exactly Node 26.15.1 is
 supported, matching the CLI package engine and pinned Wrangler runtime guard.
 Missing producer inputs fail packaging; modified or incomplete installed assets
 fail before preparation/deployment. Cloud deployment, actual native Windows ACLs

@@ -43,7 +43,7 @@ async function git(...args: string[]): Promise<string> {
 export async function collectSeaBootstrap(): Promise<void> {
   assert.equal(process.platform, "linux");
   assert.equal(process.arch, "x64");
-  assert.equal(process.versions.node, "26.13.1");
+  assert.equal(process.versions.node, "26.15.1");
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_REPOSITORY, "scottdraper8/fortipi");
   assert.match(process.env.GITHUB_REF ?? "", /^refs\/heads\/ci\/fortipi-image-sea-[a-zA-Z0-9-]+$/);

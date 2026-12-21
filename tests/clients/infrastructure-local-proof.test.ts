@@ -26,7 +26,7 @@ const target: InfrastructureLocalTarget = {
   toolchainPolicySha256: "e".repeat(64),
   fixtureSha256: "f".repeat(64),
   baseBoundsSha256: sha256(canonicalJson(infrastructureFixtureBounds)),
-  node: "26.13.1",
+  node: "26.15.1",
 };
 function controlledDefaultDeclarations() {
   const resources = ["file", "snapshot", "entries"] as const;

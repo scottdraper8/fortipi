@@ -8,6 +8,7 @@ export interface Source {
   ref: string;
   paths: string[];
   manifest?: { path: string; name: string };
+  releaseMajor?: number;
   pins: Pin[];
   review: string;
   links: string[];
@@ -36,11 +37,18 @@ const policy = (id: string, paths: string[], review: string, links: string[]): S
   review,
   links,
 });
-const release = (id: string, repo: string, pins: Pin[], review: string): Source => ({
+const release = (
+  id: string,
+  repo: string,
+  pins: Pin[],
+  review: string,
+  releaseMajor?: number,
+): Source => ({
   id,
   repo,
   ref: "",
   paths: [],
+  ...(releaseMajor === undefined ? {} : { releaseMajor }),
   pins,
   review,
   links: [`https://github.com/${repo}/releases`],
@@ -228,7 +236,14 @@ export const sources: Source[] = [
     "node",
     "nodejs/node",
     [pin(root, "fortipi", "toolchain", "node")],
-    "Review Node releases for supported runtime/API and native ABI changes; latest release may be another major. Existing security review remains authoritative.",
+    "Review every newer stable release on the supported Node 26 line for security, runtime/API and native ABI changes. A disclosed security fix on this line requires adoption or an explicit blocking disposition; earlier reviews do not authorize newer bytes.",
+    26,
+  ),
+  release(
+    "node-lookahead",
+    "nodejs/node",
+    [],
+    "Review the global latest Node release as non-adopted lookahead. Prerelease-looking semver is not stable merely because GitHub marks the release prerelease:false.",
   ),
   release(
     "pnpm",
@@ -249,3 +264,11 @@ export const sources: Source[] = [
     "Review native ABI/build and terminal behavior; validate actual native/PTY and installed consumers before adoption.",
   ),
 ];
+
+export const lookaheadOnlyIds = ["node-lookahead"] as const;
+const installedIdSet = new Set<string>(installedReferenceIds);
+const lookaheadOnlyIdSet = new Set<string>(lookaheadOnlyIds);
+export const releaseSources = sources.filter((source) => !lookaheadOnlyIdSet.has(source.id));
+export const lookaheadSources = sources.filter(
+  (source) => installedIdSet.has(source.id) || lookaheadOnlyIdSet.has(source.id),
+);

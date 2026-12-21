@@ -1,7 +1,17 @@
 import { execFile, spawn } from "node:child_process";
 import { chmod, copyFile, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -13,6 +23,19 @@ export const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const publicPackages = ["contract", "client", "tui", "executor", "cli"] as const;
 export const packagePaths = publicPackages.map((name) => `packages/fortipi-${name}`);
 export const projects = [...packagePaths, "apps/worker"];
+export const FULL_SOURCE_TEST_ROOTS = [
+  ...packagePaths.map((path) => `${path}/test`),
+  "apps/worker/test",
+  "scripts/test/release",
+  "tests/clients",
+] as const;
+export const FULL_SOURCE_TEST_PRIORITY = [
+  "scripts/test/release/live-recovery-evidence.test.ts",
+  "scripts/test/release/application-recovery-coordinator.test.ts",
+  "scripts/test/release/platform-recovery.test.ts",
+  "scripts/test/release/distribution.test.ts",
+  "scripts/test/release/application-recovery-existing.test.ts",
+] as const;
 export const FULL_SOURCE_TEST_TIMEOUT_MS = 40 * 60_000;
 // Source files can each own multiple Wrangler, Miniflare and packager children.
 // Preserve hosted-runner concurrency while bounding larger local hosts.
@@ -91,6 +114,45 @@ export async function filesBelow(path: string): Promise<string[]> {
   return result.sort();
 }
 
+export function fullSourceTestPriorityPositions(totalFiles: number): number[] {
+  const start = Math.floor((2 * totalFiles) / 3);
+  const end = Math.floor((7 * totalFiles) / 8);
+  const positions = FULL_SOURCE_TEST_PRIORITY.map((_, index) =>
+    Math.floor(start + (index * (end - start)) / (FULL_SOURCE_TEST_PRIORITY.length - 1)),
+  );
+  return new Set(positions).size === positions.length ? positions : [];
+}
+
+export function fullSourceTestAdmission(
+  files: readonly string[],
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const path = platform === "win32" ? win32 : posix;
+  const identities = files.map((file) => path.resolve(file));
+  if (new Set(identities).size !== files.length) return [...files];
+  const priority = FULL_SOURCE_TEST_PRIORITY.map((file) => path.resolve(directory, file));
+  const selected = new Set(identities);
+  if (!priority.every((file) => selected.has(file))) return [...files];
+  const prioritySet = new Set(priority);
+  const remaining = files.filter((_, index) => !prioritySet.has(identities[index] as string));
+  if (remaining.length !== files.length - priority.length) return [...files];
+  const priorityPositions = fullSourceTestPriorityPositions(files.length);
+  if (priorityPositions.length !== priority.length) return [...files];
+  const positions = new Map(priority.map((file, index) => [priorityPositions[index], file]));
+  const byIdentity = new Map(
+    identities.map((identity, index) => [identity, files[index] as string]),
+  );
+  const ordered: string[] = [];
+  let remainingIndex = 0;
+  for (let index = 0; index < files.length; index += 1) {
+    const priorityIdentity = positions.get(index);
+    if (priorityIdentity !== undefined) ordered.push(byIdentity.get(priorityIdentity) as string);
+    else ordered.push(remaining[remainingIndex++] as string);
+  }
+  return ordered;
+}
+
 export async function tests(
   roots: string[],
   observeProcesses = false,
@@ -141,6 +203,7 @@ export async function tests(
   const windowsDeadlineOwners = new Set([
     join(directory, "packages/fortipi-executor/test/preclaim.test.ts"),
     join(directory, "packages/fortipi-executor/test/provision.test.ts"),
+    join(directory, "packages/fortipi-executor/test/transport.test.ts"),
   ]);
   const parallel = [...paths].filter(
     (path) =>
@@ -151,10 +214,14 @@ export async function tests(
       path !== startup &&
       !(windowsMetrics && windowsDeadlineOwners.has(path)),
   );
-  // These files assert wall-clock approval and child-process deadlines. Keep
-  // them free from unrelated instrumented Windows I/O without changing a deadline.
+  // These files assert wall-clock approval, child-process or transfer-lease deadlines.
+  // Keep them free from unrelated instrumented Windows I/O without changing a deadline.
+  const fullCorpus =
+    observeProcesses &&
+    roots.length === FULL_SOURCE_TEST_ROOTS.length &&
+    roots.every((root, index) => root === FULL_SOURCE_TEST_ROOTS[index]);
   const primary = [
-    parallel,
+    fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel,
     ...(windowsMetrics
       ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
       : []),
@@ -175,21 +242,17 @@ export async function tests(
     paths.has(gates) ? [gates] : [],
     paths.has(provenance) ? [provenance] : [],
   ])
-    if (selected.length)
-      await execute(
-        process.execPath,
-        [
-          ...diagnostics,
-          ...(observeProcesses && selected.length > 1
-            ? [`--test-concurrency=${SOURCE_TEST_CONCURRENCY}`]
-            : []),
-          "--test",
-          "--test-reporter=tap",
-          ...selected,
-        ],
-        directory,
-        remainingTimeout(),
-      );
+    if (selected.length) {
+      const arguments_ =
+        observeProcesses && selected.length > 1
+          ? [
+              join(directory, "scripts/source-test-runner.ts"),
+              `--concurrency=${SOURCE_TEST_CONCURRENCY}`,
+              ...selected,
+            ]
+          : [...diagnostics, "--test", "--test-reporter=tap", ...selected];
+      await execute(process.execPath, arguments_, directory, remainingTimeout());
+    }
 }
 
 async function assertWorkerBuildInputsClean(): Promise<void> {
@@ -394,16 +457,7 @@ export async function main(command: string | undefined): Promise<void> {
     case "test":
       await run(process.execPath, ["packages/fortipi-contract/scripts/generate.ts", "--check"]);
       await generateWorkerValidators();
-      await tests(
-        [
-          ...packagePaths.map((p) => `${p}/test`),
-          "apps/worker/test",
-          "scripts/test/release",
-          "tests/clients",
-        ],
-        true,
-        FULL_SOURCE_TEST_TIMEOUT_MS,
-      );
+      await tests([...FULL_SOURCE_TEST_ROOTS], true, FULL_SOURCE_TEST_TIMEOUT_MS);
       return;
     case "test:executor": {
       const windowsCi = process.platform === "win32" && process.env.GITHUB_ACTIONS === "true";

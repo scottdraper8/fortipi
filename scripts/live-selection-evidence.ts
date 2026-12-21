@@ -100,10 +100,19 @@ const roleNames = [
   "peer-b",
   ...selectionCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
 ] as const;
-const releaseResourceRequests = {
-  agent: "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d",
-  workspace: "78b12e3d-ab17-48f8-992b-4db88fc26595",
+const releaseResourceDomains = {
+  agent: "fortipi.release.agent.v1",
+  workspace: "fortipi.release.workspace.v1",
 } as const;
+function releaseResourceRequestId(
+  candidateSha256: string,
+  resource: keyof typeof releaseResourceDomains,
+) {
+  assert.match(candidateSha256, /^[a-f0-9]{64}$/);
+  const digest = sha256(`${releaseResourceDomains[resource]}\0${candidateSha256}`),
+    variant = ((Number.parseInt(digest.charAt(16), 16) & 0x3) | 0x8).toString(16);
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+}
 const ajv = new Ajv2020({ strict: true, validateFormats: false });
 for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
@@ -1749,8 +1758,8 @@ export function createSelectionOwnership(
       reviewedTarget: structuredClone(state.target),
       reviewedTargetSha256: sha256(canonicalJson(state.target)),
       executorIds: ids,
-      agentRequestId: releaseResourceRequests.agent,
-      workspaceRequestId: releaseResourceRequests.workspace,
+      agentRequestId: releaseResourceRequestId(state.loaded.hash, "agent"),
+      workspaceRequestId: releaseResourceRequestId(state.loaded.hash, "workspace"),
       conversationRequestIds: Object.fromEntries(
         selectionCases.map((name) => [name, randomUUID()]),
       ) as Record<SelectionCase, string>,

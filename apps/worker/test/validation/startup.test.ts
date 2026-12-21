@@ -11,7 +11,7 @@ const repository = resolve(import.meta.dirname, "../../../..");
 const bundle = resolve(repository, "apps/worker/dist/worker/index.js");
 
 void test("emitted Worker module starts with bounded local headroom", async (t) => {
-  assert.equal(process.versions.node, "26.13.1");
+  assert.equal(process.versions.node, "26.15.1");
   assert.ok((await stat(bundle)).size <= 64 * 1024 * 1024);
   const source = await readFile(bundle, "utf8");
   assert.doesNotMatch(source, /ajv\/dist\/(?:compile\/|core(?:\.js|\/)|vocabularies\/)/);

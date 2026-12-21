@@ -2213,7 +2213,7 @@ export async function publishCandidate(
     );
     assert.equal(
       (await checked("npm", ["--version"], consumer)).trim(),
-      "11.20.0",
+      "11.21.3",
       "Use pinned Node-bundled npm",
     );
     const env = childEnvironment({ NPM_CONFIG_USERCONFIG: auth });

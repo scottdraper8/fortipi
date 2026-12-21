@@ -1,10 +1,11 @@
 // Controlled observations over actual source facts, NOT a fresh upstream/provider observation.
 
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { sources } from "../catalog.ts";
+import { releaseSources, sources } from "../catalog.ts";
 import { type CompatibilityReport, releaseBasis, releaseHash } from "../release.ts";
 import { type Baseline, check, exitCode, localPins } from "../watch.ts";
 export async function controlledCompatibility(root: string) {
@@ -19,15 +20,21 @@ export async function controlledCompatibility(root: string) {
   };
   const results = await check(
     baseline,
-    async (source) => structuredClone(baseline.entries[source.id]!.snapshot),
+    async (source) => {
+      const entry = baseline.entries[source.id];
+      assert.ok(entry);
+      return structuredClone(entry.snapshot);
+    },
     (source) => localPins(source, root),
+    releaseSources,
+    sources,
   );
   const checkedAt = new Date().toISOString();
   const report: CompatibilityReport = {
     format: 2,
     sourceCommit: source,
     checkedAt,
-    catalogSha256: releaseHash(sources),
+    catalogSha256: releaseHash(releaseSources),
     baselineSha256: releaseHash(baseline),
     cohortSha256: basis.cohortSha256,
     validationInputs: basis.validationInputs,

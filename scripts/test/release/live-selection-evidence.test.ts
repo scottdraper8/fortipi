@@ -55,7 +55,10 @@ async function privateControlDirectory(prefix: string) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   return mkdtemp(resolve(root, prefix));
 }
-async function ownership(): Promise<SelectionOwnership> {
+async function ownership(
+  candidateHash?: string,
+  executorIds: [string, string] | null = ["selection-a", "selection-b"],
+): Promise<SelectionOwnership> {
   const c = candidate(),
     operator = JSON.parse(
       await readFile(
@@ -73,32 +76,32 @@ async function ownership(): Promise<SelectionOwnership> {
     accountBindingSha256: sha256("account"),
     operator,
   };
-  return createSelectionOwnership(
-    {
-      loaded: { candidate: c, hash: sha256(`${canonicalJson(c)}\n`) },
-      target,
-      job: {
-        producer: {
-          workflowPath: ".github/workflows/deploy.yml",
-          workflowSha256: sha256("workflow"),
-          workflowId: 1,
-          runId: 2,
-          runAttempt: 1,
-        },
-        job: {
-          id: 3,
-          name: "initial-installed-deployment",
-          runnerId: 4,
-          runnerName: "controlled",
-          labels: ["ubuntu-24.04"],
-          startedAt: new Date().toISOString(),
-          completedAt: null,
-        },
-        checkedAt: new Date().toISOString(),
+  const state: Parameters<typeof createSelectionOwnership>[0] = {
+    loaded: { candidate: c, hash: candidateHash ?? sha256(`${canonicalJson(c)}\n`) },
+    target,
+    job: {
+      producer: {
+        workflowPath: ".github/workflows/deploy.yml",
+        workflowSha256: sha256("workflow"),
+        workflowId: 1,
+        runId: 2,
+        runAttempt: 1,
       },
+      job: {
+        id: 3,
+        name: "initial-installed-deployment",
+        runnerId: 4,
+        runnerName: "controlled",
+        labels: ["ubuntu-24.04"],
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      },
+      checkedAt: new Date().toISOString(),
     },
-    ["selection-a", "selection-b"],
-  );
+  };
+  return executorIds
+    ? createSelectionOwnership(state, executorIds)
+    : createSelectionOwnership(state);
 }
 function phase(owned: SelectionOwnership, name: "a" | "b" | "f"): DeploymentIdentity {
   return {
@@ -269,13 +272,24 @@ test("approval observation fails promptly on real terminal task events", () => {
   );
 });
 
-test("release-owned durable resources use stable idempotency identities across retries", async () => {
-  const first = await ownership();
-  const second = await ownership();
+test("release-owned durable resources are stable only for one exact candidate", async () => {
+  const candidateHash = sha256("candidate-a"),
+    first = await ownership(candidateHash, null),
+    second = await ownership(candidateHash, null),
+    different = await ownership(sha256("candidate-b"), null),
+    uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  assert.match(first.body.agentRequestId, uuid);
+  assert.match(first.body.workspaceRequestId, uuid);
+  assert.notEqual(first.body.agentRequestId, first.body.workspaceRequestId);
   assert.equal(first.body.agentRequestId, second.body.agentRequestId);
   assert.equal(first.body.workspaceRequestId, second.body.workspaceRequestId);
+  assert.notEqual(first.body.agentRequestId, different.body.agentRequestId);
+  assert.notEqual(first.body.workspaceRequestId, different.body.workspaceRequestId);
   assert.notDeepEqual(first.body.conversationRequestIds, second.body.conversationRequestIds);
+  assert.notDeepEqual(first.body.executorIds, second.body.executorIds);
+  assert.notDeepEqual(first.body.executorRevocations, second.body.executorRevocations);
   assert.notEqual(first.body.roles[0]?.mintRequestId, second.body.roles[0]?.mintRequestId);
+  assert.notEqual(first.body.roles[0]?.revokeRequestId, second.body.roles[0]?.revokeRequestId);
 });
 
 test("selection setup failures retain only bounded nonsecret diagnostics", async () => {

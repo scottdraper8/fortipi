@@ -157,7 +157,7 @@ export async function runStartLedgerSensitivity(): Promise<StartLedgerSensitivit
     return observed;
   };
   try {
-    assert.equal(process.versions.node, "26.13.1");
+    assert.equal(process.versions.node, "26.15.1");
     const inputs = await execute(
       "git",
       [

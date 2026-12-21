@@ -294,7 +294,7 @@ const dryCliErrorCodes = new Set([
   "protected_directory_failed",
   "untrusted_windows_system_root",
   "invalid_windows_user_home",
-  "verified_node_26_13_required",
+  "verified_node_26_15_required",
   "pinned_wrangler_required",
   "invalid_wrangler_bin",
   "explicit_wrangler_paths_required",

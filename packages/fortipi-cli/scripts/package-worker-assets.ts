@@ -386,7 +386,7 @@ export async function packageWorkerAssets(options: {
   outputDirectory?: string;
 }): Promise<AssetManifest> {
   const patches = await dependencyPatches(root, true);
-  assert.equal(process.versions.node, "26.13.1", "Pinned Node required");
+  assert.equal(process.versions.node, "26.15.1", "Pinned Node required");
   await verifyWorkerdSecurity(root);
   assert.match(options.commit, /^[a-f0-9]{40}$/);
   assert.equal(await git("rev-parse", "HEAD"), options.commit, "Checkout commit differs");

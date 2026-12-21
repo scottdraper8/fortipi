@@ -245,7 +245,7 @@ async function reload(binding: Boundary, descriptor: string) {
 
 async function worker(binding: Boundary) {
   assert.equal(process.platform, "linux");
-  assert.equal(process.versions.node, "26.13.1");
+  assert.equal(process.versions.node, "26.15.1");
   assert.equal(process.getuid?.(), binding.uid);
   assert.equal(process.getgid?.(), binding.gid);
   assert.equal(process.env.HOME, undefined);
@@ -473,7 +473,7 @@ async function namespace(binding: Boundary, framePath: string) {
 
 async function controller(directory: string) {
   assert.equal(process.platform, "linux", "Actual hosted Linux required before any home lookup");
-  assert.equal(process.versions.node, "26.13.1");
+  assert.equal(process.versions.node, "26.15.1");
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_JOB, "installed-offline");
   assert.match(process.env.GITHUB_REF ?? "", /^refs\/heads\/ci\/fortipi-cli-proof-[\w.-]+$/);
