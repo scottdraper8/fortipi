@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "f3fd583af95168fd892c3ed9233f17ad1d85779d",
+        "commit": "66c765b4b5dd3f9db586e58801c6c7ea5ea27f2a",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "1cb9017b4ebb7dae0f81a60b3a9a92b0b7872972c0abccd3133d6c6909830f9f",
+          "src/content/docs/workers/platform": "a3940a418ea002a25686957a8a3d0a802fecffcd88922625ce553a5e8e01fcda",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "09f156f595b9f048a49c4e8fed8e85b567eb290ab0713b6a6ce03c0694d6fe7d"
+        "sha256": "9657f659ef2fed3a153302e5a31fb3c31fa1912c144714e8b945289cb2c7dbee"
       },
       "pins": {},
-      "reviewedAt": "2026-12-17T20:53:01.817Z",
-      "reviewNote": "Reviewed Workers platform documentation 2021eea4..f3fd583a. The only watched change renames dashboard navigation and display labels for exceeded CPU and memory outcomes; Error 1102 and analytics/Logpush outcome values remain unchanged. Numeric request, CPU, memory, transfer and Free-plan limits are unchanged. SAFE_RETAIN; FortiPi keeps conservative account-bound Free defaults and fails closed rather than inferring capacity from dashboard text."
+      "reviewedAt": "2026-12-21T02:22:48.939Z",
+      "reviewNote": "Reviewed Cloudflare docs f3fd583a..66c765b4 (61 repository commits). Within the watched Workers platform tree only pricing.mdx changed: Vectorize is now documented on both Workers Free and Paid rather than paid-only. FortiPi has no Vectorize binding, dependency or code path; request-body, wall-time and compute-limit partials are byte-identical, and conservative Free defaults remain unchanged. SAFE_RETAIN; no new capability is adopted and account-wide headroom remains unknown."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
