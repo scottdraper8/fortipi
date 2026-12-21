@@ -110,19 +110,20 @@ function runner(directory: string, advance = 2000) {
 }
 
 test("discovered files run once: ordinary children, isolated owners, gates, then provenance under one deadline", {
-  timeout: 15000,
+  timeout: 25000,
 }, async () => {
   const f = await fixture();
   try {
     assert.ok(SOURCE_TEST_CONCURRENCY >= 1 && SOURCE_TEST_CONCURRENCY <= 4);
     const r = runner(f.directory);
-    await tests([...roots], true, 14_000, {
+    await tests([...roots], true, 18_000, {
       directory: f.directory,
       execute: r.execute,
       now: r.now,
     });
-    assert.equal(r.calls.length, 6);
-    const ordinaryCall = r.calls[0]?.files ?? [];
+    assert.equal(r.calls.length, 8);
+    const ordinaryCalls = r.calls.slice(0, 3);
+    const ordinaryCall = ordinaryCalls.flatMap((call) => call.files);
     const priorityFiles = FULL_SOURCE_TEST_PRIORITY.map((path) => join(f.directory, path));
     const priorityPositions = fullSourceTestPriorityPositions(ordinaryCall.length);
     assert.equal(priorityPositions.length, priorityFiles.length);
@@ -148,15 +149,18 @@ test("discovered files run once: ordinary children, isolated owners, gates, then
       ordinaryCall.slice(0, priorityPositions[0]),
       expectedNonPriority.slice(0, priorityPositions[0]),
     );
+    assert.deepEqual(r.calls[1]?.files, [
+      join(f.directory, "scripts/test/release/platform-recovery.test.ts"),
+    ]);
     const selected = r.calls.flatMap((c) => c.files);
     assert.equal(new Set(selected).size, selected.length);
     assert.deepEqual([...selected].sort(), f.files.map((p) => join(f.directory, p)).sort());
-    assert.deepEqual(r.calls[1]?.files, [join(f.directory, renderer)]);
-    assert.deepEqual(r.calls[2]?.files, [join(f.directory, profiler)]);
-    assert.deepEqual(r.calls[3]?.files, [join(f.directory, startup)]);
-    assert.deepEqual(r.calls[4]?.files, [join(f.directory, gates)]);
-    assert.deepEqual(r.calls[5]?.files, [join(f.directory, provenance)]);
-    assert.ok(r.calls.every((c) => c.timeout + c.began === 14_000));
+    assert.deepEqual(r.calls[3]?.files, [join(f.directory, renderer)]);
+    assert.deepEqual(r.calls[4]?.files, [join(f.directory, profiler)]);
+    assert.deepEqual(r.calls[5]?.files, [join(f.directory, startup)]);
+    assert.deepEqual(r.calls[6]?.files, [join(f.directory, gates)]);
+    assert.deepEqual(r.calls[7]?.files, [join(f.directory, provenance)]);
+    assert.ok(r.calls.every((c) => c.timeout + c.began === 18_000));
     assert.ok(r.calls.every((c, i) => i === 0 || c.timeout < (r.calls[i - 1]?.timeout ?? 0)));
     const entries = (await readFile(f.journal, "utf8")).trim().split("\n");
     assert.deepEqual(
@@ -378,15 +382,15 @@ test("Windows executor deadline owners run without unrelated file contention", a
   }
 });
 
-test("ordinary or gates child failure blocks every later lane", { timeout: 15000 }, async () => {
+test("ordinary or gates child failure blocks every later lane", { timeout: 25000 }, async () => {
   for (const failure of ["ordinary", "gates"] as const) {
     const f = await fixture(failure);
     try {
       const r = runner(f.directory);
       await assert.rejects(
-        tests(roots, true, 10_000, { directory: f.directory, execute: r.execute, now: r.now }),
+        tests(roots, true, 18_000, { directory: f.directory, execute: r.execute, now: r.now }),
       );
-      assert.equal(r.calls.length, failure === "ordinary" ? 1 : 5);
+      assert.equal(r.calls.length, failure === "ordinary" ? 1 : 7);
       assert.ok(!r.calls.flatMap((c) => c.files).includes(join(f.directory, provenance)));
       const entries = await readFile(f.journal, "utf8");
       assert.ok(!entries.includes(`${provenance}:`));
