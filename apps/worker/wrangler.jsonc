@@ -38,6 +38,14 @@
     {
       "tag": "v3-v0.1-control",
       "new_sqlite_classes": ["ControlPlane"]
+    },
+    {
+      "tag": "v4-retain-v0.1-preview-control",
+      "renamed_classes": [{ "from": "ControlPlane", "to": "RetiredControlPlanePreview" }]
+    },
+    {
+      "tag": "v5-v0.1-release-control",
+      "new_sqlite_classes": ["ControlPlane"]
     }
   ],
   "ai": {

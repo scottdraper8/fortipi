@@ -209,6 +209,8 @@ function emittedWorkerClosure(files: ReadonlyMap<string, Uint8Array>, entry: str
   for (const name of [
     "default",
     "ControlPlane",
+    "RetiredControlPlane",
+    "RetiredControlPlanePreview",
     "AgentSession",
     "WorkspaceObject",
     "WorkspaceProxy",

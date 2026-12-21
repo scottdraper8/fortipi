@@ -147,9 +147,20 @@ export async function verifyAssets(
 }
 type WranglerConfig = Record<string, unknown> & {
   durable_objects: { bindings: { name: string; class_name: string }[] };
-  migrations: { tag: string; new_sqlite_classes?: string[] }[];
+  migrations: {
+    tag: string;
+    new_sqlite_classes?: string[];
+    renamed_classes?: { from: string; to: string }[];
+  }[];
   compatibility_flags: string[];
 };
+const finalControlCutoverMigrations: WranglerConfig["migrations"] = [
+  {
+    tag: "v4-retain-v0.1-preview-control",
+    renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlanePreview" }],
+  },
+  { tag: "v5-v0.1-release-control", new_sqlite_classes: ["ControlPlane"] },
+];
 export interface MigrationHistory {
   sourceCommit: string;
   assetManifestSha256: string;
@@ -176,13 +187,16 @@ export async function composeDeployment(
       ["ControlPlane", "AgentSession", "WorkspaceObject"].every((c) =>
         base.migrations.some((m) => m.new_sqlite_classes?.includes(c)),
       ) &&
+      base.durable_objects.bindings.length === 3 &&
       [
         ["CONTROL_PLANE", "ControlPlane"],
         ["AGENT_SESSIONS", "AgentSession"],
         ["WORKSPACES", "WorkspaceObject"],
       ].every(([n, c]) =>
         base.durable_objects.bindings.some((b) => b.name === n && b.class_name === c),
-      ),
+      ) &&
+      canonicalJson(base.migrations.slice(-finalControlCutoverMigrations.length)) ===
+        canonicalJson(finalControlCutoverMigrations),
     "canonical_worker_template_required",
     3,
   );
@@ -216,12 +230,20 @@ export async function composeDeployment(
         Object.keys(overlay).every((k) =>
           ["compatibility_flags", "durable_objects", "migrations", "containers"].includes(k),
         ) &&
-        canonicalJson(overlay.compatibility_flags) === canonicalJson(base.compatibility_flags),
+        canonicalJson(overlay.compatibility_flags) === canonicalJson(base.compatibility_flags) &&
+        canonicalJson(overlay.durable_objects.bindings) ===
+          canonicalJson([{ name: "LINUX_CONTAINERS", class_name: "LinuxContainerHost" }]) &&
+        canonicalJson(overlay.migrations) ===
+          canonicalJson([{ tag: "v2-linux", new_sqlite_classes: ["LinuxContainerHost"] }]),
       "invalid_container_overlay",
       3,
     );
     base.durable_objects.bindings.push(...overlay.durable_objects.bindings);
-    base.migrations.push(...overlay.migrations);
+    base.migrations.splice(
+      base.migrations.length - finalControlCutoverMigrations.length,
+      0,
+      ...overlay.migrations,
+    );
     base.containers = overlay.containers;
     check(
       manifest.image && manifest.image.builtManifestDigest === config.runtime.execution.imageDigest,

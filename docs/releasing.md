@@ -1,8 +1,12 @@
 # Releasing FortiPi
 
-The v0.1.0 migration retains the pre-release ControlPlane namespace as the unbound
-`RetiredControlPlane` class and creates a fresh `ControlPlane` namespace. Pre-release
-qualification state is therefore preserved but cannot consume v0.1.0 control capacity.
+The v0.1.0 cutover retains the original pre-release ControlPlane namespace as the
+unbound `RetiredControlPlane` class, renames the preview namespace to the unbound
+`RetiredControlPlanePreview` class at `v4-retain-v0.1-preview-control`, and creates the
+final fresh `ControlPlane` namespace at `v5-v0.1-release-control`. Free and cloud-JS
+histories remain `v1`, `v2-retain-pre-v0.1-control`, `v3-v0.1-control`, `v4`, `v5`;
+Linux retains `v2-linux` between `v3` and `v4`. Neither retired namespace is deleted or
+bound, so preserved qualification state cannot consume final control capacity.
 Release qualification derives stable agent and workspace request identities from the
 exact candidate digest, then reads the workspace's current revision before mutation.
 The same candidate reuses only those two identities; conversations, credentials,
