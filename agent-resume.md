@@ -10,7 +10,7 @@ The approved schemaVersion 3 repair authorizes one final pre-publication Control
 
 The repair branch is `fix/final-v010-cutover-20261221`. Migration commit `93bc84c6c848a687bb910cc8102295e3309799cb` and cutover commit `b3630a59eae68b6a795359b1a9c3d4f16d17a3fa` are integrated. Cutover review returned `CUTOVERFINALPASS`.
 
-The bounded-resource tranche is uncommitted in this canonical worktree. It now:
+The bounded-resource tranche is committed through `b01a86e` (`4edd2d2`, `2dd975a`, `34014c8`, `b01a86e`). It now:
 
 - uses stable Agent request `ec36514c-d539-41a2-aeeb-3e2c12ea9c6d`, exact name/model body, replay, and fresh `describeAgent` closed-shape authentication;
 - uses candidate/domain-separated selection and device Workspace requests;
@@ -20,7 +20,7 @@ The bounded-resource tranche is uncommitted in this canonical worktree. It now:
 - replaces verify-existing live execution with fixed read operations, bounded binary workspace reads, authenticated original claim carry-forward, fresh six-revision reads, and before/after unchanged checks without allocation, credential minting, admission, commit, cleanup mutation, or `liveContext`;
 - adds exact 384 MiB capacity/no-partial-third-Workspace coverage and fixes the Worker-export closure fixture for the retired ControlPlane exports.
 
-Verification so far: tool/workspace typechecks, `git diff --check`, build, targeted Biome, the focused selection/device/resource/retention/observer suites, storage-budget/infrastructure-local suites, and the complete pre-commit hook set pass. Focused forbidden-operation coverage now includes credential/ticket/export minting, admissions, commits, revocations, allocation, and generic mutations; a source-contract test covers authenticated claim carry-forward plus before/after retained-ledger equality in the verify-existing orchestrator. Independent reviews returned `CAPACITYPASS`, `SECURITYPASS`, and `EVIDENCEPASS`. A previous dirty-tree full `pnpm test` had 546/551 passing; four recovery failures were clean-source guards/controlled recovery setup and the validator fixture failure is fixed. Commit the tranche, then rerun the complete clean-source suite and hooks.
+Verification: tool/workspace typechecks, `git diff --check`, build, targeted Biome, focused selection/device/resource/retention/observer suites, storage-budget/infrastructure-local suites, the complete pre-commit hook set, controlled recovery, application-recovery coordinator, asset/gates tests, and the complete clean-source `pnpm test` pass under Node 26.15.1, pnpm 12.25.1, and the relocated authenticated Python 3.15.2 at `/tmp/python3152-root/python@3.15/3.15.2/bin`. Focused forbidden-operation coverage includes credential/ticket/export minting, admissions, commits, revocations, allocation, and generic mutations; a source-contract test covers authenticated claim carry-forward plus before/after retained-ledger equality in the verify-existing orchestrator. Independent reviews returned `CAPACITYPASS`, `SECURITYPASS`, and `EVIDENCEPASS`.
 
 After a clean commit and full verification: open the repair PR, qualify all policy/native checks, run required-current immediately before merge, merge to immutable `main`, regenerate image/candidate/native/integrated/access authority, dispatch exactly one `final-v0.1-control-cutover` deployment, then run independent read-only verification. Only after deployed qualification ask the user to add `NPM_TOKEN`, publish five packages, and create GitHub tag/release `v0.1.0`.
 
