@@ -363,6 +363,7 @@ export async function runOrdinaryTools(input: {
         executionId,
         approvalId,
         operationDigest: job.operationDigest,
+        leaseFence: job.execution.lease.fence,
         remoteDecision: remote,
         receipt,
         originalInputSha256: note.sha256,

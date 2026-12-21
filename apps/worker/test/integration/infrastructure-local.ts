@@ -176,7 +176,7 @@ async function confirmedAbort(
 }
 export async function localStagingAndHistory() {
   const runtime = await start({
-      testBounds: { stagingBytesPerWorkspace: 8192, retainedVersions: 3 },
+      testBounds: { stagingBytesPerWorkspace: 8192, retainedVersions: 8 },
     }),
     roles = new RoleContext(runtime.endpoint, runtime.admin);
   try {
@@ -282,24 +282,36 @@ export async function localStagingAndHistory() {
     const revisions = new Set([history.initialRevision, history.binding.revision]);
     const historyBefore = await canonical(runtime, history.binding, history.token);
     const below = { attempted: 2, accepted: revisions.size, status: 200 };
-    const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
-    const committed = await next.commit();
-    assert.equal(committed.status, 200);
-    await confirmedRelease(next);
-    history.binding = {
-      ...history.binding,
-      revision: committed.body.revision,
-      manifestHash: committed.body.manifestHash,
-    };
-    revisions.add(committed.body.revision);
-    const at = { attempted: 3, accepted: revisions.size, status: committed.status };
-    assert.equal(revisions.size, 3);
+    let committedStatus = 200;
+    while (revisions.size < 8) {
+      const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
+      const committed = await next.commit();
+      assert.equal(committed.status, 200);
+      await confirmedRelease(next);
+      history.binding = {
+        ...history.binding,
+        revision: committed.body.revision,
+        manifestHash: committed.body.manifestHash,
+      };
+      revisions.add(committed.body.revision);
+      committedStatus = committed.status;
+    }
+    const at = { attempted: 8, accepted: revisions.size, status: committedStatus };
+    assert.equal(revisions.size, 8);
+    const bindingBeforeRefusal = await runtime.api<D.WorkspaceBinding>(
+      `/v1/workspaces/${history.binding.workspaceId}`,
+      undefined,
+      "GET",
+      history.token,
+    );
+    assert.equal(bindingBeforeRefusal.status, 200);
+    assert.deepEqual(bindingBeforeRefusal.body, history.binding);
     const aboveStage = await stageWorkspace(runtime, history.binding, history.token, history.files);
     let above: { attempted: number; accepted: number; status: number } | undefined;
     try {
       const refused = await aboveStage.commit();
       assert.equal(refused.status, 429);
-      above = { attempted: 4, accepted: revisions.size, status: refused.status };
+      above = { attempted: 9, accepted: revisions.size, status: refused.status };
     } finally {
       try {
         await confirmedAbort(runtime, history.binding.workspaceId, history.token, aboveStage);
@@ -308,6 +320,14 @@ export async function localStagingAndHistory() {
       }
     }
     assert.ok(above);
+    const bindingAfterRefusal = await runtime.api<D.WorkspaceBinding>(
+      `/v1/workspaces/${history.binding.workspaceId}`,
+      undefined,
+      "GET",
+      history.token,
+    );
+    assert.equal(bindingAfterRefusal.status, 200);
+    assert.deepEqual(bindingAfterRefusal.body, bindingBeforeRefusal.body);
     const afterHistory = await canonical(runtime, history.binding, history.token);
     assert.equal(afterHistory, historyBefore);
     // Independent returned revision IDs remain publicly readable; the initial
@@ -341,7 +361,7 @@ export async function localStagingAndHistory() {
       },
       {
         resource: "retainedVersions",
-        configuredLimit: 3,
+        configuredLimit: 8,
         below,
         at,
         above,

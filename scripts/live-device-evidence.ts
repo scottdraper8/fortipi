@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
-  observeDeviceContinuation,
 } from "../tests/clients/device-observer.ts";
 import {
   type DeviceContinuityA,
@@ -51,6 +49,7 @@ import {
   loadLiveDeviceInstallation,
 } from "./live-device-installation.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
+import { assertReleaseResourceCrossBinding } from "./release-resource-identities.ts";
 import {
   type ArtifactReference,
   assertDeployment,
@@ -424,6 +423,9 @@ export async function initializeLiveDevices(input: {
   assert.deepEqual(stable(current), stable(deployment));
   const selection =
     current.backend === "free" ? await readJson(string(input.selectionPath)) : undefined;
+  let selectionAgent:
+    | import("./release-resource-identities.ts").ReleaseSelectionIdentity
+    | undefined;
   if (current.backend === "free") {
     const selectionModule = await import("./live-selection-evidence.ts");
     const validate: typeof selectionModule.assertSelectionEvidence =
@@ -431,6 +433,24 @@ export async function initializeLiveDevices(input: {
     validate(object(selection).history, current);
     assert.deepEqual(object(object(selection).history).cutover, cutover);
     assert.ok(object(selection).observation);
+    if (!history) {
+      const identities = await import("./release-resource-identities.ts");
+      const resources = object(
+        object(selection).resources ?? object(object(selection).history).resources,
+      );
+      assert.equal(resources.agentRequestId, identities.stableReleaseAgentRequestId);
+      assert.equal(resources.agentName, "selection-acceptance");
+      const model = object(resources.model);
+      selectionAgent = {
+        candidateSha256: current.candidateSha256,
+        requestId: identities.stableReleaseAgentRequestId,
+        name: "selection-acceptance",
+        model: { providerId: string(model.providerId), modelId: string(model.modelId) },
+        agentId: string(resources.agentId),
+        workspaceRequestId: string(resources.workspaceRequestId),
+        workspaceId: string(resources.workspaceId),
+      };
+    }
   }
   const roles = new RoleContext(current.origin, secret.admin);
   const ownershipDirectory = resolve(input.out, "ownership");
@@ -469,6 +489,7 @@ export async function initializeLiveDevices(input: {
         deployment: current,
         roles,
         bootstrapRoles: new RoleContext(current.origin, secret.admin),
+        ...(selectionAgent ? { selection: selectionAgent } : {}),
         writeJournal,
       });
   const ownership = allocated.ownership;
@@ -476,9 +497,10 @@ export async function initializeLiveDevices(input: {
     ? history.initial.seed
     : (allocated as Awaited<ReturnType<typeof allocateLiveDeviceRoles>>).seed;
   assert.equal(ownership.kind, history ? "read" : "perform");
-  const carried: Record<string, IssuedRole> = { client: allocated.clientRole };
+  const carried: Record<string, IssuedRole> = {};
   if (!history) {
     const performed = allocated as Awaited<ReturnType<typeof allocateLiveDeviceRoles>>;
+    carried.client = performed.clientRole;
     carried.a = performed.aRole;
     carried.b = performed.bRole;
   }
@@ -623,27 +645,27 @@ export async function runLiveDevicePhase(input: {
   const envelopes = object(document.roles);
   assert.deepEqual(
     Object.keys(envelopes).sort(),
-    state.mode === "perform" ? ["a", "b", "client"] : ["client"],
+    state.mode === "perform" ? ["a", "b", "client"] : [],
   );
   const secret = await keys(state);
   const current = await observe(state, started.cli, secret);
   assert.deepEqual(stable(current), stable(started.deployment));
   const roles = new RoleContext(current.origin, secret.admin);
-  const clientRole = openLiveDeviceRole({
-    key: secret.admin,
-    envelope: envelopes.client,
-    expectedFrame: frame(state, current, started.ownership, "client"),
-    now: Date.now(),
-  });
-  assert.equal(clientRole.role, "client");
-  const remaining = (input.phase === "a" ? 30 : 15) * 60000;
-  assert.ok(
-    clientRole.expiresAt && clientRole.expiresAt - Date.now() >= remaining,
-    "Insufficient original role lifetime; no remint",
-  );
   let result: unknown;
-  const tokens = [clientRole.token];
+  const tokens: string[] = [];
   if (state.mode === "perform") {
+    const clientRole = openLiveDeviceRole({
+      key: secret.admin,
+      envelope: envelopes.client,
+      expectedFrame: frame(state, current, started.ownership, "client"),
+      now: Date.now(),
+    });
+    assert.equal(clientRole.role, "client");
+    const remaining = (input.phase === "a" ? 30 : 15) * 60000;
+    assert.ok(
+      clientRole.expiresAt && clientRole.expiresAt - Date.now() >= remaining,
+      "Insufficient original role lifetime; no remint",
+    );
     const executorRole = openLiveDeviceRole({
       key: secret.admin,
       envelope: envelopes[input.phase],
@@ -651,7 +673,7 @@ export async function runLiveDevicePhase(input: {
       now: Date.now(),
     });
     assert.equal(executorRole.role, "executor");
-    tokens.push(executorRole.token);
+    tokens.push(clientRole.token, executorRole.token);
     assert.ok(executorRole.expiresAt && executorRole.expiresAt - Date.now() >= remaining);
     const phaseInput = {
       installed: state.installed,
@@ -673,21 +695,17 @@ export async function runLiveDevicePhase(input: {
   } else {
     assert.ok(started.history);
     assertDeviceEvidenceData(started.history, current);
-    const module = (await import(
-      pathToFileURL(
-        state.installed.resolveExport(`@${state.loaded.candidate.scope}/fortipi-client/node`),
-      ).href
-    )) as typeof import("../packages/fortipi-client/dist/node.js");
-    const client = new module.FortiPiClient({
-      endpoint: current.origin,
-      credentials: async () => clientRole.token,
-    });
-    result = await observeDeviceContinuation({
-      client,
-      devices: started.history,
-      deployment: current,
-      credential: clientRole.credential,
-    });
+    result = {
+      schemaVersion: 1,
+      observation: {
+        mode: "verify-existing",
+        phase: input.phase,
+        currentProviderDeploymentId: current.deploymentId,
+        currentWorkerVersionId: current.workerVersionId,
+        references: started.history.references,
+        freshEffects: false,
+      },
+    };
   }
   roles.assertSanitized(result, tokens);
   const directory = resolve(input.out, input.phase);
@@ -790,20 +808,16 @@ export async function authenticateDeviceEvidence(input: {
     assert.ok(started.history);
     devices = started.history;
     assert.equal(started.ownership.kind, "read");
-    assert.equal(started.ownership.roles.length, 1);
-    const carried = started.ownership.roles[0];
-    assert.ok(carried?.credential);
-    assert.equal(carried.name, "client");
-    assert.equal(carried.issuance, "known");
-    assert.equal(currentCleanup.length, 1);
-    assert.deepEqual(currentCleanup[0]?.credential, carried.credential);
+    assert.equal(started.ownership.roles.length, 0);
+    assert.equal(currentCleanup.length, 0);
     for (const [artifact, path] of [
       [a, "device-a.json"],
       [b, "device-b.json"],
     ] as const) {
       const observation = object(object(payload(artifact, path)).observation);
-      assert.equal(observation.freshReplacement, false);
-      assert.equal(observation.freshInterruption, false);
+      assert.equal(observation.mode, "verify-existing");
+      assert.equal(observation.phase, path === "device-a.json" ? "a" : "b");
+      assert.equal(observation.freshEffects, false);
       assert.equal(observation.currentProviderDeploymentId, input.deployment.deploymentId);
       assert.equal(observation.currentWorkerVersionId, input.deployment.workerVersionId);
       assert.deepEqual(observation.references, devices.references);
@@ -817,11 +831,28 @@ export async function authenticateDeviceEvidence(input: {
     workerName: input.deployment.workerName,
     backend: input.deployment.backend,
   });
-  if (input.deployment.backend === "free")
-    assert.deepEqual(
-      object(object(started.artifact.payloads["selection.json"]?.data).history).cutover,
-      started.artifact.metadata.cutover,
+  if (input.deployment.backend === "free") {
+    const selectionHistory = object(
+      object(started.artifact.payloads["selection.json"]?.data).history,
     );
+    const selectionModule = await import("./live-selection-evidence.ts");
+    const validate: typeof selectionModule.assertSelectionEvidence =
+      selectionModule.assertSelectionEvidence;
+    validate(selectionHistory, input.deployment);
+    assert.deepEqual(selectionHistory.cutover, started.artifact.metadata.cutover);
+    const selectionResources = object(selectionHistory.resources);
+    assertReleaseResourceCrossBinding({
+      selection: {
+        agentId: string(selectionResources.agentId),
+        workspaceId: string(selectionResources.workspaceId),
+      },
+      device: {
+        agentId: devices.initial.seed.agentId,
+        workspaceId: devices.initial.seed.workspace.binding.workspaceId,
+      },
+      ...(input.context.operation === "deploy" ? { ownership: started.ownership } : {}),
+    });
+  }
   assertDeviceEvidenceData(devices, input.deployment);
   return { devices, phases };
 }

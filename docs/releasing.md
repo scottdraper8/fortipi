@@ -1,20 +1,8 @@
 # Releasing FortiPi
 
-The v0.1.0 cutover retains the original pre-release ControlPlane namespace as the
-unbound `RetiredControlPlane` class, renames the preview namespace to the unbound
-`RetiredControlPlanePreview` class at `v4-retain-v0.1-preview-control`, and creates the
-final fresh `ControlPlane` namespace at `v5-v0.1-release-control`. Free and cloud-JS
-histories remain `v1`, `v2-retain-pre-v0.1-control`, `v3-v0.1-control`, `v4`, `v5`;
-Linux retains `v2-linux` between `v3` and `v4`. Neither retired namespace is deleted or
-bound, so preserved qualification state cannot consume final control capacity.
-Release qualification derives stable agent and workspace request identities from the
-exact candidate digest, then reads the workspace's current revision before mutation.
-The same candidate reuses only those two identities; conversations, credentials,
-executors and effect requests remain fresh. A complete fresh-workspace selection retains
-six of the Free profile's eight versions, leaving a two-publication margin. Retries can
-consume that margin and are not capacity-free. Qualification fails closed at the bound;
-it does not raise retention, delete revisions or reuse effect identities. Historical
-cleanup uses the request identities persisted in the failed run's ownership artifact.
+The v0.1.0 cutover retains the original pre-release ControlPlane namespace as the unbound `RetiredControlPlane` class, renames the preview namespace to unbound `RetiredControlPlanePreview` at `v4-retain-v0.1-preview-control`, and creates the final fresh `ControlPlane` namespace at `v5-v0.1-release-control`. Free and cloud-JS histories remain `v1`, `v2-retain-pre-v0.1-control`, `v3-v0.1-control`, `v4`, `v5`; Linux retains `v2-linux` between `v3` and `v4`. Neither retired namespace is deleted or bound.
+
+Release qualification uses one stable Agent request, `ec36514c-d539-41a2-aeeb-3e2c12ea9c6d`, with name `selection-acceptance` and the exact reviewed model. Selection and device replay and freshly authenticate that body before fresh effects. The selection Workspace request stays candidate-derived under `fortipi.release.workspace.v1`; the device Workspace uses the distinct `fortipi.release.device.workspace.v1` domain. Control 128 MiB, Agent 128 MiB and two 64 MiB Workspaces exactly fill the 384 MiB Free ceiling. A third Workspace is refused with no partial rows. Selection retains six of eight versions. The device ledger is v1 empty create, v2 seed, v3 phase A, v4 phase B, v5 workspace atomicity and v6 ordinary tools. Dispatch and reconciliation add no revision. Conversations, credentials, executors and effect requests remain fresh. Independent verification authenticates the original live claims and fresh-reads retained identities, bytes, jobs and events through a strict read-only surface. Historical cleanup uses request identities persisted in the failed run's ownership artifact.
 
 Only the parent operator dispatches release/deploy workflows. Source tooling passing is not a published or deployed release. Required evidence remains unavailable until the actual producers run successfully at the final source, version, scope and image. `fortipi-ci-test` is permanently nonpublishable.
 

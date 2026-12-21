@@ -13,6 +13,7 @@ import { RoleContext } from "../../../tests/clients/roles.ts";
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { LiveDeviceOwnership } from "../../live-device-allocation.ts";
 import { childEnvironment } from "../../prepare-release.ts";
+import { releaseWorkspaceRequestId } from "../../release-resource-identities.ts";
 import {
   sourceAllocationChildFailureLines,
   sourceAllocationFailureLine,
@@ -46,6 +47,24 @@ const binding: WorkspaceBinding = {
   revision: "r0",
   manifestHash,
   availability: "available",
+};
+const initialBinding: WorkspaceBinding = {
+  ...binding,
+  revision: "empty",
+  manifestHash: hash(`fortipi:manifest:v1\n${canonicalJson({ version: 1, entries: [] })}`),
+};
+const seedReceipt = {
+  commitId: "seed-commit",
+  operationId: "seed-operation",
+  workspaceId: binding.workspaceId,
+  commitDigest: hash("seed-commit-digest"),
+  baseRevision: initialBinding.revision,
+  revision: binding.revision,
+  manifestHash: binding.manifestHash,
+  sourceFactId: "seed-source-fact",
+  committedAt: clock,
+  providerKind: "computer" as const,
+  storeRef: { stageId: "seed-stage" },
 };
 const deployment: DeploymentIdentity = {
   schemaVersion: 1,
@@ -150,6 +169,16 @@ async function controlled() {
                   active.fault === "file"
                     ? files.map((file) => ({ ...file, sha256: "0".repeat(64) }))
                     : files,
+                releaseRevision: {
+                  version: 2,
+                  label: "seed",
+                  workspaceId: binding.workspaceId,
+                  revision: binding.revision,
+                  manifestHash: binding.manifestHash,
+                  bindingVersion: binding.bindingVersion,
+                  fence: "2",
+                  receipt: seedReceipt,
+                },
               },
             };
           },
@@ -177,6 +206,7 @@ async function controlled() {
     const revokeCounts = new Map<string, number>();
     let cleanupMode = "complete";
     let journalFailure = "";
+    let workspaceDescribeCalls = 0;
     const roles = new RoleContext(origin, admin),
       bootstrapRoles = new RoleContext(origin, admin);
     const current = () => {
@@ -228,14 +258,15 @@ async function controlled() {
               };
       } else if (/^\/v1\/admin\/credentials\/[^/]+\/revoke$/.test(path)) {
         const credentialId = path.split("/")[4];
+        assert.ok(credentialId);
         const row = journal.roles.find((row) => row.credential?.credentialId === credentialId);
         assert.ok(row?.credential);
         assert.deepEqual(body, {
           requestId: row.revokeRequestId,
           expectedGeneration: row.credential.generation,
         });
-        const count = (revokeCounts.get(credentialId!) ?? 0) + 1;
-        revokeCounts.set(credentialId!, count);
+        const count = (revokeCounts.get(credentialId) ?? 0) + 1;
+        revokeCounts.set(credentialId, count);
         if (cleanupMode === "lost-revoke" && count % 3 !== 0)
           throw Error("Synthetic ambiguous revocation");
         const state =
@@ -252,14 +283,53 @@ async function controlled() {
         };
         if (cleanupMode === "unsafe-reply")
           result = { ...(result as object), operationId: tokens[0] };
+      } else if (path === "/v1/agents/public-agent") {
+        result = {
+          agentId: "public-agent",
+          name: "selection-acceptance",
+          model: { providerId: "cloudflare", modelId: "synthetic-model" },
+          configVersion: 1,
+          status: "idle",
+        };
+      } else if (path === `/v1/workspaces/${binding.workspaceId}/manifest`) {
+        result = {
+          workspaceId: initialBinding.workspaceId,
+          revision: initialBinding.revision,
+          manifestHash: initialBinding.manifestHash,
+          manifest: {
+            version: 1,
+            entries:
+              fault === "stale-workspace"
+                ? [{ path: "old.txt", size: 3, sha256: hash("old"), type: "file", mode: 420 }]
+                : [],
+          },
+        };
       } else if (path === `/v1/workspaces/${binding.workspaceId}`) {
-        result = fault === "binding" ? { ...binding, manifestHash: "0".repeat(64) } : binding;
+        result =
+          workspaceDescribeCalls++ === 0
+            ? initialBinding
+            : fault === "binding"
+              ? { ...binding, manifestHash: "0".repeat(64) }
+              : binding;
       } else {
         assert.ok(
           ["/v1/agents", "/v1/workspaces"].includes(path),
           "No model/admission/execution operation in seeding",
         );
-        result = {};
+        result =
+          path === "/v1/agents" && body.requestId === "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d"
+            ? {
+                agentId: "public-agent",
+                name: body.name,
+                model: body.model,
+                configVersion: 1,
+                status: "idle",
+              }
+            : path === "/v1/workspaces"
+              ? body.requestId === "fixed-helper-workspace"
+                ? binding
+                : initialBinding
+              : {};
       }
       return Response.json(result, { status });
     };
@@ -283,6 +353,15 @@ async function controlled() {
           deployment,
           roles,
           bootstrapRoles,
+          selection: {
+            candidateSha256: deployment.candidateSha256,
+            requestId: "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d",
+            name: "selection-acceptance",
+            model: { providerId: "cloudflare", modelId: "synthetic-model" },
+            agentId: "public-agent",
+            workspaceRequestId: releaseWorkspaceRequestId(deployment.candidateSha256, "workspace"),
+            workspaceId: "selection-workspace",
+          },
           now: () => clock,
           async writeJournal(journal) {
             for (const token of [admin, ...tokens]) {
@@ -455,12 +534,15 @@ async function controlled() {
     // cannot issue another role after a known reference or before first intent.
     allocationPhase = "journal-controls";
     allocationEntered(allocationPhase);
-    for (const fault of ["file", "binding", "initial", "known"]) {
+    for (const fault of ["file", "binding", "stale-workspace", "initial", "known"]) {
       active = fixture(fault);
       if (["initial", "known"].includes(fault)) active.journalFailure = fault;
       await assert.rejects(active.allocate(), LiveDeviceAllocationError);
       const mints = active.effects.filter((row) => row.path === "/v1/admin/credentials");
-      assert.equal(mints.length, fault === "initial" ? 0 : fault === "known" ? 1 : 3);
+      assert.equal(
+        mints.length,
+        fault === "initial" || fault === "stale-workspace" ? 0 : fault === "known" ? 1 : 3,
+      );
       assert.ok(
         active.effects.every(
           (row) =>
@@ -486,68 +568,37 @@ async function controlled() {
     };
     const devices = { initial: { deployment, seed: allocation.seed } };
     const bootstrapCount = seeds.length;
-    for (const fault of ["", "lost-read"]) {
-      active = fixture(fault);
-      let failed: InstanceType<typeof LiveDeviceAllocationError> | undefined;
-      let result: Awaited<ReturnType<typeof allocateLiveDeviceReadRole>> | undefined;
-      try {
-        result = await allocateLiveDeviceReadRole({
-          roles: active.roles,
-          deployment: v1,
-          devices,
-          now: () => clock,
-          async writeJournal(journal) {
-            assertLiveDeviceOwnership(journal);
-            active.roles.assertSanitized(journal, active.tokens);
-            active.journals.push(structuredClone(journal));
-          },
-        });
-      } catch (error) {
-        assert.ok(error instanceof LiveDeviceAllocationError);
-        failed = error;
-      }
-      const saved = result?.ownership ?? failed?.ownership;
-      assert.ok(saved);
-      assertLiveDeviceOwnership(saved);
-      assert.equal(saved.kind, "read");
-      assert.equal(saved.roles.length, 1);
-      assert.deepEqual(saved.deployment, v1);
-      assert.deepEqual(saved.executorIds, allocation.ownership.executorIds);
-      assert.equal(seeds.length, bootstrapCount);
-      assert.equal(active.effects.length, 1);
-      const request = active.effects[0]?.body as unknown as CredentialMint;
-      assert.equal(request.role, "client");
-      assert.equal("executorId" in request, false);
-      assert.deepEqual(request.grants[0]?.resources.actions, [
-        "tickets.mint",
-        "conversations.read",
-        "events.read",
-        "tasks.read",
-        "jobs.read",
-        "workspace.read",
-        "workspaces.read",
-      ]);
-      assert.deepEqual(request.grants[0]?.resources.executorIds, [
-        allocation.seed.a.executorId,
-        allocation.seed.b.executorId,
-      ]);
-      assert.notEqual(saved.roles[0]?.mintRequestId, allocation.ownership.roles[3]?.mintRequestId);
-      assert.equal(saved.state, fault ? "blocked" : "ready");
-      const cleanup = await cleanupLiveDeviceRoles({
-        roles: new RoleContext(origin, admin),
-        ownership: saved,
-        now: () => clock,
-      });
-      assert.equal(cleanup.state, fault ? "unknown" : "complete");
-      assert.equal(active.effects.filter((row) => row.path === "/v1/admin/credentials").length, 1);
-      assert.throws(() =>
-        assertLiveDeviceOwnership({ ...saved, roles: allocation.ownership.roles }),
-      );
-      assert.throws(() => assertLiveDeviceOwnership({ ...saved, token: active.tokens[0] }));
-    }
-    process.stdout.write(
-      "New V1-bound read-only issuance and public ownership validation passed.\n",
-    );
+    active = fixture("");
+    const result = await allocateLiveDeviceReadRole({
+      roles: active.roles,
+      deployment: v1,
+      devices,
+      now: () => clock,
+      async writeJournal(journal) {
+        assertLiveDeviceOwnership(journal);
+        active.roles.assertSanitized(journal, active.tokens);
+        active.journals.push(structuredClone(journal));
+      },
+    });
+    const saved = result.ownership;
+    assertLiveDeviceOwnership(saved);
+    assert.equal(saved.kind, "read");
+    assert.equal(saved.roles.length, 0);
+    assert.deepEqual(saved.deployment, v1);
+    assert.deepEqual(saved.executorIds, allocation.ownership.executorIds);
+    assert.equal(seeds.length, bootstrapCount);
+    assert.equal(active.effects.length, 0);
+    assert.equal(saved.state, "ready");
+    const readCleanup = await cleanupLiveDeviceRoles({
+      roles: new RoleContext(origin, admin),
+      ownership: saved,
+      now: () => clock,
+    });
+    assert.equal(readCleanup.state, "complete");
+    assert.equal(readCleanup.roles.length, 0);
+    assert.throws(() => assertLiveDeviceOwnership({ ...saved, roles: allocation.ownership.roles }));
+    assert.throws(() => assertLiveDeviceOwnership({ ...saved, token: active.tokens[0] }));
+    process.stdout.write("V1 read-only ownership without credential issuance passed.\n");
     allocationPhase = "restore";
     allocationEntered(allocationPhase);
   } finally {
@@ -586,7 +637,7 @@ if (process.argv.includes("--allocation-protocol")) {
       assert.match(result.stdout, /independent bounded cleanup passed/);
       assert.match(result.stdout, /without reminting/);
       assert.match(result.stdout, /stop subsequent effects/);
-      assert.match(result.stdout, /read-only issuance/);
+      assert.match(result.stdout, /without credential issuance/);
     } catch (error) {
       try {
         for (const line of sourceAllocationChildFailureLines(error))

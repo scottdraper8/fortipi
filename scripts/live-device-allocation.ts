@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
+  type CommitReceipt,
   type CredentialMint,
   type CredentialRef,
   manifestDigest,
   type RevocationReceipt,
   schemaRefs,
   schemaRegistry,
+  type WorkspaceBinding,
 } from "../packages/fortipi-contract/dist/index.js";
 import { liveContext } from "../tests/clients/live.ts";
 import {
@@ -19,10 +21,18 @@ import {
 import type { IssuedRole, RoleContext } from "../tests/clients/roles.ts";
 import type { Installed } from "../tests/distribution/install.ts";
 import {
+  type ReleaseSelectionIdentity,
+  releaseWorkspaceRequestId,
+  runDeviceResourceSetup,
+  stableReleaseAgentRequestId,
+} from "./release-resource-identities.ts";
+import {
   assertDeployment,
   canonicalJson,
   type DeploymentIdentity,
+  object,
   sha256,
+  string,
 } from "./verify-release-gates.ts";
 
 const names = [
@@ -59,6 +69,10 @@ export interface LiveDeviceOwnership {
   executorIds: { a: string; b: string };
   state: "allocating" | "ready" | "blocked";
   roles: LiveDeviceOwnedRole[];
+  agentRequestId: typeof stableReleaseAgentRequestId;
+  deviceWorkspaceRequestId: string;
+  agentId?: string;
+  deviceWorkspaceId?: string;
 }
 export interface LiveDeviceRoleCleanup {
   name: RoleName;
@@ -81,15 +95,23 @@ export class LiveDeviceAllocationError extends Error {
 
 const validators = new Map<string, (value: unknown) => boolean>();
 function wire(
-  name: "CredentialRef" | "CredentialReceipt" | "RevocationReceipt" | "WorkspaceBinding",
+  name:
+    | "CommitReceipt"
+    | "CredentialRef"
+    | "CredentialReceipt"
+    | "ManifestResponse"
+    | "RevocationReceipt"
+    | "WorkspaceBinding",
   value: unknown,
 ) {
   if (!validators.size) {
     const ajv = new Ajv2020({ strict: true, allErrors: false, validateFormats: false });
     for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
     for (const key of [
+      "CommitReceipt",
       "CredentialRef",
       "CredentialReceipt",
+      "ManifestResponse",
       "RevocationReceipt",
       "WorkspaceBinding",
     ] as const)
@@ -101,23 +123,35 @@ function id(value: string) {
   assert.match(value, /^[A-Za-z0-9_-]{1,128}$/);
   assert.notEqual(value, "*");
 }
+function required<T>(value: T | undefined): T {
+  assert.ok(value !== undefined);
+  return value;
+}
 function ownership(value: LiveDeviceOwnership) {
   assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 65536);
-  assert.deepEqual(
-    Object.keys(value).sort(),
-    [
-      "schemaVersion",
-      "kind",
-      "allocationId",
-      "candidateSha256",
-      "sourceCommit",
-      "deployment",
-      "createdAt",
-      "expiresAt",
-      "executorIds",
-      "state",
-      "roles",
-    ].sort(),
+  const required = [
+    "schemaVersion",
+    "kind",
+    "allocationId",
+    "candidateSha256",
+    "sourceCommit",
+    "deployment",
+    "createdAt",
+    "expiresAt",
+    "executorIds",
+    "state",
+    "roles",
+    "agentRequestId",
+    "deviceWorkspaceRequestId",
+  ];
+  const optional = ["agentId", "deviceWorkspaceId"];
+  const keys = Object.keys(value);
+  assert.deepEqual(keys.filter((key) => !optional.includes(key)).sort(), required.sort());
+  assert.ok(keys.every((key) => required.includes(key) || optional.includes(key)));
+  assert.equal(value.agentRequestId, stableReleaseAgentRequestId);
+  assert.equal(
+    value.deviceWorkspaceRequestId,
+    releaseWorkspaceRequestId(value.candidateSha256, "deviceWorkspace"),
   );
   assert.equal(value.schemaVersion, 1);
   assert.ok(value.kind === "perform" || value.kind === "read");
@@ -134,7 +168,7 @@ function ownership(value: LiveDeviceOwnership) {
   assert.notEqual(value.executorIds.a, value.executorIds.b);
   assert.deepEqual(
     value.roles.map((role) => role.name),
-    value.kind === "perform" ? names : ["client"],
+    value.kind === "perform" ? names : [],
   );
   const requests: string[] = [];
   for (const [index, role] of value.roles.entries()) {
@@ -281,7 +315,7 @@ function journalOperations(
       ...proposed,
       requestId: role.mintRequestId,
       expiresAt: role.expiresAt,
-      grants: [{ ...proposed.grants[0]!, grantId: role.grantId }],
+      grants: [{ ...required(proposed.grants[0]), grantId: role.grantId }],
     };
     role.issuance = "unknown";
     role.mintSha256 = sha256(canonicalJson(request));
@@ -326,7 +360,12 @@ function createOwnership(
     expiresAt: createdAt + 45 * 60000,
     executorIds,
     state: "allocating",
-    roles: (kind === "perform" ? names : (["client"] as const)).map((name, index) => ({
+    agentRequestId: stableReleaseAgentRequestId,
+    deviceWorkspaceRequestId: releaseWorkspaceRequestId(
+      deployment.candidateSha256,
+      "deviceWorkspace",
+    ),
+    roles: (kind === "perform" ? names : []).map((name, index) => ({
       name,
       role: index < 4 ? "client" : "executor",
       mintRequestId: randomUUID(),
@@ -341,14 +380,14 @@ function createOwnership(
 /** devices is precisely the initial projection of Chief's DeviceEvidenceData;
  * caller must first authenticate the complete historical A/B/cleanup lineage.
  * deployment is the independently observed current V1, never historical V0.
- * This only mints a NEW read client; it never opens original custody or seeds. */
+ * Verification records ownership metadata without issuing any credential. */
 export async function allocateLiveDeviceReadRole(input: {
   roles: RoleContext;
   deployment: DeploymentIdentity;
   devices: { initial: { deployment: DeploymentIdentity; seed: DeviceContinuitySeed } };
   writeJournal: (journal: LiveDeviceOwnership) => Promise<void>;
   now?: () => number;
-}): Promise<{ clientRole: IssuedRole; ownership: LiveDeviceOwnership }> {
+}): Promise<{ ownership: LiveDeviceOwnership }> {
   const { seed, deployment: original } = input.devices.initial;
   assertDeployment(original);
   assertDeployment(input.deployment);
@@ -385,36 +424,12 @@ export async function allocateLiveDeviceReadRole(input: {
     a: seed.a.executorId,
     b: seed.b.executorId,
   });
-  const { save, mint, sanitized } = journalOperations(saved, input, now);
+  const { save, sanitized } = journalOperations(saved, input, now);
   try {
     await save();
-    const row = saved.roles[0];
-    assert.ok(row);
-    const clientRole = await mint(input.roles, row, {
-      requestId: row.mintRequestId,
-      role: "client",
-      grants: [
-        {
-          grantId: row.grantId,
-          version: 1,
-          resources: {
-            ...deviceResources(seed),
-            actions: [
-              "tickets.mint",
-              "conversations.read",
-              "events.read",
-              "tasks.read",
-              "jobs.read",
-              "workspace.read",
-              "workspaces.read",
-            ],
-          },
-        },
-      ],
-    });
     saved.state = "ready";
     await save();
-    return { clientRole, ownership: structuredClone(saved) };
+    return { ownership: structuredClone(saved) };
   } catch {
     saved.state = "blocked";
     try {
@@ -438,6 +453,7 @@ export async function allocateLiveDeviceRoles(input: {
   deployment: DeploymentIdentity;
   roles: RoleContext;
   bootstrapRoles: RoleContext;
+  selection?: ReleaseSelectionIdentity;
   writeJournal: (journal: LiveDeviceOwnership) => Promise<void>;
   now?: () => number;
 }): Promise<{
@@ -469,6 +485,61 @@ export async function allocateLiveDeviceRoles(input: {
     throw new LiveDeviceAllocationError(saved);
   }
   let auxiliary = 0;
+  let preparedWorkspaceId: string | undefined;
+  let createdBinding: WorkspaceBinding | undefined;
+  if (input.deployment.backend === "free")
+    assert.ok(input.selection, "Free device allocation requires the authenticated selection agent");
+  try {
+    if (input.selection) {
+      const prepared = await runDeviceResourceSetup({
+        candidateSha256: input.deployment.candidateSha256,
+        selection: input.selection,
+        roles: { call: (request) => input.bootstrapRoles.call(request as never) },
+        persistedWorkspaceId: saved.deviceWorkspaceId,
+        persist: async (snapshot) => {
+          saved.agentId = snapshot.agentId;
+          saved.deviceWorkspaceId = snapshot.workspaceId;
+          preparedWorkspaceId = snapshot.workspaceId;
+          await save();
+        },
+      });
+      assert.equal(prepared.agentId, input.selection.agentId);
+      assert.equal(prepared.workspaceId, preparedWorkspaceId);
+      wire("WorkspaceBinding", prepared.created);
+      const replayedCreation = prepared.created as WorkspaceBinding;
+      createdBinding = await input.roles.call({
+        operationId: "describeWorkspace",
+        path: { workspaceId: prepared.workspaceId },
+        query: {},
+        body: undefined,
+      });
+      wire("WorkspaceBinding", createdBinding);
+      assert.equal(createdBinding.workspaceId, prepared.workspaceId);
+      assert.deepEqual(createdBinding, replayedCreation);
+      const createdManifest = await input.roles.call({
+        operationId: "getWorkspaceManifest",
+        path: { workspaceId: prepared.workspaceId },
+        query: { revision: createdBinding.revision },
+        body: undefined,
+      });
+      wire("ManifestResponse", createdManifest);
+      assert.equal(createdManifest.workspaceId, createdBinding.workspaceId);
+      assert.equal(createdManifest.revision, createdBinding.revision);
+      assert.equal(createdManifest.manifestHash, createdBinding.manifestHash);
+      assert.deepEqual(createdManifest.manifest.entries, [], "Device Workspace must be fresh");
+      assert.equal(await manifestDigest(createdManifest.manifest), createdBinding.manifestHash);
+    }
+  } catch (error) {
+    saved.state = "blocked";
+    try {
+      await save();
+    } catch {
+      /* The last durable journal can still be uncertain. */
+    }
+    sanitized(saved);
+    if (error instanceof LiveDeviceAllocationError) throw error;
+    throw new LiveDeviceAllocationError(saved);
+  }
   // Adapt only public methods. No private ledger/admin access, upload algorithm
   // or additional authority is copied from the existing qualified seed helper.
   const bootstrap = new Proxy(input.bootstrapRoles, {
@@ -476,7 +547,7 @@ export async function allocateLiveDeviceRoles(input: {
       if (property === "issue")
         return (proposed: CredentialMint) => {
           assert.ok(auxiliary < 3, "Unexpected auxiliary seed role");
-          return mint(target, saved.roles[auxiliary++]!, proposed);
+          return mint(target, required(saved.roles[auxiliary++]), proposed);
         };
       if (property === "assertSanitized") return sanitized;
       if (property === "revoke")
@@ -503,7 +574,23 @@ export async function allocateLiveDeviceRoles(input: {
     },
   });
   try {
-    const live = await liveContext(input.installed, input.deployment, bootstrap);
+    const live = await liveContext(
+      input.installed,
+      input.deployment,
+      bootstrap,
+      input.selection && preparedWorkspaceId
+        ? {
+            candidateSha256: input.deployment.candidateSha256,
+            agent: input.selection,
+            deviceWorkspace: {
+              candidateSha256: input.deployment.candidateSha256,
+              requestId: saved.deviceWorkspaceRequestId,
+              workspaceId: preparedWorkspaceId,
+            },
+            publication: "seed",
+          }
+        : undefined,
+    );
     const evidence = await live.workspace();
     const observation: Record<string, unknown> = evidence.observation;
     assert.equal(auxiliary, 3, "Exact existing bootstrap/writer/reader recipe required");
@@ -537,6 +624,20 @@ export async function allocateLiveDeviceRoles(input: {
         entries: files.map((file) => ({ ...file, type: "file", mode: 420 })),
       }),
     );
+    const releaseRevision = object(observation.releaseRevision);
+    assert.equal(releaseRevision.version, 2);
+    assert.equal(releaseRevision.label, "seed");
+    assert.equal(releaseRevision.workspaceId, binding.workspaceId);
+    assert.equal(releaseRevision.revision, binding.revision);
+    assert.equal(releaseRevision.manifestHash, binding.manifestHash);
+    assert.equal(releaseRevision.bindingVersion, binding.bindingVersion);
+    const seedFence = string(releaseRevision.fence);
+    const seedReceiptValue = releaseRevision.receipt;
+    wire("CommitReceipt", seedReceiptValue);
+    const seedReceipt = seedReceiptValue as CommitReceipt;
+    assert.equal(seedReceipt.workspaceId, binding.workspaceId);
+    assert.equal(seedReceipt.revision, binding.revision);
+    assert.equal(seedReceipt.manifestHash, binding.manifestHash);
     const cleanup = await cleanupLiveDeviceRoles({
       roles: input.bootstrapRoles,
       ownership: saved,
@@ -549,10 +650,20 @@ export async function allocateLiveDeviceRoles(input: {
       "complete",
       "Auxiliary seed cleanup must complete before carrying roles",
     );
+    if (preparedWorkspaceId) assert.equal(binding.workspaceId, preparedWorkspaceId);
+    if (input.selection) assert.equal(live.agent.agentId, input.selection.agentId);
     const seed: DeviceContinuitySeed = {
       agentId: live.agent.agentId,
-      conversationId: live.conversations[0]!.conversationId,
+      conversationId: required(live.conversations[0]).conversationId,
       workspace: { binding, files },
+      ...(createdBinding
+        ? {
+            retention: {
+              v1: createdBinding,
+              v2: { binding, files, fence: seedFence, receipt: seedReceipt },
+            },
+          }
+        : {}),
       // Minting a fresh executor ID creates generation 1 (Identities.mint).
       // CredentialRef.generation is a different authority and is never copied.
       a: { executorId: saved.executorIds.a, generation: 1 },
@@ -561,26 +672,29 @@ export async function allocateLiveDeviceRoles(input: {
     id(seed.agentId);
     id(seed.conversationId);
     const issue = (index: number, proposed: CredentialMint) =>
-      mint(input.roles, saved.roles[index]!, proposed);
+      mint(input.roles, required(saved.roles[index]), proposed);
+    const client = required(saved.roles[3]);
     const clientRole = await issue(3, {
-      requestId: saved.roles[3]!.mintRequestId,
+      requestId: client.mintRequestId,
       role: "client",
-      grants: [{ grantId: saved.roles[3]!.grantId, version: 1, resources: deviceResources(seed) }],
+      grants: [{ grantId: client.grantId, version: 1, resources: deviceResources(seed) }],
     });
+    const executorA = required(saved.roles[4]);
     const aRole = await issue(4, {
-      requestId: saved.roles[4]!.mintRequestId,
+      requestId: executorA.mintRequestId,
       role: "executor",
       executorId: seed.a.executorId,
       grants: [
-        { grantId: saved.roles[4]!.grantId, version: 1, resources: deviceResources(seed, seed.a) },
+        { grantId: executorA.grantId, version: 1, resources: deviceResources(seed, seed.a) },
       ],
     });
+    const executorB = required(saved.roles[5]);
     const bRole = await issue(5, {
-      requestId: saved.roles[5]!.mintRequestId,
+      requestId: executorB.mintRequestId,
       role: "executor",
       executorId: seed.b.executorId,
       grants: [
-        { grantId: saved.roles[5]!.grantId, version: 1, resources: deviceResources(seed, seed.b) },
+        { grantId: executorB.grantId, version: 1, resources: deviceResources(seed, seed.b) },
       ],
     });
     assert.equal(new Set(saved.roles.map((row) => row.credential?.credentialId)).size, 6);

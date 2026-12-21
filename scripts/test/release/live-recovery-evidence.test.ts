@@ -831,11 +831,20 @@ async function controlled() {
       selection,
     ) => {
       childCalls++;
-      assert.equal(
-        selection,
-        selectionMarker,
-        "Authenticated selection reaches the child unchanged",
-      );
+      if (recovery?.coordinator.mode === "verify-existing") {
+        const retainedSelection = object(selection);
+        assert.equal(retainedSelection.source, selectionMarker.source);
+        assert.ok(Array.isArray(retainedSelection.originalLiveClaims));
+        assert.ok(
+          retainedSelection.originalLiveClaims.every((claim) => object(claim).outcome === "pass"),
+        );
+        assert.equal(retainedSelection.releaseLedger, undefined);
+      } else
+        assert.equal(
+          selection,
+          selectionMarker,
+          "Authenticated selection reaches the perform child unchanged",
+        );
       assert.equal(mode, "live");
       assert.equal(candidatePath, manifestPath);
       assert.equal(fixturePath, resolve(repository, "tests/clients/fixtures/local.json"));

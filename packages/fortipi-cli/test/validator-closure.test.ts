@@ -138,7 +138,7 @@ void test("emitted Worker externals use the fixed compatibility allowlist", asyn
   const directory = await mkdtemp(join(tmpdir(), "fortipi-worker-externals-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const exports =
-    "class ControlPlane {} class AgentSession {} class WorkspaceObject {} class WorkspaceProxy {} class LinuxContainerHost {} export default {}; export { ControlPlane, AgentSession, WorkspaceObject, WorkspaceProxy, LinuxContainerHost };";
+    "class ControlPlane {} class RetiredControlPlane {} class RetiredControlPlanePreview {} class AgentSession {} class WorkspaceObject {} class WorkspaceProxy {} class LinuxContainerHost {} export default {}; export { ControlPlane, RetiredControlPlane, RetiredControlPlanePreview, AgentSession, WorkspaceObject, WorkspaceProxy, LinuxContainerHost };";
   await writeFile(join(directory, "index.js"), `import "node:crypto"; ${exports}`);
   assert.deepEqual(await workerClosure(directory, "index.js"), ["index.js"]);
   for (const dependency of [`import "node:child_process";`, `import("node:" + "child_process");`]) {

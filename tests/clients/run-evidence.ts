@@ -42,6 +42,11 @@ import {
   resolveCandidateReadContext,
 } from "../../scripts/prepare-release.ts";
 import {
+  assertAuthenticatedLiveClaims,
+  type DeviceWorkspaceLedger,
+  releaseWorkspaceRequestId,
+} from "../../scripts/release-resource-identities.ts";
+import {
   assertDeployment,
   freshness,
   object,
@@ -63,6 +68,8 @@ import { localBrowser } from "./browser-local.ts";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
+  observeUnchangedReleaseLedger,
+  readOnlyReleaseSurface,
   runDeviceContinuation,
 } from "./device-observer.ts";
 import {
@@ -88,6 +95,7 @@ import { observeLocalEvidence } from "./local-evidence-observation.ts";
 import { openLocalPublicExecutor } from "./local-public-executor.ts";
 import { runNativeDaemon } from "./native-daemon.ts";
 import { nativePlatform } from "./native-matrix.ts";
+import { runExistingApplicationRecovery } from "./platform-recovery.ts";
 import { publicFlow } from "./public-flow.ts";
 import { pythonCreation } from "./python.ts";
 import { type CleanupObservation, RoleContext } from "./roles.ts";
@@ -1138,8 +1146,10 @@ export async function runEvidence(
       ],
     );
   }
-  if (input.mode === "live" && installed) {
-    const deployment = identity.deployments[0]!;
+  if (input.mode === "live" && installed && recovery?.mode !== "verify-existing") {
+    const deployment = identity.deployments[0];
+    assert.ok(deployment);
+    const liveInstalled = installed;
     const originalDeployments = structuredClone(identity.deployments);
     // Only the trusted coordinator reads this role; no child environment below
     // inherits it. Parent producer/deployment validation has already succeeded.
@@ -1224,7 +1234,49 @@ export async function runEvidence(
         ["liveContext", "workersAi", "seed1010"],
         "Unmodified installed candidate uses a configured available actual Workers AI model and commits a correlated assistant answer plus terminal task",
         async () => {
-          live = await liveContext(installed!, deployment, roles);
+          const selected = input.selectionReceipt
+            ? await readSelectionEvidenceData(input.selectionReceipt, input.out, deployment)
+            : undefined;
+          const bound = selected?.history.resources;
+          if (deployment.backend === "free")
+            assert.ok(
+              bound && devices,
+              "Free perform requires authenticated selection and device resources",
+            );
+          live = await liveContext(
+            liveInstalled,
+            deployment,
+            roles,
+            bound && devices
+              ? {
+                  candidateSha256: deployment.candidateSha256,
+                  agent: {
+                    candidateSha256: deployment.candidateSha256,
+                    requestId: bound.agentRequestId,
+                    name: bound.agentName,
+                    model: bound.model,
+                    agentId: bound.agentId,
+                    workspaceRequestId: bound.workspaceRequestId,
+                    workspaceId: bound.workspaceId,
+                  },
+                  deviceWorkspace: {
+                    candidateSha256: deployment.candidateSha256,
+                    requestId: releaseWorkspaceRequestId(
+                      deployment.candidateSha256,
+                      "deviceWorkspace",
+                    ),
+                    workspaceId: devices.initial.seed.workspace.binding.workspaceId,
+                  },
+                  publication: "workspace-atomicity",
+                }
+              : undefined,
+          );
+          if (bound && devices)
+            assert.equal(
+              live.agent.agentId,
+              bound.agentId,
+              "Perform must reuse the authenticated selection agent",
+            );
           return live.workersAi();
         },
         [
@@ -1638,9 +1690,6 @@ export async function runEvidence(
             "Shared row/root deployment identities remain original startup identity; parent owns fresh final provider observation and qualified transition gate composition",
             "Reset inferred from provider contract; incarnation, eviction and physical host not observed",
             "Human-approval wait before assignment; no effectful running-task, executor-host loss, separate-host or Paid backend proof",
-            ...(recovery.mode === "verify-existing"
-              ? ["Read-only history phase; no redeploy, new interruption or repeated continuation"]
-              : []),
           ],
         );
         const platform = results.find((row) => row.id === "platform-recovery");
@@ -1681,6 +1730,142 @@ export async function runEvidence(
         "Recovery cannot relabel original row/root identities",
       );
       for (const row of results) roles.assertSanitized(row);
+    } finally {
+      cleanup.push(...(await roles.cleanup()));
+    }
+  }
+  if (input.mode === "live" && installed && recovery?.mode === "verify-existing") {
+    const deployment = identity.deployments[0];
+    assert.ok(deployment);
+    const admin = process.env.FORTIPI_ADMIN_TOKEN;
+    assert.ok(admin, "Trusted live coordinator admin role is required");
+    const roles = new RoleContext(deployment.origin, admin);
+    const surface = readOnlyReleaseSurface(roles);
+    try {
+      assert.ok(
+        input.selectionReceipt,
+        "Verify-existing requires the authenticated selection sidecar",
+      );
+      const selected = await readSelectionEvidenceData(
+        input.selectionReceipt,
+        input.out,
+        deployment,
+      );
+      const claims = selected.originalLiveClaims;
+      assert.ok(claims, "Verify-existing requires the authenticated original live claim sidecar");
+      assertAuthenticatedLiveClaims(claims, releaseSet("live", [deployment]));
+      for (const claim of claims) {
+        if (
+          claim.id === "workspace-atomicity" ||
+          claim.id === "platform-recovery" ||
+          claim.id === "pi-lifecycle" ||
+          results.some((row) => row.id === claim.id)
+        )
+          continue;
+        await measure(
+          claim.id,
+          ["authenticated-original-live-claim", "read-only-release-observer"],
+          "Original live claim is authenticated and not re-executed",
+          async () => ({
+            authenticatedOriginalClaim: true,
+            result: claim.result,
+            mutatingLiveContext: false,
+          }),
+          ["Verify-existing does not allocate, mint, commit, admit, or call liveContext"],
+        );
+      }
+      const ledger = selected.releaseLedger as DeviceWorkspaceLedger | undefined;
+      assert.ok(ledger, "Verify-existing requires the retained device revision ledger");
+      await measure(
+        "workspace-atomicity",
+        ["read-only-release-observer", "retained-revision-ledger"],
+        "Fresh read-only observation proves the current binding, revision, fence and retained historical identities are unchanged",
+        async () => {
+          const before = await observeUnchangedReleaseLedger({ roles, ledger });
+          for (const operation of [
+            "createAgent",
+            "configureAgent",
+            "createWorkspace",
+            "rebindWorkspace",
+            "acquireWorkspaceLease",
+            "beginUpload",
+            "putUploadChunk",
+            "validateUpload",
+            "commitUpload",
+            "transactWorkspace",
+            "mintCredential",
+            "revokeCredential",
+            "rotateCredential",
+            "mintConnectionTicket",
+            "createConversation",
+            "steerConversation",
+            "forkConversation",
+            "cancelTask",
+            "resumeTask",
+            "reconcileJob",
+            "revokeExecutor",
+            "createExport",
+          ])
+            await assert.rejects(surface.refuseMutation(operation));
+          const after = await observeUnchangedReleaseLedger({ roles, ledger });
+          assert.deepEqual(after, before);
+          return {
+            ...after,
+            historicalBytesUnchanged: after.historicalBytes > 0,
+            liveContextCalled: false,
+          };
+        },
+        ["No Agent, Workspace, credential, executor, admission, or commit is created"],
+      );
+      await measure(
+        "platform-recovery",
+        ["read-only-release-observer", "authenticated-original-lineage"],
+        "Authenticated original provider lineage agrees with fresh read-only checks and creates no replacement resources",
+        async () => {
+          const refuse = () => {
+            throw new Error("mutating liveContext path refused");
+          };
+          const reader = {
+            conversations: {
+              get: (id: string) => surface.conversation(id),
+              events: (id: string, query: { after?: number } = {}) =>
+                surface.events(id, query.after ?? 0),
+              send: refuse,
+            },
+            tasks: { get: (id: string) => surface.describeTask(id) },
+            jobs: { get: (id: string) => surface.describeJob(id) },
+            approvals: { get: (id: string) => surface.describeApproval(id) },
+            workspaces: {
+              get: (id: string) => surface.describeWorkspace(id),
+              read: (id: string, query: { revision: string; path: string }) =>
+                surface.read(id, query.revision, query.path),
+            },
+          };
+          return {
+            mode: "verify-existing" as const,
+            ...(await runExistingApplicationRecovery({
+              deployment,
+              client: reader as never,
+              bridge: recovery.bridge,
+            })),
+            liveContextCalled: false,
+          };
+        },
+        ["Read-only history phase; no redeploy, allocation, mint, commit, or admission"],
+      );
+      const platform = results.find((row) => row.id === "platform-recovery");
+      if (platform?.outcome === "pass")
+        results.push({
+          ...platform,
+          id: "pi-lifecycle",
+          command: [...platform.command],
+          observation: {
+            ...platform.observation,
+            platformRecoveryClaimId: "platform-recovery",
+            recoveryMode: "verify-existing",
+            liveContextCalled: false,
+          },
+        });
     } finally {
       cleanup.push(...(await roles.cleanup()));
     }

@@ -26,6 +26,7 @@ import { createInfrastructureAnalyticsReader } from "./live-infrastructure-provi
 import { authenticateSelectionEvidence } from "./live-selection-evidence.ts";
 import type { ProviderPhaseResult } from "./platform-recovery.ts";
 import { evidenceProducer, loadWorkflowCandidate, runEvidence } from "./prepare-release.ts";
+import type { AuthenticatedLiveClaim } from "./release-resource-identities.ts";
 import {
   assertDeployment,
   assertGate,
@@ -34,6 +35,7 @@ import {
   type DeploymentIdentity,
   dispatchEnvironment,
   freshness,
+  type GateReceipt,
   type GitHubRequest,
   githubRequest,
   integer,
@@ -76,6 +78,195 @@ export type LiveRecoveryEvidenceObserver = (
   event: "enter" | "exit",
 ) => void;
 const stable = ({ checkedAt: _time, ...value }: DeploymentIdentity) => value;
+export async function authenticatedLiveClaims(
+  directory: string,
+  claims: GateReceipt["claims"],
+): Promise<AuthenticatedLiveClaim[]> {
+  assert.equal(new Set(claims.map((claim) => claim.id)).size, claims.length);
+  const paths = new Set<string>();
+  return Promise.all(
+    claims.map(async (claim) => {
+      assert.equal(claim.outcome, "pass");
+      assert.ok(claim.result.size > 0 && claim.result.size <= 1_048_576);
+      assert.equal(claim.result.mode, 420);
+      assert.match(claim.result.sha256, /^[a-f0-9]{64}$/);
+      assert.ok(!paths.has(claim.result.path));
+      paths.add(claim.result.path);
+      const resolved = resolve(directory, claim.result.path);
+      within(directory, resolved);
+      const bytes = await regularBytes(resolved, 1_048_576);
+      assert.equal(bytes.length, claim.result.size);
+      assert.equal(sha256(bytes), claim.result.sha256);
+      return {
+        id: claim.id,
+        outcome: "pass" as const,
+        result: {
+          path: claim.result.path,
+          size: claim.result.size,
+          sha256: claim.result.sha256,
+          mode: 420 as const,
+        },
+      };
+    }),
+  );
+}
+
+export async function retainedReleaseLedger(
+  directory: string,
+  claims: GateReceipt["claims"],
+  devices: DeviceEvidenceData | undefined,
+): Promise<{ releaseLedger?: unknown }> {
+  const retained = devices?.initial.seed.retention;
+  if (!devices || !retained) return {};
+  const fileRecords = (value: unknown) => {
+    assert.ok(Array.isArray(value));
+    return value.map((entry) => {
+      const row = object(entry);
+      return {
+        path: string(row.path, 1024),
+        size: integer(row.size),
+        sha256: string(row.sha256, 64),
+      };
+    });
+  };
+  const revision = async (id: "workspace-atomicity" | "ordinary-tools") => {
+    const claim = claims.find((row) => row.id === id && row.outcome === "pass");
+    if (!claim) return undefined;
+    try {
+      const claimPath = string(claim.result.path, 1024);
+      assert.ok(
+        Number.isSafeInteger(claim.result.size) &&
+          claim.result.size >= 0 &&
+          claim.result.size <= 1_048_576,
+      );
+      assert.match(claim.result.sha256, /^[a-f0-9]{64}$/);
+      const resolved = resolve(directory, claimPath);
+      within(directory, resolved);
+      const bytes = await regularBytes(resolved, 1_048_576);
+      assert.equal(bytes.length, claim.result.size);
+      assert.equal(sha256(bytes), claim.result.sha256);
+      const saved = object(JSON.parse(bytes.toString()));
+      const observation = object(saved.observation);
+      const row = object(observation.releaseRevision);
+      const receipt = row.receipt ?? observation.receipt;
+      assert.ok(receipt && typeof receipt === "object" && !Array.isArray(receipt));
+      const commitId = string(object(receipt).commitId);
+      const commitDigest = string(object(receipt).commitDigest, 64);
+      return {
+        version: integer(row.version),
+        label: string(row.label),
+        revision: string(row.revision),
+        manifestHash: string(row.manifestHash),
+        bindingVersion: integer(row.bindingVersion),
+        fence: string(row.fence),
+        workspaceId: string(row.workspaceId),
+        files: fileRecords(observation.files ?? observation.canonicalFiles),
+        commitId,
+        commitDigest,
+        receiptSha256: sha256(canonicalJson(receipt)),
+        ...(id === "ordinary-tools"
+          ? {
+              jobId: string(observation.jobId),
+              executionId: string(observation.executionId),
+              taskId: string(object(observation.task).taskId),
+              conversationId: string(observation.conversationId),
+              eventThrough: integer(row.eventThrough),
+              eventPrefixSha256: string(row.eventPrefixSha256, 64),
+            }
+          : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  };
+  const seed = devices.initial.seed;
+  const v1 = retained.v1;
+  const v2 = retained.v2;
+  const v5 = await revision("workspace-atomicity");
+  const v6 = await revision("ordinary-tools");
+  const workspaceId = seed.workspace.binding.workspaceId;
+  if (
+    !v5 ||
+    !v6 ||
+    v5.version !== 5 ||
+    v5.label !== "workspace-atomicity" ||
+    v6.version !== 6 ||
+    v6.label !== "ordinary-tools" ||
+    v5.workspaceId !== workspaceId ||
+    v6.workspaceId !== workspaceId
+  )
+    return {};
+  return {
+    releaseLedger: {
+      agentId: seed.agentId,
+      workspaceId,
+      bindingVersion: v1.bindingVersion,
+      currentRevision: v6.revision,
+      currentFence: v6.fence,
+      revisions: [
+        {
+          version: 1,
+          label: "create",
+          revision: v1.revision,
+          manifestHash: v1.manifestHash,
+          bindingVersion: v1.bindingVersion,
+          fence: null,
+          files: [],
+        },
+        {
+          version: 2,
+          label: "seed",
+          revision: v2.binding.revision,
+          manifestHash: v2.binding.manifestHash,
+          bindingVersion: v2.binding.bindingVersion,
+          fence: v2.fence,
+          files: v2.files,
+          commitId: v2.receipt.commitId,
+          commitDigest: v2.receipt.commitDigest,
+          receiptSha256: sha256(canonicalJson(v2.receipt)),
+        },
+        {
+          version: 3,
+          label: "phase-a",
+          revision: devices.a.workspace.binding.revision,
+          manifestHash: devices.a.workspace.binding.manifestHash,
+          bindingVersion: devices.a.workspace.binding.bindingVersion,
+          fence: devices.a.oldLease.fence,
+          files: devices.a.workspace.files,
+          commitId: devices.a.commitId,
+          commitDigest: devices.a.commitDigest,
+          receiptSha256: devices.a.receiptSha256,
+          jobId: devices.a.jobId,
+          executionId: devices.a.executionId,
+          taskId: devices.a.admission.taskId,
+          conversationId: devices.a.conversationId,
+          eventThrough: devices.a.eventThrough,
+          eventPrefixSha256: devices.a.eventPrefixSha256,
+        },
+        {
+          version: 4,
+          label: "phase-b",
+          revision: devices.b.replacement.workspace.binding.revision,
+          manifestHash: devices.b.replacement.workspace.binding.manifestHash,
+          bindingVersion: devices.b.replacement.workspace.binding.bindingVersion,
+          fence: devices.b.replacement.oldLease.fence,
+          files: devices.b.replacement.workspace.files,
+          commitId: devices.b.replacement.commitId,
+          commitDigest: devices.b.replacement.commitDigest,
+          receiptSha256: devices.b.replacement.receiptSha256,
+          jobId: devices.b.replacement.jobId,
+          executionId: devices.b.replacement.executionId,
+          taskId: devices.b.replacement.admission.taskId,
+          conversationId: devices.a.conversationId,
+          eventThrough: devices.b.replacement.eventThrough,
+          eventPrefixSha256: devices.b.replacement.eventPrefixSha256,
+        },
+        v5,
+        v6,
+      ],
+    },
+  };
+}
 const maximum = 1_048_576;
 function snapshot<T>(value: T): T {
   return JSON.parse(canonicalJson(value));
@@ -568,6 +759,10 @@ export async function runLiveRecoveryEvidence(
         assert.equal(proofRecord.size, originalProof.bytes.length);
         await saveJson(activeObservationPath, current);
         let delivered = false;
+        const originalLiveClaims = await authenticatedLiveClaims(
+          proof.directory,
+          proof.receipt.claims,
+        );
         await runEvidence(
           "live",
           bound.candidatePath,
@@ -599,7 +794,13 @@ export async function runLiveRecoveryEvidence(
             ...infrastructure(current),
           },
           devices,
-          selection,
+          selection
+            ? {
+                ...selection,
+                originalLiveClaims,
+                ...(await retainedReleaseLedger(proof.directory, proof.receipt.claims, devices)),
+              }
+            : selection,
         );
         assert.ok(delivered);
         const originalRecord = originalProof.value as ApplicationRecoveryProof;

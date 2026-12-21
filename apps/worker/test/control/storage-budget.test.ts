@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  releaseWorkspaceRequestId,
+  stableReleaseAgentRequestId,
+} from "../../../../scripts/release-resource-identities.ts";
 import type * as D from "../../src/boundary/dto.js";
 import type { StorageSampleInput } from "../../src/boundary/infrastructure.js";
 import type { BudgetControl } from "./fixtures/storage-budget.js";
@@ -576,6 +580,74 @@ test("sample body reader accepts a delayed complete body and bounds actual abort
       200,
       "Failed body cannot publish a sample identity or sequence",
     );
+  } finally {
+    await h.close();
+  }
+});
+
+test("one agent and two workspaces fill 384 MiB, replays are neutral, and a third workspace leaves no partial rows", async () => {
+  const h = await harness<BudgetControl>({
+    fixturePath: "apps/worker/test/control/fixtures/storage-budget.ts",
+  });
+  try {
+    const admin = await h.auth();
+    const usage = async () => {
+      const result = value(await h.cp.handleApi(admin, request("getUsage", undefined)));
+      assert.equal(result.status, 200);
+      assert.ok("reservedBytes" in result.body && "observedBytes" in result.body);
+      return result.body;
+    };
+    const candidate = "a".repeat(64);
+    const otherCandidate = "b".repeat(64);
+    const agentRequest = request("createAgent", {
+      requestId: stableReleaseAgentRequestId,
+      name: "selection-acceptance",
+      model: { providerId: "cloudflare", modelId: "fixture" },
+    });
+    const created = value(await h.cp.createAgent(admin, agentRequest));
+    assert.equal(created.status, 201);
+    assert.equal((await usage()).reservedBytes + (await usage()).observedBytes, 256 * MiB);
+    const firstRequest = request("createWorkspace", {
+      requestId: releaseWorkspaceRequestId(candidate, "workspace"),
+      config: { kind: "computer" },
+    });
+    const secondRequest = request("createWorkspace", {
+      requestId: releaseWorkspaceRequestId(candidate, "deviceWorkspace"),
+      config: { kind: "computer" },
+    });
+    const first = value(await h.cp.handleApi(admin, firstRequest));
+    assert.equal(first.status, 201);
+    assert.equal((await usage()).reservedBytes + (await usage()).observedBytes, 320 * MiB);
+    const second = value(await h.cp.handleApi(admin, secondRequest));
+    assert.equal(second.status, 201);
+    assert.equal((await usage()).reservedBytes + (await usage()).observedBytes, 384 * MiB);
+    const replayedAgent = value(await h.cp.createAgent(admin, agentRequest));
+    const replayedFirst = value(await h.cp.handleApi(admin, firstRequest));
+    const replayedSecond = value(await h.cp.handleApi(admin, secondRequest));
+    assert.equal(replayedAgent.status, 201);
+    assert.equal(replayedFirst.status, 201);
+    assert.equal(replayedSecond.status, 201);
+    assert.equal(replayedAgent.body.agentId, created.body.agentId);
+    assert.ok("workspaceId" in replayedFirst.body && "workspaceId" in first.body);
+    assert.ok("workspaceId" in replayedSecond.body && "workspaceId" in second.body);
+    assert.equal(replayedFirst.body.workspaceId, first.body.workspaceId);
+    assert.equal(replayedSecond.body.workspaceId, second.body.workspaceId);
+    assert.equal((await usage()).reservedBytes + (await usage()).observedBytes, 384 * MiB);
+    const kinds = ["agent", "binding", "binding_request", "binding_pending", "storage_allocation"];
+    const before = Object.fromEntries(
+      await Promise.all(kinds.map(async (kind) => [kind, await h.cp.rowCount(kind)])),
+    );
+    const third = await h.cp.handleApi(
+      admin,
+      request("createWorkspace", {
+        requestId: releaseWorkspaceRequestId(otherCandidate, "workspace"),
+        config: { kind: "computer" },
+      }),
+    );
+    assert.equal(third.ok, false);
+    if (!third.ok) assert.equal(third.code, "quota_exceeded");
+    for (const kind of kinds) assert.equal(await h.cp.rowCount(kind), before[kind]);
+    assert.equal((await usage()).reservedBytes + (await usage()).observedBytes, 384 * MiB);
   } finally {
     await h.close();
   }
