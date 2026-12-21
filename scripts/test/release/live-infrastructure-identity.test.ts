@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { cloudflareRequest } from "../../deploy-smoke.ts";
-import { readInfrastructureNamespaces } from "../../live-infrastructure-identity.ts";
-import type { DeploymentIdentity } from "../../verify-release-gates.ts";
+import {
+  assertCutoverIntent,
+  authorizeCutoverBeforeEffects,
+  cutoverReceiptFromCustody,
+  cutoverRecoveryRequired,
+  readControlCutoverCustody,
+  readInfrastructureNamespaces,
+  releaseOperationConfirmation,
+} from "../../live-infrastructure-identity.ts";
+import { canonicalJson, type DeploymentIdentity } from "../../verify-release-gates.ts";
 import { httpFixture } from "./fixtures.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -216,4 +224,256 @@ test("missing, foreign, ambiguous or non-SQLite provider identities cannot becom
     }),
   );
   assert.equal(reads, 0, "Invalid deployment data must fail before any metadata request");
+});
+
+const source = "b".repeat(40);
+const candidateHash = digest("cutover-candidate");
+const scope = "release-fixture";
+const confirmation = releaseOperationConfirmation("deploy", "v0.1.0", source, scope);
+const binding = {
+  sourceCommit: source,
+  candidateSha256: candidateHash,
+  scope,
+  runId: 91,
+  runAttempt: 1,
+  confirmation,
+  backend: "free" as const,
+  workerName: "infrastructure-fixture",
+};
+const migrations = [
+  { tag: "v1", new_sqlite_classes: ["ControlPlane"] },
+  { tag: "v2-retain-pre-v0.1-control" },
+  { tag: "v3-v0.1-control", new_sqlite_classes: ["ControlPlane"] },
+  {
+    tag: "v4-retain-v0.1-preview-control",
+    renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlanePreview" }],
+  },
+  { tag: "v5-v0.1-release-control", new_sqlite_classes: ["ControlPlane"] },
+];
+function row(id: string, className: string) {
+  return {
+    id,
+    script: binding.workerName,
+    class: className,
+    use_sqlite: true,
+  };
+}
+function provider(tag: string, active: string, extra: ReturnType<typeof row>[] = []) {
+  return {
+    deployments: {
+      deployments: [
+        {
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          strategy: "percentage",
+          versions: [{ version_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", percentage: 100 }],
+        },
+      ],
+    },
+    version: {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      resources: {
+        script_runtime: { migration_tag: tag },
+        bindings: [
+          {
+            name: "CONTROL_PLANE",
+            type: "durable_object_namespace",
+            class_name: "ControlPlane",
+            namespace_id: active,
+          },
+        ],
+      },
+    },
+    inventory: [row(active, "ControlPlane"), row("2".repeat(32), "RetiredControlPlane"), ...extra],
+  };
+}
+function readOf(data: ReturnType<typeof provider>, seen: string[] = []) {
+  return async (path: string) => {
+    seen.push(path);
+    if (path.endsWith("/deployments")) return data.deployments;
+    if (path.includes("/versions/")) return data.version;
+    return data.inventory;
+  };
+}
+
+test("deploy confirmation carries the cutover suffix and verify does not", () => {
+  assert.equal(confirmation, `deploy v0.1.0 ${source} ${scope} final-v0.1-control-cutover`);
+  assert.equal(
+    releaseOperationConfirmation("verify", "v0.1.0", source, scope),
+    `verify v0.1.0 ${source} ${scope}`,
+  );
+});
+
+test("phase A persists a token-free intent before effects and receipt proves namespace custody", async () => {
+  const seen: string[] = [];
+  const before = provider("v3-v0.1-control", "1".repeat(32));
+  let persisted: unknown;
+  let effects = 0;
+  const authorized = await authorizeCutoverBeforeEffects({
+    mode: "perform",
+    binding,
+    read: readOf(before, seen),
+    migrations,
+    recordedAt: "2026-12-21T00:00:00.000Z",
+    persistIntent: async (intent) => {
+      persisted = intent;
+      assert.equal(effects, 0);
+    },
+  });
+  assert.equal(effects, 0);
+  effects++;
+  assert.equal(seen.length, 6);
+  assert.equal(canonicalJson(persisted).includes("Bearer "), false);
+  assert.equal(JSON.stringify(persisted).includes(account), false);
+  assertCutoverIntent(persisted, binding);
+  const after = provider("v5-v0.1-release-control", "3".repeat(32), [
+    row("1".repeat(32), "RetiredControlPlanePreview"),
+  ]);
+  const custody = await readControlCutoverCustody(binding.workerName, readOf(after));
+  assert.ok(authorized.intent);
+  const receipt = cutoverReceiptFromCustody(
+    binding,
+    authorized.intent.before,
+    custody,
+    "2026-12-21T00:00:00.000Z",
+  );
+  assert.equal(receipt.after.retiredControlPlaneId, "2".repeat(32));
+  assert.equal(receipt.after.retiredPreviewId, "1".repeat(32));
+  assert.equal(receipt.after.activeControlPlaneId, "3".repeat(32));
+  assert.equal(receipt.after.migrationTag, "v5-v0.1-release-control");
+  let reads = 0;
+  await assert.rejects(
+    authorizeCutoverBeforeEffects({
+      mode: "perform",
+      binding,
+      read: async (path) => {
+        reads++;
+        return readOf(after)(path);
+      },
+      migrations,
+      recordedAt: "2026-12-21T00:00:00.000Z",
+      persistIntent: async () => {
+        throw new Error("intent must not be rewritten after cutover");
+      },
+    }),
+    new RegExp(cutoverRecoveryRequired),
+  );
+  assert.equal(reads, 3);
+  let forbidReads = 0;
+  await assert.rejects(
+    authorizeCutoverBeforeEffects({
+      mode: "forbid",
+      binding,
+      read: async () => {
+        forbidReads++;
+        throw new Error("provider read before receipt");
+      },
+      migrations,
+      recordedAt: "2026-12-21T00:00:00.000Z",
+      loadReceipt: async () => {
+        throw new Error("missing cutover receipt");
+      },
+    }),
+    /missing cutover receipt/,
+  );
+  assert.equal(forbidReads, 0, "Phase B/f must fail before provider or CLI effects");
+  const continued = await authorizeCutoverBeforeEffects({
+    mode: "forbid",
+    binding,
+    read: readOf(after),
+    migrations,
+    recordedAt: "2026-12-21T00:00:00.000Z",
+    loadReceipt: async () => receipt,
+  });
+  assert.deepEqual(continued.receipt, receipt);
+  let verifyReads = 0;
+  await assert.rejects(
+    authorizeCutoverBeforeEffects({
+      mode: "verify",
+      binding: {
+        ...binding,
+        confirmation: releaseOperationConfirmation("verify", "v0.1.0", source, scope),
+        runId: 92,
+      },
+      read: async () => {
+        verifyReads++;
+        throw new Error("provider read before receipt");
+      },
+      migrations,
+      recordedAt: "2026-12-21T00:00:00.000Z",
+    }),
+    /forbidden before deployment effects/,
+  );
+  assert.equal(verifyReads, 0);
+  const afterWithUnrelatedNamespace = structuredClone(after);
+  afterWithUnrelatedNamespace.inventory.push({
+    id: "4".repeat(32),
+    script: "unrelated-worker",
+    class: "UnrelatedClass",
+    use_sqlite: true,
+  });
+  const verified = await authorizeCutoverBeforeEffects({
+    mode: "verify",
+    binding: {
+      ...binding,
+      confirmation: releaseOperationConfirmation("verify", "v0.1.0", source, scope),
+      runId: 92,
+    },
+    read: readOf(afterWithUnrelatedNamespace),
+    migrations,
+    recordedAt: "2026-12-21T00:00:00.000Z",
+    loadReceipt: async () => receipt,
+  });
+  assert.deepEqual(verified.receipt, receipt);
+});
+
+test("cutover authorization reauthenticates custody and proves the final namespace was absent", async () => {
+  const before = provider("v3-v0.1-control", "1".repeat(32));
+  const changed = provider("v3-v0.1-control", "4".repeat(32));
+  let reads = 0;
+  let persisted = 0;
+  await assert.rejects(
+    authorizeCutoverBeforeEffects({
+      mode: "perform",
+      binding,
+      read: async (path) => {
+        reads++;
+        return readOf(reads <= 3 ? before : changed)(path);
+      },
+      migrations,
+      recordedAt: "2026-12-21T00:00:00.000Z",
+      persistIntent: async () => {
+        persisted++;
+      },
+    }),
+    /changed after intent persistence/,
+  );
+  assert.equal(persisted, 1);
+  assert.equal(reads, 6);
+
+  const reusedBefore = provider("v3-v0.1-control", "1".repeat(32), [
+    {
+      id: "3".repeat(32),
+      script: "unrelated-worker",
+      class: "UnrelatedClass",
+      use_sqlite: true,
+    },
+  ]);
+  const authorized = await authorizeCutoverBeforeEffects({
+    mode: "perform",
+    binding,
+    read: readOf(reusedBefore),
+    migrations,
+    recordedAt: "2026-12-21T00:00:00.000Z",
+    persistIntent: async () => {},
+  });
+  const after = provider("v5-v0.1-release-control", "3".repeat(32), [
+    row("1".repeat(32), "RetiredControlPlanePreview"),
+  ]);
+  const custody = await readControlCutoverCustody(binding.workerName, readOf(after));
+  const intent = authorized.intent;
+  assert.ok(intent);
+  assert.throws(
+    () => cutoverReceiptFromCustody(binding, intent.before, custody, "2026-12-21T00:00:00.000Z"),
+    /must be fresh/,
+  );
 });

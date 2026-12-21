@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types as utilTypes } from "node:util";
@@ -71,6 +71,7 @@ import {
 } from "./live-device-custody.ts";
 import { findReference, initial } from "./live-device-evidence.ts";
 import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
+import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
 import { childEnvironment, execute } from "./prepare-release.ts";
 import {
   type ArtifactReference,
@@ -535,6 +536,7 @@ export interface SelectionEvidence {
   phases: { phase: "a" | "b" | "f"; target: TargetDescriptor; deployment: DeploymentIdentity }[];
   cases: SelectionCaseProof[];
   cleanup: SelectionCleanup;
+  cutover: CutoverReceipt;
   original?: { initial: ArtifactReference; cleanup: ArtifactReference };
 }
 export interface SelectionAcceptanceData {
@@ -1906,6 +1908,7 @@ export async function operateSelection(input: {
       input.confirmation,
       input.proofsPath,
       input.previous,
+      { directory: dirname(input.out), phase: "sole" },
     );
     if (state.context.operation === "verify") {
       assert.ok(input.previous);
@@ -2149,7 +2152,15 @@ export async function operateSelection(input: {
     owned.body.phases.push(record);
     await journal.save();
     const out = phase === "f" ? input.out : resolve(input.directory, `${phase}-deployment.json`);
-    await operateDeployment("deploy", installationPath, out, input.confirmation, input.proofsPath);
+    await operateDeployment(
+      "deploy",
+      installationPath,
+      out,
+      input.confirmation,
+      input.proofsPath,
+      undefined,
+      { directory: input.directory, phase },
+    );
     const deployment = await readJson(out);
     assertDeployment(deployment);
     record.deployment = deployment;
@@ -2422,6 +2433,14 @@ export async function operateSelection(input: {
     await setSetupStage("finalize");
     const current = owned.body.phases[2]?.deployment;
     assert.ok(current);
+    const cutover = await readJson(resolve(input.directory, "cutover-receipt.json"));
+    assertCutoverReceipt(cutover, {
+      sourceCommit: owned.sourceCommit,
+      candidateSha256: owned.candidateSha256,
+      scope: owned.scope,
+      workerName: current.workerName,
+      backend: current.backend,
+    });
     const evidence: SelectionEvidence = {
       schemaVersion: 1,
       mode: "performed",
@@ -2435,6 +2454,7 @@ export async function operateSelection(input: {
       }),
       cases,
       cleanup: owned.body.cleanup!,
+      cutover,
     };
     assertSelectionEvidence(evidence, current);
     roles.assertSanitized(evidence, journal.tokens);
@@ -2916,6 +2936,7 @@ export function assertSelectionEvidence(
       "phases",
       "cases",
       "cleanup",
+      "cutover",
     ],
     ["original"],
   );
@@ -2958,6 +2979,25 @@ export function assertSelectionEvidence(
   }
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.workerVersionId)).size, 3);
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.deploymentId)).size, 3);
+  assertCutoverReceipt(evidence.cutover, {
+    sourceCommit: current.sourceCommit,
+    candidateSha256: current.candidateSha256,
+    workerName: current.workerName,
+    backend: current.backend,
+  });
+  assert.equal(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[0]?.deployment.workerVersionId,
+  );
+  assert.equal(evidence.cutover.after.deploymentId, evidence.phases[0]?.deployment.deploymentId);
+  assert.notEqual(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[1]?.deployment.workerVersionId,
+  );
+  assert.notEqual(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[2]?.deployment.workerVersionId,
+  );
   const final = evidence.phases[2]!.deployment;
   for (const key of ["configSha256", "runtimeConfigSha256"] as const)
     assert.equal(final[key], current[key]);

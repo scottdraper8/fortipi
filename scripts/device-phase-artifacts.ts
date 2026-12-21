@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { repository } from "./build-workspaces.ts";
+import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
 import {
   type ArtifactReference,
   assertCandidate,
@@ -80,6 +81,7 @@ export interface DevicePhaseMetadata {
   aReference?: ArtifactReference;
   bReference?: ArtifactReference;
   custody?: { reference: ArtifactReference; record: FileRecord };
+  cutover?: CutoverReceipt;
 }
 export interface DevicePhaseReadInput {
   loaded: LoadedDeviceCandidate;
@@ -889,11 +891,21 @@ function metadata(
   const links = bound.expectedLinks;
   const allowedLinks = priorPhases(bound);
   const custody = bound.phase === "initial" && value.custody !== undefined;
+  const cutover = bound.phase === "initial";
   closed(value, [
     ...common,
     ...allowedLinks.map((name) => `${name}Reference`),
     ...(custody ? ["custody"] : []),
+    ...(cutover ? ["cutover"] : []),
   ]);
+  if (cutover)
+    assertCutoverReceipt(value.cutover, {
+      sourceCommit: bound.loaded.candidate.sourceCommit,
+      candidateSha256: bound.loaded.hash,
+      scope: bound.loaded.candidate.scope,
+      workerName: string(bound.deployment.workerName),
+      backend: bound.deployment.backend,
+    });
   assert.equal(value.schemaVersion, 1);
   assert.equal(value.phase, bound.phase);
   assert.ok(value.mode === "perform" || value.mode === "verify-existing");

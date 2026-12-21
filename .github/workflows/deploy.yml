@@ -37,7 +37,7 @@ on:
         type: string
         default: "{}"
       confirm:
-        description: operation vVERSION FULL_SHA SCOPE
+        description: deploy vVERSION FULL_SHA SCOPE final-v0.1-control-cutover; verify omits the suffix
         type: string
         required: true
 permissions:
@@ -274,6 +274,18 @@ jobs:
           name: selection-diagnostic-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/selection/diagnostic
           if-no-files-found: ignore
+          retention-days: 30
+      - name: Retain final control cutover authorization and custody
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: control-cutover-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cutover-intent.json
+            ${{ runner.temp }}/cutover-receipt.json
+            ${{ runner.temp }}/selection/cutover-intent.json
+            ${{ runner.temp }}/selection/cutover-receipt.json
+          if-no-files-found: warn
           retention-days: 30
   live-device-a:
     needs: initial-installed-deployment

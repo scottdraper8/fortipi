@@ -664,7 +664,7 @@ async function controlled() {
       EXPECTED_TAG: c.tag,
       RELEASE_VERSION: c.version,
       RELEASE_SCOPE: c.scope,
-      CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope}`,
+      CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope} final-v0.1-control-cutover`,
       CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
       CLOUDFLARE_API_TOKEN: "synthetic-cf-only",
       FORTIPI_ADMIN_TOKEN: admin,

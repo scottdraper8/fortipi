@@ -28,6 +28,7 @@ import type {
   LiveDeviceCustodyFrame,
 } from "../../live-device-custody.ts";
 import { openLiveDeviceRole } from "../../live-device-custody.ts";
+import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
 import { childEnvironment } from "../../prepare-release.ts";
 import * as gates from "../../verify-release-gates.ts";
 import { candidate, temporary } from "./fixtures.ts";
@@ -196,6 +197,56 @@ function observations(
   return { a, b };
 }
 
+function deviceCutoverReceipt(c: ReturnType<typeof candidate>, candidateHash: string) {
+  const activeBefore = "1".repeat(32);
+  const retired = "2".repeat(32);
+  const activeAfter = "3".repeat(32);
+  const row = (id: string, className: string) => ({
+    id,
+    script: "device-test",
+    className,
+    useSqlite: true,
+    qualifying: true,
+  });
+  const beforeInventory = [row(activeBefore, "ControlPlane"), row(retired, "RetiredControlPlane")];
+  const afterInventory = [
+    row(activeAfter, "ControlPlane"),
+    row(retired, "RetiredControlPlane"),
+    row(activeBefore, "RetiredControlPlanePreview"),
+  ];
+  return cutoverReceiptFromCustody(
+    {
+      sourceCommit: c.sourceCommit,
+      candidateSha256: candidateHash,
+      scope: c.scope,
+      runId: 101,
+      runAttempt: 1,
+      confirmation: `deploy ${c.tag} ${c.sourceCommit} ${c.scope} final-v0.1-control-cutover`,
+      backend: "free",
+      workerName: "device-test",
+    },
+    {
+      workerVersionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      deploymentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      migrationTag: "v3-v0.1-control",
+      activeControlPlaneId: activeBefore,
+      retiredControlPlaneId: retired,
+      inventory: beforeInventory,
+      inventorySha256: hash(gates.canonicalJson(beforeInventory)),
+    },
+    {
+      workerVersionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      deploymentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      migrationTag: "v5-v0.1-release-control",
+      activeControlPlaneId: activeAfter,
+      retiredControlPlaneId: retired,
+      retiredPreviewId: activeBefore,
+      inventory: afterInventory,
+      inventorySha256: hash(gates.canonicalJson(afterInventory)),
+    },
+    "2026-12-21T00:00:00.000Z",
+  );
+}
 async function controlled(which: string) {
   const root = await temporary("fortipi-device-coordinator-");
   const originalEnvironment = process.env;
@@ -526,10 +577,12 @@ async function controlled(which: string) {
   });
   // Selection owns its separate controls. This pre-existing device coordinator
   // fixture substitutes that already-qualified sidecar seam, never LIVE proof.
+  const cutover = deviceCutoverReceipt(c, candidateHash);
   mock.module(new URL("../../live-selection-evidence.ts", import.meta.url), {
     exports: {
       assertSelectionEvidence(value: unknown) {
-        assert.deepEqual(value, { controlledSelectionHistory: 1010 });
+        assert.equal(gates.object(value).controlledSelectionHistory, 1010);
+        assert.deepEqual(gates.object(value).cutover, cutover);
       },
     },
   });
@@ -878,9 +931,13 @@ async function controlled(which: string) {
   const prepareDeployment = async () => {
     await gates.saveJson(
       selectionPath,
-      { history: { controlledSelectionHistory: 1010 }, observation: { controlledOnly: true } },
+      {
+        history: { controlledSelectionHistory: 1010, cutover },
+        observation: { controlledOnly: true },
+      },
       false,
     );
+    await gates.saveJson(resolve(root, "cutover-receipt.json"), cutover, false);
     await gates.saveJson(deploymentPath, current, false);
     await gates.saveJson(
       `${deploymentPath}.cli.json`,

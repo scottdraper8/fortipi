@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import {
@@ -50,6 +50,7 @@ import {
   installLiveDeviceCandidate,
   loadLiveDeviceInstallation,
 } from "./live-device-installation.ts";
+import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
 import {
   type ArtifactReference,
   assertDeployment,
@@ -228,9 +229,17 @@ async function writeMetadata(
   deployment: DeploymentIdentity,
   links: Pick<
     DevicePhaseMetadata,
-    "initialReference" | "aReference" | "bReference" | "custody"
+    "initialReference" | "aReference" | "bReference" | "custody" | "cutover"
   > = {},
 ) {
+  if (phase === "initial")
+    assertCutoverReceipt(links.cutover, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+    });
   const files = await inventory(directory);
   assert.ok(files.every((file) => file.mode === 0o600 && file.size > 0 && file.size <= maximum));
   const metadata: DevicePhaseMetadata = {
@@ -392,6 +401,15 @@ export async function initializeLiveDevices(input: {
   await mkdir(resolve(input.out), { mode: 0o700 });
   const deployment = await readJson(input.deploymentPath);
   assertDeployment(deployment);
+  const cutover = await readJson(resolve(dirname(input.deploymentPath), "cutover-receipt.json"));
+  assertCutoverReceipt(cutover, {
+    sourceCommit: state.loaded.candidate.sourceCommit,
+    candidateSha256: state.loaded.hash,
+    scope: state.loaded.candidate.scope,
+    workerName: deployment.workerName,
+    backend: deployment.backend,
+  });
+  await saveJson(resolve(input.out, "cutover-receipt.json"), cutover);
   const cli = await readJson(`${input.deploymentPath}.cli.json`);
   assert.equal(deployment.candidateSha256, state.loaded.hash);
   assert.equal(deployment.sourceCommit, state.loaded.candidate.sourceCommit);
@@ -411,6 +429,7 @@ export async function initializeLiveDevices(input: {
     const validate: typeof selectionModule.assertSelectionEvidence =
       selectionModule.assertSelectionEvidence;
     validate(object(selection).history, current);
+    assert.deepEqual(object(object(selection).history).cutover, cutover);
     assert.ok(object(selection).observation);
   }
   const roles = new RoleContext(current.origin, secret.admin);
@@ -522,11 +541,20 @@ export async function finalizeInitialDevices(input: {
     "custody.json": 65536,
   });
   assert.deepEqual(selected.members["custody.json"], bytes);
+  const cutover = await readJson(resolve(input.out, "cutover-receipt.json"));
+  assertCutoverReceipt(cutover, {
+    sourceCommit: state.loaded.candidate.sourceCommit,
+    candidateSha256: state.loaded.hash,
+    scope: state.loaded.candidate.scope,
+    workerName: deployment.workerName,
+    backend: deployment.backend,
+  });
   await writeMetadata(state, "initial", directory, deployment, {
     custody: {
       reference,
       record: { path: "custody.json", mode: 0o600, size: bytes.length, sha256: sha256(bytes) },
     },
+    cutover: cutover as CutoverReceipt,
   });
 }
 
@@ -782,6 +810,18 @@ export async function authenticateDeviceEvidence(input: {
     }
     await authenticateHistoricalDevices(input.loaded, input.deployment, devices);
   }
+  assertCutoverReceipt(started.artifact.metadata.cutover, {
+    sourceCommit: input.loaded.candidate.sourceCommit,
+    candidateSha256: input.loaded.hash,
+    scope: input.loaded.candidate.scope,
+    workerName: input.deployment.workerName,
+    backend: input.deployment.backend,
+  });
+  if (input.deployment.backend === "free")
+    assert.deepEqual(
+      object(object(started.artifact.payloads["selection.json"]?.data).history).cutover,
+      started.artifact.metadata.cutover,
+    );
   assertDeviceEvidenceData(devices, input.deployment);
   return { devices, phases };
 }

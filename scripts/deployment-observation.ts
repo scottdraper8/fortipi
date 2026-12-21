@@ -35,6 +35,8 @@ const providerObservationCheckpoints = [
 ] as const;
 export type ProviderObservationCheckpoint = (typeof providerObservationCheckpoints)[number];
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const namespaceId =
+  /^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 const repository = "scottdraper8/fortipi";
 const repositoryId = 1453249080;
 const prefix = "/workers/scripts/fortipi";
@@ -193,6 +195,108 @@ export function deploymentFailureLine(
     wrangler: phase === "cli" ? wranglerFailureMetadata(cliErrorCode, wrangler) : null,
     ...(phase === "provider-observation" && checkpoint ? { checkpoint } : {}),
   });
+}
+
+export interface CutoverInventoryProjection {
+  id: string;
+  script: string;
+  className: string;
+  useSqlite: boolean;
+  qualifying: boolean;
+}
+export interface CutoverProviderProjection {
+  deploymentId: string;
+  workerVersionId: string;
+  migrationTag: string;
+  activeControlPlaneId: string;
+  inventory: CutoverInventoryProjection[];
+}
+function projectedText(value: unknown, max: number): string | undefined {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    [...value].every((character) => character.charCodeAt(0) >= 32)
+    ? value
+    : undefined;
+}
+/** Closed provider projection. Unknown fields, preview objects and credentials are dropped. */
+export function projectCutoverProvider(
+  workerName: string,
+  deploymentsBody: unknown,
+  versionBody: unknown,
+  inventoryBody: unknown,
+): CutoverProviderProjection | undefined {
+  const name = projectedText(workerName, 63);
+  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return;
+  const rollouts = data(resultOf(deploymentsBody) ?? data(deploymentsBody));
+  const deployments = list(rollouts?.deployments, 999);
+  const active = data(deployments?.[0]);
+  const versions = list(active?.versions, 8)?.map(data);
+  const selected = versions?.[0];
+  const deploymentId = projectedText(active?.id, 36);
+  const workerVersionId = projectedText(selected?.version_id, 36);
+  if (
+    !deployments ||
+    deployments.length === 0 ||
+    active?.strategy !== "percentage" ||
+    !versions ||
+    versions.length !== 1 ||
+    selected?.percentage !== 100 ||
+    !deploymentId ||
+    !uuid.test(deploymentId) ||
+    !workerVersionId ||
+    !uuid.test(workerVersionId)
+  )
+    return;
+  const version = data(resultOf(versionBody) ?? data(versionBody));
+  const resources = data(version?.resources);
+  const runtime = data(resources?.script_runtime);
+  const migrationTag = projectedText(runtime?.migration_tag, 128);
+  const bindings = list(resources?.bindings, 999)?.map(data);
+  const control = bindings?.filter(
+    (row) => row?.name === "CONTROL_PLANE" && row.type === "durable_object_namespace",
+  );
+  const bound = control?.length === 1 ? control[0] : undefined;
+  const activeControlPlaneId = projectedText(bound?.namespace_id, 36);
+  if (
+    version?.id !== workerVersionId ||
+    !migrationTag ||
+    !bindings ||
+    !activeControlPlaneId ||
+    !namespaceId.test(activeControlPlaneId) ||
+    bound?.class_name !== "ControlPlane" ||
+    (bound.script_name !== undefined && bound.script_name !== name)
+  )
+    return;
+  const listed = list(resultOf(inventoryBody) ?? inventoryBody, 999);
+  if (!listed) return;
+  const inventory: CutoverInventoryProjection[] = [];
+  for (const row of listed) {
+    const item = data(row);
+    const id = projectedText(item?.id, 36);
+    const script = projectedText(item?.script, 128);
+    const className = projectedText(item?.class, 128);
+    if (
+      !item ||
+      !id ||
+      !namespaceId.test(id) ||
+      !script ||
+      !className ||
+      typeof item.use_sqlite !== "boolean"
+    )
+      return;
+    inventory.push({
+      id,
+      script,
+      className,
+      useSqlite: item.use_sqlite,
+      qualifying:
+        item.use_sqlite === true &&
+        item.preview === undefined &&
+        item.dispatch_namespace === undefined,
+    });
+  }
+  return { deploymentId, workerVersionId, migrationTag, activeControlPlaneId, inventory };
 }
 
 type Endpoint = "subdomain" | "deployments" | "version";
