@@ -38,17 +38,17 @@
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
       "snapshot": {
-        "commit": "d09fe7df4e4d5a5b7e6f957d036aa179ac267c0b",
+        "commit": "476dc78c64d41ce9627a1e7b94389fec7367178b",
         "version": null,
         "paths": {
-          "src/content/docs/containers/platform": "7fd8af7c48e5e3f0b657446b61d1fc1406bcb8ce0d4a711c7b0f9e5844c49de1",
+          "src/content/docs/containers/platform": "c678f713d8d209bbec8b07b2c97ec3f2a052b736a9377dee26afeab7bf972975",
           "src/content/partials/containers/instance-types.mdx": "7e09d9fe486ca468c253bcf5ec953f9cc820bd1b2e88613d1100847076600974"
         },
-        "sha256": "84dbf746989be0f730dd70a4e64f058282b053ea71e8d83376d7645c7c1288c7"
+        "sha256": "e1e068776871258149ad13a7f24a381348aaf38bfe10d8b6ab1a6e95ddd1470b"
       },
       "pins": {},
-      "reviewedAt": "2026-12-08T02:04:21.509Z",
-      "reviewNote": "Reviewed 0e711637..d09fe7df across the complete watched Containers policy tree. Only pricing.mdx changes, explicitly stating that egress from Containers to R2 is billed at the same regional egress rates in the existing table. Instance classes, account/image/storage limits, scheduling and other pricing text are unchanged. FortiPi assumes no free R2 egress, retains conservative paid capability gates and makes no account, topology or deployment change from this documentation acknowledgement."
+      "reviewedAt": "2026-12-21T19:54:48.301Z",
+      "reviewNote": "Reviewed cloudflare-docs d09fe7df..476dc78c across the complete watched Containers policy tree. The sole watched-byte change, commit 13604717, doubles the documented default per-instance maxima from 4 to 8 vCPU, 12 to 24 GiB memory and 20 to 40 GB disk. The instance-types partial, custom minimums, aggregate account/image/environment/outbound/snapshot limits, pricing and scheduling text are unchanged. FortiPi does not expand its configured resources or capability gates and adopts no new capacity. SAFE_RETAIN with existing conservative limits."
     },
     "dynamic-workers-policy": {
       "catalogSha256": "8ea79c98cb02f0ca69e9b025f886f3b99c5d5da2bbb95fb07b31d37f9da980cc",
@@ -102,40 +102,40 @@
     "agents-lifecycle": {
       "catalogSha256": "6845cb5c33905cbac363710a051956451ab229dde00e4dbaf1cd5a9a7fbca352",
       "snapshot": {
-        "commit": "2a010c58429d643b770a2047f0589aa8c32fe276",
+        "commit": "add0fdde1ba1fd051522ac32c144ff0a2e5854ba",
         "version": "0.37.1",
         "paths": {
-          "packages/agents": "1fa932d6bc3213119b863d8be12c73773606a88a36aa43d2ac142ce1a47f8dd9",
-          "packages/agents/package.json": "2daa5f4c5f05e5f7793859bf267fac81681649b85bd58b32eb34851d0570ae77",
+          "packages/agents": "5b4e78eeb898b39f1e8a0f6d8ffb7caf51ebf5c4e7d63b39074e5f499097b372",
+          "packages/agents/package.json": "0f13ccb1af6fb97c699cba52fcb3d3e68a0e2e2d0f6a4265282367707ad25daa",
           "docs/agents/harnesses/pi.md": "2db16494f2017dcf83f1bede5e57207e55bbe02fa682b2353e3a6b82261ffe8a"
         },
-        "sha256": "b8fb0bec7ea0e244f095a102c27a2f1928a9935dbc11e923ab3914a855acb49f"
+        "sha256": "1e4f9d781fea58f29636a992cb432b6ca2aeee6c38c64be02a894b676478a1ef"
       },
       "pins": {
         "apps/worker/package.json#dependencies/agents": "0.34.0"
       },
-      "reviewedAt": "2026-12-17T17:55:29.709Z",
-      "reviewNote": "Reviewed Agents c0b41c0c..2a010c58 and source release 0.37.1. The patch joins Think OTLP retries and recovery attempts into one invoke_agent trace and widens optional MCP v2 peer ranges; PiHarness/Lifecycle and the documented Pi harness are unchanged. FortiPi imports neither Think nor OTLP, has no tracing binding, and retains exact Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN; future adoption still requires an aged attested coherent cohort plus content:false non-disclosure, exporter noninterference, lifecycle, storage and recovery qualification."
+      "reviewedAt": "2026-12-21T19:54:48.301Z",
+      "reviewNote": "Reviewed Cloudflare Agents 2a010c58..add0fdde (eight watched-path commits; source still reports 0.37.1). The Pi harness documentation and PiHarness/Lifecycle, Durable Object storage, SQLite, wake, eviction and recovery paths are unchanged. Changes are confined to Chat/Think error and interrupted-tool cleanup, recovered-answer delivery, surrogate-safe truncation, experimental skill-runner empty-error handling, NaN interval rejection, tests, and OpenCode harness dev dependencies 2.5.0 to 2.6.6. FortiPi imports agents/harness/pi and retains exact Agents 0.34.0 with Pi/Chord 1.6.0. SAFE_RETAIN; no upstream behavior or dependency is adopted."
     },
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "35e8250230f930e6231f4775fb145f073a05c563",
+        "commit": "d115dd49767c96d84cd57ed946070e1c7e09cbc8",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "1acee5b2e8e7afd2b5a133a37ed8877e5eb633e9ea1068c8fb8ac3310ba5f2a9",
-          "packages/chord": "bf4d7955e81c9c8789182cc52b5db4114e03fc5197a15d9c44a8736d73391b59",
+          "packages/ai": "343b3d7a706907fda80694b1ac5dad01097f8df6d3319f8788b49c093343f7c9",
+          "packages/chord": "7e096860f84b5b1e6e2d73465cf3e1f7860809afc70d7cc747660b91a1132255",
           "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
-          "packages/env": "0473bbfa95441a93cc68155bc857371e0453acd46e6b1919925a58041030d7d7",
-          "packages/mcp": "13cdccdcaf572f4aed71b211a052eddd1d859ae26cbeadf6718d1406158a49b8",
+          "packages/env": "7801cd3b810bde9187fb2bea4a1ec7c6eeb82c7286f8b35286bd3051d456a6ed",
+          "packages/mcp": "382b932e6dd80577f6345e091aee50d443c5ae965d69b582408b7882e11c194f",
           "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
           "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "7f6a3907cbac329b23fad4857dd01128e301d6cb1852c0843d623ac3914c28dd"
+        "sha256": "9af30ac17ef543c6c60d1c059d57840fb19c0741b54c84902a5e6c014892dbee"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,27 +147,27 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-20T23:55:39.190Z",
-      "reviewNote": "Compared Pi d88ca866..35e82502, a 294-commit range, at both endpoints across every watched path. Among watched paths only packages/ai and packages/chord differ. AI adds optional Provider.getDefaultModelId passthrough; Chord changes locale/script matching and date/number formatting in surface modules. FortiPi has no getDefaultModelId reference and imports only chord/context and chord/sqlite, not Chord surfaces; exact Pi/Chord 1.6.0 and Agents 0.34.0 pins remain. This acknowledgement is limited to watched-path drift and does not clear non-watched history or tooling security. SAFE_RETAIN for the watched package delta; coherent-cohort and exact-candidate qualification remain mandatory."
+      "reviewedAt": "2026-12-21T20:10:21.533Z",
+      "reviewNote": "Reviewed Pi 35e82502..d115dd49 across every watched path. packages/agent, codemode, durable, schema, telemetry, tui and the durable manifest are byte-identical. AI adds an authenticated Radius catalog default recommendation that FortiPi does not register, then adds unreleased Claude Opus/Sonnet 5.6 catalog metadata; Chord adds a no-op STORE_SCHEMA v4 marker for Pi Roam's clean-history conversion, while env/MCP changes are naming-only. FortiPi retains exact Pi/Chord 1.6.0, an exact reviewed release model, and its durable/storage/context plus Anthropic/OpenAI integrations; no new model or schema is adopted. SAFE_RETAIN; future adoption still requires explicit storage migration, model/provider and full coherent-cohort qualification."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
       "snapshot": {
-        "commit": "bc9cf71d0cdc722ebf56f820b83e8abead4ebc93",
-        "version": "4.176.0",
+        "commit": "9edc37d27941d2fc636460dcff62e56f2580cd38",
+        "version": "4.176.2",
         "paths": {
-          "packages/wrangler": "63db870ddeb612d20162706f985f3ade698a05b7bc4e4706f07021a3120407c8",
-          "packages/wrangler/package.json": "04e90913c30e6f5822005c9b4d41351823c9526663aeec26ab35fe6fc36459ed",
-          "packages/autoconfig": "2741368250746f32c3a1a6df772e51bd063ee239190e61bc9e1d7e55e6807016"
+          "packages/wrangler": "fdecc4a56963d3049268c3bb9b43e1ed7bbc68bcae0abf17c1fcdde8d13f2b0f",
+          "packages/wrangler/package.json": "480448bc4ab29db045a5ec59367dc9bc8be92a88bb6b06b6f9428f503e84c616",
+          "packages/autoconfig": "021a6d58f9d2eb4cd4b8183aada816437925da274b957a92e67ee7e037445897"
         },
-        "sha256": "3f67135ede3053af6370d6dedb4524cc4133224aafbe0dbc5050353badcc67d6"
+        "sha256": "3e16b36e0683e9e8b7eaa572ba80123f95a13aa8ad6b1ce17cacd881e7c90533"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-19T00:55:15.012Z",
-      "reviewNote": "Reviewed workers-sdk c813f680..bc9cf71d including newly watched packages/autoconfig. Changes add Angular static-output autoconfiguration and preserve selected SGR foreground/style sequences in wrangler dev structured logs. FortiPi invokes wrangler deploy with an explicit absolute --config, which disables autoconfiguration, and does not adopt the development-log change. Wrangler deploy/config/deployment-bundle/container/image surfaces, package manifest, Miniflare, workerd and workers-utils are unchanged. Retain patched Wrangler 4.172.1 and the authenticated 20261207.1 runtime cohort. SAFE_RETAIN; packages/autoconfig is now part of the watched Wrangler identity."
+      "reviewedAt": "2026-12-21T19:54:48.301Z",
+      "reviewNote": "Reviewed workers-sdk bc9cf71d..9edc37d2 through Wrangler 4.176.2 and the complete watched Wrangler/autoconfig paths. Wrangler moves Worker metadata/tag/delete lookups from legacy services endpoints to documented workers endpoints, removes an unused default-environment lookup from init/download, and fixes local-dev compressed HTML streaming; the deleted deployments.ts had no source importer. Autoconfig changes only release metadata/changelog for 0.22.0. The associated Miniflare cohort changes content-encoding negotiation/streaming, disabled Flagship defaults and workerd 20261217.1. FortiPi retains patched Wrangler 4.172.1 with an explicit absolute --config and exact 20261207.1 runtime cohort. SAFE_RETAIN; no endpoint, autoconfig or runtime change is adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -320,7 +320,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-20T23:55:39.190Z",
+        "basisReviewedAt": "2026-12-21T20:10:21.533Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -351,19 +351,19 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain the release-bound cohort with the real PiHarness durable loop. Compared watched paths through 35e82502: only optional unconsumed pi-ai provider-default support and unimported Chord localization surfaces changed. This acknowledgement does not accept the 1.10.0/unreleased source cohort or clear non-watched history. Future adoption requires coherent package identity and provenance plus provider auth/model selection, replay/idempotency, recovery, cancellation, tool authorization, storage and deployed equivalence qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Watched source through d115dd49 leaves durable/agent/schema/telemetry/TUI and the durable manifest unchanged; Radius default selection, unreleased Claude 5.6 catalog entries and Chord's no-op schema-v4 marker are not adopted. Future adoption requires coherent provenance plus explicit storage migration, provider/model selection, replay, recovery, cancellation, authorization and deployed-equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-17T17:55:29.709Z",
+        "basisReviewedAt": "2026-12-21T19:54:48.301Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/agents/-/agents-0.34.0.tgz",
             "sha256": "4093600913e5a0ccef3a6b2b6faf99dca61c46d4c4c95320a872cde4379fcbfa"
           }
         ],
-        "limitation": "Agents cohort ACK: exact Agents 0.34.0 remains installed with Pi/Chord 1.6.0. Reviewed through 2a010c58/0.37.1: Think-only OTLP trace resumption and optional MCP v2 peer widening are not imported. FortiPi has no OTLP binding and treats traces as nonauthoritative. Future adoption requires aged provenance plus lifecycle, storage, recovery, content:false and exporter-noninterference qualification."
+        "limitation": "Agents cohort ACK: exact Agents 0.34.0 remains installed with Pi/Chord 1.6.0. Watched source through add0fdde leaves PiHarness/Lifecycle, Durable Object storage, SQLite, wake, eviction and recovery paths unchanged; Chat/Think, truncation, experimental skill-runner, schedule validation and OpenCode harness changes are not adopted. Future adoption requires aged coherent provenance plus lifecycle, storage, recovery, tool-state, content-disclosure and provider noninterference qualification."
       },
       "computer-fuse": {
         "sourceFactsSha256": "2f5d8d1267c10139a4172a2d8d1226620b3d64eacdd86bbbcf26e8411e12375c",
@@ -384,7 +384,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-19T00:55:15.012Z",
+        "basisReviewedAt": "2026-12-21T19:54:48.301Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -419,7 +419,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed through workers-sdk bc9cf71d including packages/autoconfig: Angular autoconfiguration and wrangler dev SGR rendering are not adopted. FortiPi supplies an explicit absolute --config and pins compatibility date 2026-11-10; adoption requires aged coherent provenance plus deployment, image, migration and provider acceptance proof."
+        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through 9edc37d2/4.176.2: metadata/delete endpoint migration, init cleanup, local compressed streaming, autoconfig metadata and the associated newer Miniflare/workerd behavior are not adopted. FortiPi supplies an explicit absolute --config and pinned compatibility date; adoption requires aged coherent provenance plus deployment, image, migration, local-runtime and provider acceptance proof."
       }
     }
   }
