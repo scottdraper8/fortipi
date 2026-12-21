@@ -39,12 +39,12 @@ export async function completeLocalInfrastructureObservation(prior: {
   retirement: unknown;
   baseBoundsSha256: string;
 }) {
-  const [details, output, refusalRestoration, defaultComputerDeclarations] = await Promise.all([
-    runLocalInfrastructureDetails(),
-    runInfrastructureLocalOutput(),
-    produceLocalRefusalRestoration(),
-    produceDefaultComputerDeclarations(),
-  ]);
+  // Each helper owns local runtimes or native state; serial execution keeps each
+  // retained observation isolated from hosted-runner resource contention.
+  const details = await runLocalInfrastructureDetails();
+  const output = await runInfrastructureLocalOutput();
+  const refusalRestoration = await produceLocalRefusalRestoration();
+  const defaultComputerDeclarations = await produceDefaultComputerDeclarations();
   const observation = verifyLocalInfrastructureObservation(
     {
       ...prior.observation,
