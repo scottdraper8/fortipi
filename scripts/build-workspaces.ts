@@ -198,6 +198,8 @@ export async function tests(
   // This suite profiles an owned Wrangler process. Run it without competing
   // source-test children so profiler availability remains an asserted fact.
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
+  // This suite owns provider transition and reconciliation deadlines while staging actual packages.
+  const platformRecovery = join(directory, "scripts/test/release/platform-recovery.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
   const windowsDeadlineOwners = new Set([
@@ -220,8 +222,16 @@ export async function tests(
     observeProcesses &&
     roots.length === FULL_SOURCE_TEST_ROOTS.length &&
     roots.every((root, index) => root === FULL_SOURCE_TEST_ROOTS[index]);
+  const admitted = fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel;
+  const platformRecoveryIndex = fullCorpus ? admitted.indexOf(platformRecovery) : -1;
   const primary = [
-    fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel,
+    ...(platformRecoveryIndex < 0
+      ? [admitted]
+      : [
+          admitted.slice(0, platformRecoveryIndex),
+          [platformRecovery],
+          admitted.slice(platformRecoveryIndex + 1),
+        ]),
     ...(windowsMetrics
       ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
       : []),
