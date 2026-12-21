@@ -914,8 +914,17 @@ async function controlled() {
           assert.equal(record.mode, 0o600);
         }
       }
+      const claimPath = resolve(out, "claims/platform-recovery.json");
+      if (childMode !== "omit-phases") {
+        await saveJson(claimPath, {
+          id: "platform-recovery",
+          outcome: "pass",
+          observation: { fixture: "controlled original live claim" },
+        });
+        await chmod(claimPath, 0o644);
+      }
       const files = await inventory(out);
-      const result = files[0];
+      const result = files.find((file) => file.path === "claims/platform-recovery.json");
       assert.ok(result || childMode === "omit-phases");
       // Synthetic child metadata only, used solely to observe inventory timing.
       const gate = {
