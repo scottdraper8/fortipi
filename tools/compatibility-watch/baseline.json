@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "0f4cef67ba340911232e75aa98f378e8e7238126",
-        "version": "1.10.0",
+        "commit": "617e7da0bd6958c390fb4c2fa78b03a7fb4313e1",
+        "version": "1.11.0",
         "paths": {
-          "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "6dd518c96c044b1a58c68d58e614dcf8b7184a08b08d5bfca870560880ce5fd1",
-          "packages/chord": "7e096860f84b5b1e6e2d73465cf3e1f7860809afc70d7cc747660b91a1132255",
-          "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
-          "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
-          "packages/env": "7801cd3b810bde9187fb2bea4a1ec7c6eeb82c7286f8b35286bd3051d456a6ed",
-          "packages/mcp": "382b932e6dd80577f6345e091aee50d443c5ae965d69b582408b7882e11c194f",
-          "packages/schema": "e48d8556ac0311f2ce06d2781a6f39b1b5a0e67765195a5ba9caadbaa27dbfe7",
-          "packages/telemetry": "fce67be05016c28686c49b319e6cbf4c69e92bba6c409af6f5486dd3c791f12a",
-          "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
-          "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
+          "packages/agent": "1c4d0683a9554e01859123690d47113db3fae4a07ffbf872202928943a480741",
+          "packages/ai": "4faccf9e0f1427758a25ba8a473332debe65723d67a281aeafb2d10fd0933b89",
+          "packages/chord": "8ed2233ecebbabb8f97d85055abdb7e4cb008915214ef077d479b47e3000f8d6",
+          "packages/codemode": "ee0bc9fe9e42a60074428c7283537db6c7d7836a2127156fdd67ca61d745cb28",
+          "packages/durable": "e58499dffa89dc050e277817f72e027912a3227268ac614f9f1294f13f45bad7",
+          "packages/env": "e8a874690e351a48a57bf435d109008b5b441fde894d4dd99621cd3bf8ab4f9e",
+          "packages/mcp": "813f59142ea3f5e8425b8e2f9085827db37d7c8731a12dfd4b1abcd5837d5d09",
+          "packages/schema": "ef01b2207c6af7f45bc6100445613d70ed027b752e0fc6b63ef65493304e5fd3",
+          "packages/telemetry": "3ef860f2bb03b8be482d5629bcd3db8901c474ec764705f3659d5820b00e7f77",
+          "packages/tui": "9b88d4cf9f0071514b02d77e53af6d95dd5d07cf43d2c5953a6cbbe39d8d20f1",
+          "packages/durable/package.json": "46652532a450cd082b75ff60d10dd1adb036d53edc8f9741d70bb01d957fe5a5"
         },
-        "sha256": "2d311187838bcabb801add2a4cbf658b190c64c86684694fe15d0222f299f832"
+        "sha256": "ddb98e2e9c8ea7b5b5a2c5b6987ac079a610398030e1d531834b3c0ca797717f"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,27 +147,27 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-21T20:16:28.363Z",
-      "reviewNote": "Reviewed Pi 35e82502..0f4cef67 across every watched path. packages/agent, codemode, durable, schema, telemetry, tui and the durable manifest are byte-identical. AI adds an unregistered Radius default, unreleased Claude 5.6 catalog metadata, then Anthropic/Bedrock handling that retries rejected preferred strict schemas non-strict and classifies schema_enforcement_failed as retryable; required strict tools remain strict. Chord adds a no-op STORE_SCHEMA v4 marker for Pi Roam; env/MCP changes are naming-only. FortiPi retains exact Pi/Chord 1.6.0 and its exact reviewed release model, so no new model, fallback or schema is adopted. SAFE_RETAIN; adoption requires explicit storage, provider/model, strict-tool authorization and full coherent-cohort qualification."
+      "reviewedAt": "2026-12-21T23:32:55.300Z",
+      "reviewNote": "Reviewed Pi 35e82502..617e7da0 across every watched path, including the exact 0f4cef67..617e7da0 increment. Agent, durable, Chord, codemode, env, MCP, schema, telemetry and TUI implementation bytes remain unchanged; 1.11.0 updates their package/changelog metadata. The only runtime change is pi-ai identity attribution: app client tokens are limited to pi.dev first-party requests and removed from third-party and Bedrock user agents. FortiPi retains exact Pi/Chord 1.6.0, supplies no Pi ClientIdentity client token, and adopts no 1.11 provider behavior. Prior Radius, Claude 5.6 strict-tool and Chord schema-v4 findings remain unadopted. SAFE_RETAIN; future adoption requires provider, privacy, storage and full coherent-cohort qualification."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
       "snapshot": {
-        "commit": "9edc37d27941d2fc636460dcff62e56f2580cd38",
+        "commit": "a2ca8ecfd26aab9167b805167e2b536fa8b76e0b",
         "version": "4.176.2",
         "paths": {
-          "packages/wrangler": "fdecc4a56963d3049268c3bb9b43e1ed7bbc68bcae0abf17c1fcdde8d13f2b0f",
-          "packages/wrangler/package.json": "480448bc4ab29db045a5ec59367dc9bc8be92a88bb6b06b6f9428f503e84c616",
-          "packages/autoconfig": "021a6d58f9d2eb4cd4b8183aada816437925da274b957a92e67ee7e037445897"
+          "packages/wrangler": "2e605d5c851c6e18ca0b6f6c564ccb93014089ffa32648b38f0b76104e3fa9de",
+          "packages/wrangler/package.json": "249560b90805083a898aa34d995eb7943a3a67206754fcc37a6e2f6b7ed861f2",
+          "packages/autoconfig": "9e4243df8c2e24dba0a8f5f4214f92c97e8fa79d28e762bc5f4c08c6a4267e5e"
         },
-        "sha256": "3e16b36e0683e9e8b7eaa572ba80123f95a13aa8ad6b1ce17cacd881e7c90533"
+        "sha256": "54ec0bb25e6fa0d7089c912219621b6901384dc647726ece709d0616748b15f0"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-21T19:54:48.301Z",
-      "reviewNote": "Reviewed workers-sdk bc9cf71d..9edc37d2 through Wrangler 4.176.2 and the complete watched Wrangler/autoconfig paths. Wrangler moves Worker metadata/tag/delete lookups from legacy services endpoints to documented workers endpoints, removes an unused default-environment lookup from init/download, and fixes local-dev compressed HTML streaming; the deleted deployments.ts had no source importer. Autoconfig changes only release metadata/changelog for 0.22.0. The associated Miniflare cohort changes content-encoding negotiation/streaming, disabled Flagship defaults and workerd 20261217.1. FortiPi retains patched Wrangler 4.172.1 with an explicit absolute --config and exact 20261207.1 runtime cohort. SAFE_RETAIN; no endpoint, autoconfig or runtime change is adopted."
+      "reviewedAt": "2026-12-21T23:32:55.300Z",
+      "reviewNote": "Reviewed workers-sdk bc9cf71d..a2ca8ecf through the complete watched Wrangler/autoconfig paths. The new increment moves wrangler init to dashboard-download-only behavior, delegates creation/import to an explicit create-cloudflare package, refuses occupied destinations and uses exclusive file writes; it also relocates autoconfig E2E tests, removes a stale Qwik comment and updates a local explorer comment. FortiPi never invokes init or autoconfig and retains exact patched Wrangler 4.172.1 for deploy with an explicit absolute --config and the 20261207.1 runtime cohort. SAFE_RETAIN; no initialization, Vite, autoconfig or runtime behavior is adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -311,16 +311,16 @@
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "3eb3a7cc4047a81d9108e1836b187d4cf8e0b3c0",
+        "worker": "2bcc9641499bfd1560b332a4dda6695f316ca092",
         "packages": "e077ddc9b3cf495140ffe3892225d14d0521e712"
       }
     },
-    "cohortSha256": "7ea33e2b20fd2152179013432c9a16a31c64358ee3302131af64982565479a5c",
+    "cohortSha256": "d9eb90210d43e1bd8efb6f4efb29c85be9c683a948c5be7a1e37b7b796b22ddc",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-21T20:16:28.363Z",
+        "basisReviewedAt": "2026-12-21T23:32:55.300Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -351,7 +351,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Watched source through 0f4cef67 leaves durable/agent/schema/telemetry/TUI and the durable manifest unchanged; Radius selection, Claude 5.6 entries, preferred-strict fallback/schema retry behavior and Chord's schema-v4 marker are not adopted. Future adoption requires coherent provenance plus storage migration, provider/model selection, strict-tool authorization, replay, recovery, cancellation and deployed-equivalence qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Watched source through 617e7da0 leaves durable/agent/schema/telemetry/TUI implementation unchanged; 1.11's first-party client attribution, Radius/model/strict-tool changes and Chord schema marker are not adopted. Future adoption requires coherent provenance plus privacy, storage migration, provider/model selection, strict-tool authorization, replay, recovery, cancellation and deployed-equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
@@ -384,7 +384,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-21T19:54:48.301Z",
+        "basisReviewedAt": "2026-12-21T23:32:55.300Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -419,7 +419,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through 9edc37d2/4.176.2: metadata/delete endpoint migration, init cleanup, local compressed streaming, autoconfig metadata and the associated newer Miniflare/workerd behavior are not adopted. FortiPi supplies an explicit absolute --config and pinned compatibility date; adoption requires aged coherent provenance plus deployment, image, migration, local-runtime and provider acceptance proof."
+        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through a2ca8ecf/4.176.2: endpoint migration, init/C3 replacement, autoconfig test relocation, local compressed streaming and newer runtime behavior are not adopted. FortiPi supplies an explicit absolute --config and pinned compatibility date; adoption requires aged coherent provenance plus deployment, image, migration, local-runtime and provider acceptance proof."
       }
     }
   }
