@@ -120,11 +120,11 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "d115dd49767c96d84cd57ed946070e1c7e09cbc8",
+        "commit": "0f4cef67ba340911232e75aa98f378e8e7238126",
         "version": "1.10.0",
         "paths": {
           "packages/agent": "1dfd064e794859900b9fefe816b57a3f89b36e599f3c9d9713d6189a8612adf1",
-          "packages/ai": "343b3d7a706907fda80694b1ac5dad01097f8df6d3319f8788b49c093343f7c9",
+          "packages/ai": "6dd518c96c044b1a58c68d58e614dcf8b7184a08b08d5bfca870560880ce5fd1",
           "packages/chord": "7e096860f84b5b1e6e2d73465cf3e1f7860809afc70d7cc747660b91a1132255",
           "packages/codemode": "19430d8c64ef3e7f12a36988690e962cc5741c30778a5865dd755c572d6a8d5e",
           "packages/durable": "a3849ca9e5c370d08a02bd5742a452e8d42f96979b87cfc24f562ccaa8c4432e",
@@ -135,7 +135,7 @@
           "packages/tui": "d27105609e0f404d84aec62e4442f29703aa4c72a03fafb4086cde1a3f788d5e",
           "packages/durable/package.json": "9de9da05a43b8abc386264e574eff32a20750d58a4392ab937990c5cd9cfe41a"
         },
-        "sha256": "9af30ac17ef543c6c60d1c059d57840fb19c0741b54c84902a5e6c014892dbee"
+        "sha256": "2d311187838bcabb801add2a4cbf658b190c64c86684694fe15d0222f299f832"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-21T20:10:21.533Z",
-      "reviewNote": "Reviewed Pi 35e82502..d115dd49 across every watched path. packages/agent, codemode, durable, schema, telemetry, tui and the durable manifest are byte-identical. AI adds an authenticated Radius catalog default recommendation that FortiPi does not register, then adds unreleased Claude Opus/Sonnet 5.6 catalog metadata; Chord adds a no-op STORE_SCHEMA v4 marker for Pi Roam's clean-history conversion, while env/MCP changes are naming-only. FortiPi retains exact Pi/Chord 1.6.0, an exact reviewed release model, and its durable/storage/context plus Anthropic/OpenAI integrations; no new model or schema is adopted. SAFE_RETAIN; future adoption still requires explicit storage migration, model/provider and full coherent-cohort qualification."
+      "reviewedAt": "2026-12-21T20:16:28.363Z",
+      "reviewNote": "Reviewed Pi 35e82502..0f4cef67 across every watched path. packages/agent, codemode, durable, schema, telemetry, tui and the durable manifest are byte-identical. AI adds an unregistered Radius default, unreleased Claude 5.6 catalog metadata, then Anthropic/Bedrock handling that retries rejected preferred strict schemas non-strict and classifies schema_enforcement_failed as retryable; required strict tools remain strict. Chord adds a no-op STORE_SCHEMA v4 marker for Pi Roam; env/MCP changes are naming-only. FortiPi retains exact Pi/Chord 1.6.0 and its exact reviewed release model, so no new model, fallback or schema is adopted. SAFE_RETAIN; adoption requires explicit storage, provider/model, strict-tool authorization and full coherent-cohort qualification."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -320,7 +320,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-21T20:10:21.533Z",
+        "basisReviewedAt": "2026-12-21T20:16:28.363Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -351,7 +351,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Watched source through d115dd49 leaves durable/agent/schema/telemetry/TUI and the durable manifest unchanged; Radius default selection, unreleased Claude 5.6 catalog entries and Chord's no-op schema-v4 marker are not adopted. Future adoption requires coherent provenance plus explicit storage migration, provider/model selection, replay, recovery, cancellation, authorization and deployed-equivalence qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 archives and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Watched source through 0f4cef67 leaves durable/agent/schema/telemetry/TUI and the durable manifest unchanged; Radius selection, Claude 5.6 entries, preferred-strict fallback/schema retry behavior and Chord's schema-v4 marker are not adopted. Future adoption requires coherent provenance plus storage migration, provider/model selection, strict-tool authorization, replay, recovery, cancellation and deployed-equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
