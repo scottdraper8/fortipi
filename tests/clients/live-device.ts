@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import type { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import {
   type AdmissionReceipt,
+  type CommitReceipt,
   type CredentialRef,
   canonicalJson,
   type DurableEvent,
@@ -35,6 +36,11 @@ export interface DeviceContinuitySeed {
   workspace: RecoveryWorkspaceCanary;
   a: Device;
   b: Device;
+  /** Empty create binding and the authenticated seed publication. */
+  retention?: {
+    v1: RecoveryWorkspaceCanary["binding"];
+    v2: RecoveryWorkspaceCanary & { fence: string; receipt: CommitReceipt };
+  };
 }
 export function deviceResources(seed: DeviceContinuitySeed, executor?: Device): ResourceScope {
   return {
@@ -114,6 +120,8 @@ export interface DeviceContinuityA {
   admission: AdmissionReceipt;
   jobId: string;
   executionId: string;
+  commitId: string;
+  commitDigest: string;
   receiptSha256: string;
   oldLease: Extract<Lease, { ownerKind: "job" }>;
   eventThrough: number;
@@ -969,6 +977,8 @@ async function executePhase(
       promptSha256: hash(body.content),
       jobId: job.jobId,
       executionId: job.execution.executionId,
+      commitId: job.evidence.receipt.commitId,
+      commitDigest: job.evidence.receipt.commitDigest,
       receiptSha256: hash(canonicalJson(job.evidence.receipt)),
       oldLease: structuredClone(job.execution.lease),
       eventThrough: snapshot.lastEventSeq,

@@ -280,6 +280,38 @@ export class RoleContext {
     }
     return value as OperationValue<K>;
   }
+  async readWorkspaceFile(
+    workspaceId: string,
+    revision: string,
+    path: string,
+    deadline = Date.now() + 30000,
+  ): Promise<Uint8Array> {
+    const route = routeCatalog.find((row) => row.operationId === "readWorkspaceFile");
+    assert.ok(route && route.method === "GET");
+    assert.ok(workspaceId.length > 0 && revision.length > 0);
+    assert.ok(Buffer.byteLength(path) > 0 && Buffer.byteLength(path) <= wireLimits.pathBytes);
+    const pathname = route.path.replace("{workspaceId}", encodeURIComponent(workspaceId));
+    const query = new URLSearchParams({ revision, path });
+    const remaining = deadline - Date.now();
+    assert.ok(Number.isSafeInteger(deadline) && remaining > 0, "Coordinator deadline expired");
+    const signal = AbortSignal.timeout(Math.min(30000, remaining));
+    const response = await fetch(`${this.#endpoint}${pathname}?${query}`, {
+      method: "GET",
+      redirect: "error",
+      signal,
+      headers: { Authorization: `Bearer ${this.#admin}`, Accept: "application/octet-stream" },
+    });
+    if (!response.ok)
+      throw new CoordinatorHttpFailure(
+        "readWorkspaceFile",
+        response.status,
+        (await coordinatorFailureDetails(response, signal)) ?? undefined,
+      );
+    const bytes = await readBounded(response, wireLimits.fileBytes, signal);
+    signal.throwIfAborted();
+    assert.ok(Date.now() < deadline, "Coordinator deadline expired");
+    return bytes;
+  }
   async issue(input: CredentialMint): Promise<IssuedRole> {
     const result = await this.call({
       operationId: "mintCredential",

@@ -583,13 +583,16 @@ async function controlled() {
     // deliberately do not satisfy the separate detailed infrastructure oracle.
     const integratedDirectory = resolve(root, "proofs/integrated/payload");
     observePhase("setup-integrated-files");
-    for (const id of integratedClaims)
-      await saveJson(resolve(integratedDirectory, `claims/${id}.json`), {
+    for (const id of integratedClaims) {
+      const claimPath = resolve(integratedDirectory, `claims/${id}.json`);
+      await saveJson(claimPath, {
         id,
         outcome: "pass",
         identity: { sourceCommit, candidateSha256: manifestHash },
         observation: { fixture: "outer source protocol only" },
       });
+      await chmod(claimPath, 0o644);
+    }
     observePhase("setup-integrated-inventory");
     const integratedFiles = await inventory(integratedDirectory);
     const integratedGate: GateReceipt = {
@@ -664,7 +667,7 @@ async function controlled() {
       EXPECTED_TAG: c.tag,
       RELEASE_VERSION: c.version,
       RELEASE_SCOPE: c.scope,
-      CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope}`,
+      CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope} final-v0.1-control-cutover`,
       CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
       CLOUDFLARE_API_TOKEN: "synthetic-cf-only",
       FORTIPI_ADMIN_TOKEN: admin,
@@ -831,11 +834,20 @@ async function controlled() {
       selection,
     ) => {
       childCalls++;
-      assert.equal(
-        selection,
-        selectionMarker,
-        "Authenticated selection reaches the child unchanged",
-      );
+      if (recovery?.coordinator.mode === "verify-existing") {
+        const retainedSelection = object(selection);
+        assert.equal(retainedSelection.source, selectionMarker.source);
+        assert.ok(Array.isArray(retainedSelection.originalLiveClaims));
+        assert.ok(
+          retainedSelection.originalLiveClaims.every((claim) => object(claim).outcome === "pass"),
+        );
+        assert.equal(retainedSelection.releaseLedger, undefined);
+      } else
+        assert.equal(
+          selection,
+          selectionMarker,
+          "Authenticated selection reaches the perform child unchanged",
+        );
       assert.equal(mode, "live");
       assert.equal(candidatePath, manifestPath);
       assert.equal(fixturePath, resolve(repository, "tests/clients/fixtures/local.json"));
@@ -902,8 +914,17 @@ async function controlled() {
           assert.equal(record.mode, 0o600);
         }
       }
+      const claimPath = resolve(out, "claims/platform-recovery.json");
+      if (childMode !== "omit-phases") {
+        await saveJson(claimPath, {
+          id: "platform-recovery",
+          outcome: "pass",
+          observation: { fixture: "controlled original live claim" },
+        });
+        await chmod(claimPath, 0o644);
+      }
       const files = await inventory(out);
-      const result = files[0];
+      const result = files.find((file) => file.path === "claims/platform-recovery.json");
       assert.ok(result || childMode === "omit-phases");
       // Synthetic child metadata only, used solely to observe inventory timing.
       const gate = {

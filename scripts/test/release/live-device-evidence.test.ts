@@ -28,7 +28,9 @@ import type {
   LiveDeviceCustodyFrame,
 } from "../../live-device-custody.ts";
 import { openLiveDeviceRole } from "../../live-device-custody.ts";
+import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
 import { childEnvironment } from "../../prepare-release.ts";
+import { releaseWorkspaceRequestId } from "../../release-resource-identities.ts";
 import * as gates from "../../verify-release-gates.ts";
 import { candidate, temporary } from "./fixtures.ts";
 
@@ -113,6 +115,8 @@ function observations(
     promptSha256: hash(`prompt-${name}`),
     jobId: `job-${name}`,
     executionId: `execution-${name}`,
+    commitId: `commit-${name}`,
+    commitDigest: hash(`commit-${name}`),
     receiptSha256: hash(`receipt-${name}`),
     eventThrough: name === "a" ? 1 : 2,
     eventPrefixSha256: hash(`prefix-${name}`),
@@ -196,6 +200,56 @@ function observations(
   return { a, b };
 }
 
+function deviceCutoverReceipt(c: ReturnType<typeof candidate>, candidateHash: string) {
+  const activeBefore = "1".repeat(32);
+  const retired = "2".repeat(32);
+  const activeAfter = "3".repeat(32);
+  const row = (id: string, className: string) => ({
+    id,
+    script: "device-test",
+    className,
+    useSqlite: true,
+    qualifying: true,
+  });
+  const beforeInventory = [row(activeBefore, "ControlPlane"), row(retired, "RetiredControlPlane")];
+  const afterInventory = [
+    row(activeAfter, "ControlPlane"),
+    row(retired, "RetiredControlPlane"),
+    row(activeBefore, "RetiredControlPlanePreview"),
+  ];
+  return cutoverReceiptFromCustody(
+    {
+      sourceCommit: c.sourceCommit,
+      candidateSha256: candidateHash,
+      scope: c.scope,
+      runId: 101,
+      runAttempt: 1,
+      confirmation: `deploy ${c.tag} ${c.sourceCommit} ${c.scope} final-v0.1-control-cutover`,
+      backend: "free",
+      workerName: "device-test",
+    },
+    {
+      workerVersionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      deploymentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      migrationTag: "v3-v0.1-control",
+      activeControlPlaneId: activeBefore,
+      retiredControlPlaneId: retired,
+      inventory: beforeInventory,
+      inventorySha256: hash(gates.canonicalJson(beforeInventory)),
+    },
+    {
+      workerVersionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      deploymentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      migrationTag: "v5-v0.1-release-control",
+      activeControlPlaneId: activeAfter,
+      retiredControlPlaneId: retired,
+      retiredPreviewId: activeBefore,
+      inventory: afterInventory,
+      inventorySha256: hash(gates.canonicalJson(afterInventory)),
+    },
+    "2026-12-21T00:00:00.000Z",
+  );
+}
 async function controlled(which: string) {
   const root = await temporary("fortipi-device-coordinator-");
   const originalEnvironment = process.env;
@@ -275,6 +329,7 @@ async function controlled(which: string) {
     historical: observer.DeviceEvidenceData | undefined;
   let sideEffects = 0,
     readonlyCalls = 0,
+    workspaceDescribeCalls = 0,
     nextArtifact = 1000;
   let originalGate: { bytes: Buffer; reference: gates.ArtifactReference; at: number } | undefined;
   const context = (): CurrentDeviceJobContext => ({
@@ -526,10 +581,17 @@ async function controlled(which: string) {
   });
   // Selection owns its separate controls. This pre-existing device coordinator
   // fixture substitutes that already-qualified sidecar seam, never LIVE proof.
+  const cutover = deviceCutoverReceipt(c, candidateHash);
   mock.module(new URL("../../live-selection-evidence.ts", import.meta.url), {
     exports: {
       assertSelectionEvidence(value: unknown) {
-        assert.deepEqual(value, { controlledSelectionHistory: 1010 });
+        const history = gates.object(value);
+        assert.equal(history.controlledSelectionHistory, 1010);
+        assert.deepEqual(history.cutover, cutover);
+        const resources = gates.object(history.resources);
+        assert.equal(resources.agentRequestId, "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d");
+        assert.equal(resources.agentId, "agent");
+        assert.equal(resources.workspaceId, "selection-workspace");
       },
     },
   });
@@ -672,11 +734,35 @@ async function controlled(which: string) {
               reader = await aux();
             await roles.revoke(writer.credential.credentialId);
             await roles.revoke(reader.credential.credentialId);
+            const published = workspace("old-v1", "r0");
+            const receipt = {
+              commitId: "seed-commit",
+              operationId: "seed-operation",
+              workspaceId: "workspace",
+              commitDigest: hash("seed-commit-digest"),
+              baseRevision: "empty",
+              revision: published.binding.revision,
+              manifestHash: published.binding.manifestHash,
+              sourceFactId: "seed-source-fact",
+              committedAt: Date.now(),
+              providerKind: "computer" as const,
+              storeRef: { stageId: "seed-stage" },
+            };
             return {
               observation: {
                 workspaceId: "workspace",
                 publishedRevision: "r0",
-                files: workspace("old-v1", "r0").files,
+                files: published.files,
+                releaseRevision: {
+                  version: 2,
+                  label: "seed",
+                  workspaceId: "workspace",
+                  revision: published.binding.revision,
+                  manifestHash: published.binding.manifestHash,
+                  bindingVersion: published.binding.bindingVersion,
+                  fence: "2",
+                  receipt,
+                },
               },
             };
           },
@@ -867,8 +953,51 @@ async function controlled(which: string) {
         pendingRecipients: pendingCleanup ? [{ kind: "workspace", id: "workspace" }] : [],
       });
     }
+    if (path === "/v1/agents") {
+      assert.equal(body.requestId, "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d");
+      assert.equal(body.name, "selection-acceptance");
+      return Response.json({
+        agentId: "agent",
+        name: body.name,
+        model: body.model,
+        configVersion: 1,
+        status: "idle",
+      });
+    }
+    if (path === "/v1/agents/agent")
+      return Response.json({
+        agentId: "agent",
+        name: "selection-acceptance",
+        model: { providerId: "cloudflare", modelId: "reviewed-model" },
+        configVersion: 1,
+        status: "idle",
+      });
+    const emptyManifestHash = hash(
+      `fortipi:manifest:v1\n${gates.canonicalJson({ version: 1, entries: [] })}`,
+    );
+    if (path === "/v1/workspaces" && init?.method === "POST")
+      return Response.json({
+        ...workspace("old-v1", "empty").binding,
+        manifestHash: emptyManifestHash,
+        workspaceId: "workspace",
+      });
+    if (path === "/v1/workspaces/workspace/manifest")
+      return Response.json({
+        workspaceId: "workspace",
+        revision: "empty",
+        manifestHash: emptyManifestHash,
+        manifest: { version: 1, entries: [] },
+      });
     assert.equal(path, "/v1/workspaces/workspace", "No unexpected coordinator network operation");
-    return Response.json(workspace("old-v1", "r0").binding);
+    const published = workspaceDescribeCalls++ > 0;
+    return Response.json(
+      published
+        ? workspace("old-v1", "r0").binding
+        : {
+            ...workspace("old-v1", "empty").binding,
+            manifestHash: emptyManifestHash,
+          },
+    );
   };
   const coordinator = await import("../../live-device-evidence.ts");
   const installationPath = resolve(root, "installed-substitution.json"),
@@ -878,9 +1007,24 @@ async function controlled(which: string) {
   const prepareDeployment = async () => {
     await gates.saveJson(
       selectionPath,
-      { history: { controlledSelectionHistory: 1010 }, observation: { controlledOnly: true } },
+      {
+        history: {
+          controlledSelectionHistory: 1010,
+          cutover,
+          resources: {
+            agentRequestId: "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d",
+            agentName: "selection-acceptance",
+            model: { providerId: "cloudflare", modelId: "reviewed-model" },
+            agentId: "agent",
+            workspaceRequestId: releaseWorkspaceRequestId(current.candidateSha256, "workspace"),
+            workspaceId: "selection-workspace",
+          },
+        },
+        observation: { controlledOnly: true },
+      },
       false,
     );
+    await gates.saveJson(resolve(root, "cutover-receipt.json"), cutover, false);
     await gates.saveJson(deploymentPath, current, false);
     await gates.saveJson(
       `${deploymentPath}.cli.json`,
@@ -1122,26 +1266,16 @@ async function controlled(which: string) {
       issued.clear();
       const mintCount = mintRequests.length;
       const verifyInitial = await initialize();
-      assertCustody(verifyInitial, ["client"]);
+      assertCustody(verifyInitial, []);
       const fresh = mintRequests.slice(mintCount);
-      assert.equal(fresh.length, 1);
-      assert.equal(fresh[0]?.role, "client");
-      assert.deepEqual(fresh[0]?.grants[0]?.resources.actions, [
-        "tickets.mint",
-        "conversations.read",
-        "events.read",
-        "tasks.read",
-        "jobs.read",
-        "workspace.read",
-        "workspaces.read",
-      ]);
+      assert.equal(fresh.length, 0);
       await runPhase("a");
       await runPhase("b");
       await cleanup();
       const verified = await collect();
       assert.deepEqual(encoded(verified.devices), originalDataBytes);
       assert.equal(sideEffects, effectCount);
-      assert.equal(readonlyCalls, 2);
+      assert.equal(readonlyCalls, 0);
       assert.ok(verified.phases.every((phase) => phase.reference.runId === 201));
       assert.ok(Object.values(verified.devices.references).every((ref) => ref.runId === 101));
       assert.ok(

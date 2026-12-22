@@ -21,6 +21,8 @@ export interface LiveWorkspaceInput {
   deployment: Pick<DeploymentIdentity, "origin" | "deploymentId" | "publicConfigurationVersion">;
   /** Trusted scenario input; the nonce stays in Computer bytes, never a model prompt. */
   textCanary?: string;
+  existing?: { requestId: string; workspaceId: string };
+  releaseRevision?: { version: 2 | 5; label: "seed" | "workspace-atomicity" };
 }
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
@@ -31,6 +33,8 @@ export async function runLiveWorkspace({
   roles,
   deployment,
   textCanary,
+  existing,
+  releaseRevision,
 }: LiveWorkspaceInput): Promise<ScenarioEvidence> {
   assert.equal(roles.endpoint, deployment.origin);
   const module = (await import(
@@ -154,13 +158,23 @@ export async function runLiveWorkspace({
       body: undefined,
     });
     assert.equal(configuration.version, deployment.publicConfigurationVersion);
-    const create = { requestId: randomUUID(), config: { kind: "computer" as const } };
-    const initial = await roles.call({
-      operationId: "createWorkspace",
-      path: {},
-      query: {},
-      body: create,
-    });
+    const create = existing
+      ? { requestId: existing.requestId, config: { kind: "computer" as const } }
+      : { requestId: randomUUID(), config: { kind: "computer" as const } };
+    const initial = existing
+      ? await roles.call({
+          operationId: "describeWorkspace",
+          path: { workspaceId: existing.workspaceId },
+          query: {},
+          body: undefined,
+        })
+      : await roles.call({
+          operationId: "createWorkspace",
+          path: {},
+          query: {},
+          body: create,
+        });
+    if (existing) assert.equal(initial.workspaceId, existing.workspaceId);
     workspaceId = initial.workspaceId;
     assert.equal(initial.config.kind, "computer");
     const client = async (actions: string[]) => {
@@ -416,6 +430,7 @@ export async function runLiveWorkspace({
       "A reused commit identity with changed digest must conflict",
     );
     await readPublished();
+    assert.equal(typeof lease.fence, "string");
     result = {
       observation: {
         workspaceId,
@@ -428,6 +443,19 @@ export async function runLiveWorkspace({
         publicLeaseRenewals: renewals,
         originalRevision: initial.revision,
         publishedRevision: receipt.revision,
+        ...(releaseRevision
+          ? {
+              releaseRevision: {
+                ...releaseRevision,
+                revision: receipt.revision,
+                manifestHash,
+                bindingVersion: initial.bindingVersion,
+                workspaceId: initial.workspaceId,
+                fence: lease.fence,
+                receipt,
+              },
+            }
+          : {}),
         retainedReceiptRetriedAfterRelease: true,
         independentReaderReceiptMatches: true,
         writeOnlyReadStatus: 403,

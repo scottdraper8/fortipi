@@ -11,14 +11,18 @@ import {
   type ExecutionIdentity,
   type Job,
   type Manifest,
+  manifestDigest,
   type Protocol,
   type TicketReceipt,
 } from "../../packages/fortipi-contract/dist/index.js";
+import type { DeviceWorkspaceLedger } from "../../scripts/release-resource-identities.ts";
 import type { DeploymentIdentity } from "../../scripts/verify-release-gates.ts";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
   observeDeviceContinuation,
+  observeUnchangedReleaseLedger,
+  readOnlyReleaseSurface,
 } from "./device-observer.ts";
 import {
   type DeviceContinuityA,
@@ -26,9 +30,14 @@ import {
   type DeviceReadClient,
   deviceSeedBytes,
 } from "./live-device.ts";
+import type { RoleContext } from "./roles.ts";
 
 const hash = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const credential = (credentialId: string) => ({ credentialId, generation: 1, grantVersion: 1 });
+function required<T>(value: T | undefined): T {
+  assert.ok(value !== undefined);
+  return value;
+}
 function controlledHistory() {
   // Entirely controlled public-data/read-port fixture. It authenticates no
   // artifact/host/provider and never produces a GateReceipt or real deployment.
@@ -105,8 +114,8 @@ function controlledHistory() {
   }));
   const jobs = new Map<string, Job>();
   function phase(name: "a" | "b", index: number): DevicePhaseCompletion {
-    const base = workspaces[index]!,
-      workspace = workspaces[index + 1]!;
+    const base = required(workspaces[index]),
+      workspace = required(workspaces[index + 1]);
     const lease = {
       ownerKind: "job" as const,
       leaseId: `lease-${name}`,
@@ -185,6 +194,8 @@ function controlledHistory() {
       promptSha256: hash(`prompt-${name}`),
       jobId: `job-${name}`,
       executionId: `execution-${name}`,
+      commitId: receipt.commitId,
+      commitDigest: receipt.commitDigest,
       receiptSha256: hash(canonicalJson(receipt)),
       oldLease: lease,
       eventThrough: index + 1,
@@ -204,7 +215,7 @@ function controlledHistory() {
     conversationId: "conversation",
     executor: { executorId: "executor-a", generation: 1 },
     clientCredential: shared,
-    initialWorkspace: workspaces[0]!,
+    initialWorkspace: required(workspaces[0]),
     ...phase("a", 0),
     localRootSha256: hash("root-a"),
     retirementId: "retire-a",
@@ -226,7 +237,7 @@ function controlledHistory() {
       seed: {
         agentId: "agent",
         conversationId: "conversation",
-        workspace: workspaces[0]!,
+        workspace: required(workspaces[0]),
         a: a.executor,
         b: { executorId: "executor-b", generation: 1 },
       },
@@ -334,7 +345,7 @@ function controlledHistory() {
       events: async (_id, query) => {
         calls.push("event-read");
         const copy = structuredClone(events);
-        if (corruptPrefix) copy[0]!.eventId = "changed";
+        if (corruptPrefix) required(copy[0]).eventId = "changed";
         return {
           after: query.after ?? 0,
           nextAfter: 2,
@@ -360,7 +371,7 @@ function controlledHistory() {
     jobs: {
       get: async (jobId) => {
         calls.push("job-read");
-        const job = structuredClone(jobs.get(jobId)!);
+        const job = structuredClone(required(jobs.get(jobId)));
         if (foreignReceipt && job.state === "completed" && job.evidence.kind === "committed")
           job.evidence.receipt.workspaceId = "foreign-workspace";
         return job;
@@ -369,17 +380,19 @@ function controlledHistory() {
     workspaces: {
       get: async () => {
         calls.push("binding-read");
-        return workspaces[2]!.binding;
+        return required(workspaces[2]).binding;
       },
       manifest: async (_id, query) => {
         calls.push("manifest-read");
         const i = Number(query.revision.slice(1));
-        return { ...workspaces[i]!.binding, manifest: manifests[i]! };
+        return { ...required(workspaces[i]).binding, manifest: required(manifests[i]) };
       },
       read: async (_id, query) => {
         calls.push("byte-read");
         const i = Number(query.revision.slice(1)),
-          bytes = Buffer.from(payloads[i]![query.path as keyof ReturnType<typeof deviceSeedBytes>]);
+          bytes = Buffer.from(
+            required(payloads[i])[query.path as keyof ReturnType<typeof deviceSeedBytes>],
+          );
         if (corruptBytes) bytes[0] = (bytes[0] ?? 0) ^ 1;
         return bytes;
       },
@@ -400,7 +413,7 @@ function controlledHistory() {
   };
 }
 
-test("original device continuation uses a new read principal and rejects changed historical facts without repeating effects", async () => {
+test("original device continuation verifies retained facts without repeating effects", async () => {
   const fixture = controlledHistory(),
     before = canonicalJson(fixture.data);
   const invoke = () =>
@@ -483,13 +496,13 @@ test("original device continuation uses a new read principal and rejects changed
     if (fault === "candidate") data.references.a.candidateSha256 = hash("foreign-candidate");
     if (fault === "source") data.a.sourceCommit = "b".repeat(40);
     if (fault === "pending")
-      data.cleanup[0]!.receipt = {
+      required(data.cleanup[0]).receipt = {
         operationId: "pending",
         revocationId: "pending",
         state: "pending",
         pendingRecipients: [{ kind: "workspace", id: "workspace" }],
       };
-    if (fault === "unknown") data.cleanup[0]!.receipt = null as never;
+    if (fault === "unknown") required(data.cleanup[0]).receipt = null as never;
     const count = fixture.calls.length;
     await assert.rejects(() =>
       observeDeviceContinuation({
@@ -502,6 +515,300 @@ test("original device continuation uses a new read principal and rejects changed
     assert.equal(fixture.calls.length, count, "Invalid history/cleanup must block before reads");
   }
   assertDeviceEvidenceData(fixture.data, fixture.current);
+});
+
+test("verify-existing surface exposes only fixed reads and refuses every mutation locally", async () => {
+  const calls: string[] = [];
+  const roles = {
+    async call(input: { operationId: string }) {
+      calls.push(input.operationId);
+      return { ok: true };
+    },
+    async readWorkspaceFile() {
+      calls.push("readWorkspaceFile");
+      return new Uint8Array([1, 2, 3]);
+    },
+  } as unknown as RoleContext;
+  const surface = readOnlyReleaseSurface(roles);
+  for (const operation of [
+    "createAgent",
+    "configureAgent",
+    "createWorkspace",
+    "rebindWorkspace",
+    "acquireWorkspaceLease",
+    "beginUpload",
+    "putUploadChunk",
+    "commitUpload",
+    "transactWorkspace",
+    "mintCredential",
+    "revokeCredential",
+    "rotateCredential",
+    "mintConnectionTicket",
+    "createConversation",
+    "submitMessage",
+    "steerConversation",
+    "forkConversation",
+    "decideApproval",
+    "cancelTask",
+    "resumeTask",
+    "reconcileJob",
+    "abortUpload",
+    "releaseWorkspaceLease",
+    "revokeExecutor",
+    "createExport",
+  ])
+    await assert.rejects(surface.refuseMutation(operation), /mutating operation refused/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(
+    await surface.read("workspace", "revision", "notes.txt"),
+    new Uint8Array([1, 2, 3]),
+  );
+  assert.deepEqual(calls, ["readWorkspaceFile"]);
+});
+
+test("verify-existing freshly rereads every retained revision without exposing mutation operations", async () => {
+  const workspaceId = "retained-workspace";
+  const files = new Map<number, Uint8Array>();
+  const receipts = new Map<string, CommitReceipt>();
+  const jobs = new Map<string, Job>();
+  const events = new Map<string, DurableEvent[]>();
+  const revisions: DeviceWorkspaceLedger["revisions"] = [];
+  for (let version = 1; version <= 6; version++) {
+    const bytes = Buffer.from(`revision-${version}\n`);
+    files.set(version, bytes);
+    const revision = `r${version}`;
+    const manifest: Manifest = {
+      version: 1,
+      entries: [
+        { path: "notes.txt", type: "file", mode: 420, size: bytes.length, sha256: hash(bytes) },
+      ],
+    };
+    const manifestHash = await manifestDigest(manifest);
+    const row: DeviceWorkspaceLedger["revisions"][number] = {
+      version: version as 1 | 2 | 3 | 4 | 5 | 6,
+      label: ["create", "seed", "phase-a", "phase-b", "workspace-atomicity", "ordinary-tools"][
+        version - 1
+      ] as DeviceWorkspaceLedger["revisions"][number]["label"],
+      revision,
+      manifestHash,
+      bindingVersion: 1,
+      fence: version === 1 ? null : `fence-${version}`,
+      files: [{ path: "notes.txt", size: bytes.length, sha256: hash(bytes) }],
+    };
+    if (version > 1) {
+      const receipt: CommitReceipt = {
+        commitId: `commit-${version}`,
+        operationId: `operation-${version}`,
+        workspaceId,
+        commitDigest: hash(`commit-${version}`),
+        baseRevision: `r${version - 1}`,
+        revision,
+        manifestHash,
+        sourceFactId: `fact-${version}`,
+        committedAt: version,
+        providerKind: "computer",
+        storeRef: { stageId: `stage-${version}` },
+      };
+      receipts.set(receipt.commitId, receipt);
+      row.commitId = receipt.commitId;
+      row.commitDigest = receipt.commitDigest;
+      row.receiptSha256 = hash(canonicalJson(receipt));
+    }
+    if ([3, 4, 6].includes(version)) {
+      const conversationId = `conversation-${version}`;
+      const taskId = `task-${version}`;
+      const jobId = `job-${version}`;
+      const event: DurableEvent = {
+        protocolVersion: "1.0",
+        schemaVersion: "1.0.0",
+        deploymentId: "logical-control",
+        conversationId,
+        eventId: `event-${version}`,
+        timestamp: version,
+        eventSeq: 1,
+        durability: "durable",
+        type: "fixture.retained",
+        payload: { version },
+      };
+      events.set(conversationId, [event]);
+      const receipt = required(receipts.get(`commit-${version}`));
+      const lease = {
+        ownerKind: "job" as const,
+        leaseId: `lease-${version}`,
+        operationId: receipt.operationId,
+        credential: credential(`executor-${version}`),
+        registrationId: `registration-${version}`,
+        leaseVersion: 1,
+        workspaceId,
+        executorId: `executor-${version}`,
+        executorGeneration: 1,
+        fence: `fence-${version}`,
+        baseRevision: receipt.baseRevision,
+        expiresAt: 2000000000000,
+        jobId,
+      };
+      const execution: ExecutionIdentity = {
+        jobId,
+        executionId: `execution-${version}`,
+        operationDigest: hash(`operation-${version}`),
+        assignmentDigest: hash(`assignment-${version}`),
+        baseRevision: receipt.baseRevision,
+        target: { kind: "executor", executorId: `executor-${version}`, generation: 1 },
+        deadline: 2000000000000,
+        lease,
+      };
+      jobs.set(jobId, {
+        jobId,
+        agentId: "agent",
+        conversationId,
+        taskId,
+        operationDigest: execution.operationDigest,
+        workspaceId,
+        baseRevision: receipt.baseRevision,
+        state: "completed",
+        version: 1,
+        execution,
+        preparedResult: {
+          identity: execution,
+          sequence: 1,
+          state: "succeeded",
+          commitId: receipt.commitId,
+          manifestHash,
+          output: { tail: "", artifacts: [], truncated: false },
+          possibleExternalEffects: true,
+        },
+        evidence: { kind: "committed", receipt },
+      });
+      row.jobId = jobId;
+      row.executionId = execution.executionId;
+      row.taskId = taskId;
+      row.conversationId = conversationId;
+      row.eventThrough = 1;
+      row.eventPrefixSha256 = hash(canonicalJson([event]));
+    }
+    revisions.push(row);
+  }
+  const ledger: DeviceWorkspaceLedger = {
+    agentId: "agent",
+    workspaceId,
+    bindingVersion: 1,
+    revisions,
+    currentRevision: "r6",
+    currentFence: "fence-6",
+  };
+  const operations: string[] = [];
+  const roles = {
+    async call(input: {
+      operationId: string;
+      path: Record<string, string>;
+      query: Record<string, unknown>;
+    }) {
+      operations.push(input.operationId);
+      if (input.operationId === "describeWorkspace")
+        return {
+          workspaceId,
+          bindingVersion: 1,
+          config: { kind: "computer" },
+          revision: "r6",
+          manifestHash: required(revisions[5]).manifestHash,
+          availability: "available",
+        };
+      if (input.operationId === "getWorkspaceManifest") {
+        const version = Number(String(input.query.revision).slice(1));
+        const row = required(revisions[version - 1]);
+        return {
+          workspaceId,
+          revision: row.revision,
+          manifestHash: row.manifestHash,
+          manifest: {
+            version: 1,
+            entries: row.files.map((file) => ({ ...file, type: "file", mode: 420 })),
+          },
+        };
+      }
+      if (input.operationId === "getCommitReceipt") {
+        const commitId = required(input.path.commitId);
+        return required(receipts.get(commitId));
+      }
+      if (input.operationId === "describeTask") {
+        const taskId = required(input.path.id);
+        return {
+          taskId,
+          conversationId: `conversation-${taskId.split("-")[1]}`,
+          version: 1,
+          status: { state: "completed" },
+        };
+      }
+      if (input.operationId === "describeJob") return required(jobs.get(required(input.path.id)));
+      if (input.operationId === "getConversation") {
+        const conversationId = required(input.path.id);
+        return {
+          conversation: {
+            conversationId,
+            agentId: "agent",
+            title: "retained",
+            revision: "conversation-revision",
+            createdAt: 1,
+            taskState: { state: "completed" },
+          },
+          messages: [],
+          projectionRevision: "projection",
+          lastEventSeq: 1,
+          retainedFloor: 1,
+        };
+      }
+      if (input.operationId === "replayEvents") {
+        const retained = required(events.get(required(input.path.id)));
+        return {
+          after: input.query.after,
+          nextAfter: 1,
+          through: 1,
+          lastEventSeq: 1,
+          retainedFloor: 1,
+          hasMore: false,
+          events: retained,
+        };
+      }
+      throw new Error(`Unexpected read operation: ${input.operationId}`);
+    },
+    async readWorkspaceFile(_workspaceId: string, revision: string) {
+      operations.push("readWorkspaceFile");
+      return required(files.get(Number(revision.slice(1))));
+    },
+  } as unknown as RoleContext;
+  const observation = await observeUnchangedReleaseLedger({ roles, ledger });
+  assert.equal(observation.retainedRevisions, 6);
+  assert.equal(observation.freshReceipts, 5);
+  assert.deepEqual(
+    observation.freshJobs.map((row) => row.version),
+    [3, 4, 6],
+  );
+  assert.equal(operations.filter((operation) => operation === "getWorkspaceManifest").length, 6);
+  assert.equal(operations.filter((operation) => operation === "readWorkspaceFile").length, 6);
+  assert.equal(operations.filter((operation) => operation === "getCommitReceipt").length, 5);
+  assert.equal(operations.filter((operation) => operation === "describeJob").length, 3);
+  assert.equal(operations.filter((operation) => operation === "describeTask").length, 3);
+  assert.equal(operations.filter((operation) => operation === "replayEvents").length, 3);
+  assert.ok(
+    operations.every((operation) =>
+      [
+        "describeWorkspace",
+        "getWorkspaceManifest",
+        "readWorkspaceFile",
+        "getCommitReceipt",
+        "describeTask",
+        "describeJob",
+        "getConversation",
+        "replayEvents",
+      ].includes(operation),
+    ),
+  );
+  const spliced = required(receipts.get("commit-6"));
+  spliced.baseRevision = "r1";
+  await assert.rejects(
+    observeUnchangedReleaseLedger({ roles, ledger }),
+    /Expected values to be strictly equal/,
+  );
 });
 
 test("device jobs projection permits only bound metadata pages and rejects archive capability or another attempt", async () => {

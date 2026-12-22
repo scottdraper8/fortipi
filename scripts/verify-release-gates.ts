@@ -1917,9 +1917,15 @@ export async function dispatchEnvironment(): Promise<void> {
   assert.match(string(process.env.RELEASE_SCOPE), /^[a-z0-9][a-z0-9._-]*$/);
   const operation = string(process.env.OPERATION);
   assert.ok(["candidate", "publish", "deploy", "verify"].includes(operation));
+  const { releaseOperationConfirmation } = await import("./live-infrastructure-identity.ts");
   assert.equal(
     process.env.CONFIRM,
-    `${operation} v${process.env.RELEASE_VERSION} ${source} ${process.env.RELEASE_SCOPE}`,
+    releaseOperationConfirmation(
+      operation,
+      `v${process.env.RELEASE_VERSION}`,
+      source,
+      string(process.env.RELEASE_SCOPE),
+    ),
   );
   if (operation !== "candidate")
     assert.notEqual(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types as utilTypes } from "node:util";
@@ -17,6 +17,7 @@ import {
   type DurableEvent,
   errorStatuses,
   type Job,
+  type Manifest,
   type MessageSubmit,
   manifestDigest,
   type OperationRequest,
@@ -71,7 +72,21 @@ import {
 } from "./live-device-custody.ts";
 import { findReference, initial } from "./live-device-evidence.ts";
 import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
+import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
 import { childEnvironment, execute } from "./prepare-release.ts";
+import {
+  type AuthenticatedLiveClaim,
+  assertSelectionWorkspaceLedger,
+  freeRetainedVersions,
+  type ReleaseCaller,
+  type ReviewedModel,
+  readOnlyReleaseCaller,
+  releaseAgentCreateBody,
+  releaseWorkspaceRequestId,
+  runSelectionResourceSetup,
+  type SelectionWorkspaceLedger,
+  stableReleaseAgentRequestId,
+} from "./release-resource-identities.ts";
 import {
   type ArtifactReference,
   assertDeployment,
@@ -100,19 +115,7 @@ const roleNames = [
   "peer-b",
   ...selectionCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
 ] as const;
-const releaseResourceDomains = {
-  agent: "fortipi.release.agent.v1",
-  workspace: "fortipi.release.workspace.v1",
-} as const;
-function releaseResourceRequestId(
-  candidateSha256: string,
-  resource: keyof typeof releaseResourceDomains,
-) {
-  assert.match(candidateSha256, /^[a-f0-9]{64}$/);
-  const digest = sha256(`${releaseResourceDomains[resource]}\0${candidateSha256}`),
-    variant = ((Number.parseInt(digest.charAt(16), 16) & 0x3) | 0x8).toString(16);
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-}
+
 const ajv = new Ajv2020({ strict: true, validateFormats: false });
 for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
@@ -180,8 +183,8 @@ const selectionSetupStages = [
   "list-models",
   "select-model",
   "create-agent",
-  "create-conversations",
   "create-workspace",
+  "create-conversations",
   "prepare-writer",
   "register-executors",
   "exercise-routing",
@@ -384,6 +387,7 @@ export interface SelectionOwnership {
     executorIds: [string, string];
     agentRequestId: string;
     workspaceRequestId: string;
+    reviewedModel?: ReviewedModel;
     conversationRequestIds: Record<SelectionCase, string>;
     agentId?: string;
     workspaceId?: string;
@@ -535,8 +539,45 @@ export interface SelectionEvidence {
   phases: { phase: "a" | "b" | "f"; target: TargetDescriptor; deployment: DeploymentIdentity }[];
   cases: SelectionCaseProof[];
   cleanup: SelectionCleanup;
+  cutover: CutoverReceipt;
+  resources?: {
+    agentRequestId: typeof stableReleaseAgentRequestId;
+    agentName: "selection-acceptance";
+    model: ReviewedModel;
+    agentId: string;
+    workspaceRequestId: string;
+    workspaceId: string;
+    retention: SelectionWorkspaceLedger;
+  };
   original?: { initial: ArtifactReference; cleanup: ArtifactReference };
 }
+function selectionRetentionRevision(
+  version: 2 | 3 | 4 | 5 | 6,
+  label: "seed" | "preferred-a" | "preferred-b" | "override-a" | "stale-revision",
+  workspace: RecoveryWorkspaceCanary,
+  receipt: CommitReceipt,
+): SelectionWorkspaceLedger["revisions"][number] {
+  assert.equal(receipt.workspaceId, workspace.binding.workspaceId);
+  assert.equal(receipt.revision, workspace.binding.revision);
+  assert.equal(receipt.manifestHash, workspace.binding.manifestHash);
+  return {
+    version,
+    label,
+    revision: receipt.revision,
+    manifestHash: receipt.manifestHash,
+    bindingVersion: workspace.binding.bindingVersion,
+    baseRevision: receipt.baseRevision,
+    commitId: receipt.commitId,
+    commitDigest: receipt.commitDigest,
+    receiptSha256: sha256(canonicalJson(receipt)),
+  };
+}
+
+export async function assertFreshSelectionWorkspace(binding: WorkspaceBinding, manifest: Manifest) {
+  assert.deepEqual(manifest.entries, []);
+  assert.equal(await manifestDigest(manifest), binding.manifestHash);
+}
+
 export interface SelectionAcceptanceData {
   history: SelectionEvidence;
   observation: {
@@ -549,18 +590,20 @@ export interface SelectionAcceptanceData {
   observedDeployment: DeploymentIdentity;
   initial: ArtifactReference;
   cleanup: ArtifactReference;
+  /** Authenticated original live claim sidecar consumed by verify-existing. */
+  originalLiveClaims?: AuthenticatedLiveClaim[];
+  /** Retained device revision ledger. Verify-existing fresh-reads it and must not infer missing rows. */
+  releaseLedger?: unknown;
 }
 export function assertSelectionAcceptanceData(
   value: unknown,
   current: DeploymentIdentity,
 ): asserts value is SelectionAcceptanceData {
-  const data = rawObject(value, [
-    "history",
-    "observation",
-    "observedDeployment",
-    "initial",
-    "cleanup",
-  ]);
+  const data = rawObject(
+    value,
+    ["history", "observation", "observedDeployment", "initial", "cleanup"],
+    ["originalLiveClaims", "releaseLedger"],
+  );
   assertSelectionEvidence(data.history, current);
   assertDeployment(data.observedDeployment);
   const observation = rawObject(data.observation, [
@@ -650,6 +693,7 @@ export function assertSelectionOwnership(value: unknown): asserts value is Selec
       "setupFailure",
       "setupObservation",
       "cleanupIntentAt",
+      "reviewedModel",
     ],
   );
   assertTarget(body.reviewedTarget);
@@ -1261,14 +1305,16 @@ export async function cleanupSelectionResources(input: {
       control: ControlReceipt | undefined;
     let state: "complete" | "unknown" = "unknown";
     try {
-      assert.ok(admission.state === "known" && admission.receipt);
+      assert.equal(admission.state, "known");
+      const receipt = admission.receipt;
+      assert.ok(receipt);
       // Recorded terminal public Tasks are immutable closure, not new reads.
       // Every accepted task lacking that observation is visited before any job
       // lookup, including interruption before approval/job discovery.
       if (!task || !["completed", "cancelled", "failed"].includes(task.status.state)) {
         task = await input.roles.call({
           operationId: "describeTask",
-          path: { id: admission.receipt.taskId },
+          path: { id: receipt.taskId },
           query: {},
           body: undefined,
         });
@@ -1276,7 +1322,7 @@ export async function cleanupSelectionResources(input: {
         if (!["completed", "cancelled", "failed"].includes(task.status.state)) {
           control = await input.roles.call({
             operationId: "cancelTask",
-            path: { id: admission.receipt.taskId },
+            path: { id: receipt.taskId },
             query: {},
             body: { requestId: admission.cancelRequestId },
           });
@@ -1290,7 +1336,7 @@ export async function cleanupSelectionResources(input: {
             () =>
               input.roles.call({
                 operationId: "describeTask",
-                path: { id: admission.receipt!.taskId },
+                path: { id: receipt.taskId },
                 query: {},
                 body: undefined,
               }),
@@ -1300,7 +1346,7 @@ export async function cleanupSelectionResources(input: {
         }
       }
       wire("Task", task);
-      assert.equal(task.taskId, admission.receipt.taskId);
+      assert.equal(task.taskId, receipt.taskId);
       assert.equal(task.conversationId, admission.conversationId);
       assert.ok(["completed", "cancelled", "failed"].includes(task.status.state));
       state = "complete";
@@ -1363,7 +1409,8 @@ export async function cleanupSelectionResources(input: {
     result.jobs.push({ jobId: job.jobId, state });
   }
   for (const [index, row] of body.executorRevocations.entries()) {
-    const issued = body.roles.find((r) => r.name === (index === 0 ? "peer-a" : "peer-b"))!;
+    const issued = body.roles.find((r) => r.name === (index === 0 ? "peer-a" : "peer-b"));
+    assert.ok(issued);
     if (issued.issuance === "not-attempted") {
       result.executors.push({ target: row.target, state: "not-issued" });
       continue;
@@ -1408,13 +1455,14 @@ export async function cleanupSelectionResources(input: {
       result.roles.push({ name: row.name, state: "unknown" });
       continue;
     }
+    const credential = row.credential;
     let receipt: unknown;
     try {
       const request: OperationRequest<"revokeCredential"> = {
           operationId: "revokeCredential",
-          path: { id: row.credential!.credentialId },
+          path: { id: credential.credentialId },
           query: {},
-          body: { requestId: row.revokeRequestId, expectedGeneration: row.credential!.generation },
+          body: { requestId: row.revokeRequestId, expectedGeneration: credential.generation },
         },
         revoke = () =>
           cleanupOperationWithRetry(
@@ -1758,8 +1806,8 @@ export function createSelectionOwnership(
       reviewedTarget: structuredClone(state.target),
       reviewedTargetSha256: sha256(canonicalJson(state.target)),
       executorIds: ids,
-      agentRequestId: releaseResourceRequestId(state.loaded.hash, "agent"),
-      workspaceRequestId: releaseResourceRequestId(state.loaded.hash, "workspace"),
+      agentRequestId: stableReleaseAgentRequestId,
+      workspaceRequestId: releaseWorkspaceRequestId(state.loaded.hash, "workspace"),
       conversationRequestIds: Object.fromEntries(
         selectionCases.map((name) => [name, randomUUID()]),
       ) as Record<SelectionCase, string>,
@@ -1906,6 +1954,7 @@ export async function operateSelection(input: {
       input.confirmation,
       input.proofsPath,
       input.previous,
+      { directory: dirname(input.out), phase: "sole" },
     );
     if (state.context.operation === "verify") {
       assert.ok(input.previous);
@@ -2012,10 +2061,7 @@ export async function operateSelection(input: {
     const history = await originalSelection(state.loaded, input.proofsPath, current);
     owned.body.issuanceDeployment = current;
     owned.body.executorIds = history.executorIds;
-    owned.body.executorRevocations = history.executorIds.map((executorId) => ({
-      target: { kind: "executor", executorId, generation: 1 },
-      requestId: randomUUID(),
-    }));
+    owned.body.executorRevocations = [];
     owned.body.agentId = history.cases[0]!.agentId;
     owned.body.workspaceId = history.cases[0]!.before.binding.workspaceId;
     owned.body.conversations = Object.fromEntries(
@@ -2025,12 +2071,8 @@ export async function operateSelection(input: {
     let observation: unknown, primaryFailure: { error: unknown } | undefined;
     await setSetupStage("verify-selection");
     try {
-      observation = await verifyExistingSelection(
-        state.installed,
-        journal,
-        current,
-        history,
-        (name, step) => markSetupProgress("verify-selection", name, step),
+      observation = await verifyExistingSelectionReadOnly(roles, current, history, (name, step) =>
+        markSetupProgress("verify-selection", name, step),
       );
     } catch (error) {
       primaryFailure = { error };
@@ -2127,8 +2169,10 @@ export async function operateSelection(input: {
     return;
   }
   const peers: NativePeer[] = [],
-    cases: SelectionCaseProof[] = [];
+    cases: SelectionCaseProof[] = [],
+    retainedRevisions: SelectionWorkspaceLedger["revisions"] = [];
   let observation: unknown;
+  let resourceEvidence: NonNullable<SelectionEvidence["resources"]> | undefined;
   async function rollout(phase: "a" | "b" | "f") {
     const target =
       phase === "f"
@@ -2149,7 +2193,15 @@ export async function operateSelection(input: {
     owned.body.phases.push(record);
     await journal.save();
     const out = phase === "f" ? input.out : resolve(input.directory, `${phase}-deployment.json`);
-    await operateDeployment("deploy", installationPath, out, input.confirmation, input.proofsPath);
+    await operateDeployment(
+      "deploy",
+      installationPath,
+      out,
+      input.confirmation,
+      input.proofsPath,
+      undefined,
+      { directory: input.directory, phase },
+    );
     const deployment = await readJson(out);
     assertDeployment(deployment);
     record.deployment = deployment;
@@ -2204,15 +2256,58 @@ export async function operateSelection(input: {
     }
     await setSetupStage("select-model");
     assert.ok(model, failure);
-    await setSetupStage("create-agent");
-    const agent = await roles.call({
-      operationId: "createAgent",
-      path: {},
-      query: {},
-      body: { requestId: owned.body.agentRequestId, name: "selection-acceptance", model },
+    const reviewed = { providerId: model.providerId, modelId: model.modelId };
+    assert.deepEqual(releaseAgentCreateBody(reviewed).model, reviewed);
+    const prepared = await runSelectionResourceSetup({
+      candidateSha256: state.loaded.hash,
+      model: reviewed,
+      roles: { call: (input) => roles.call(input as never) },
+      persisted: { agentId: owned.body.agentId, workspaceId: owned.body.workspaceId },
+      onStage: async (stage) => {
+        if (stage === "create-agent") owned.body.reviewedModel = reviewed;
+        await setSetupStage(stage);
+      },
+      persist: async (snapshot) => {
+        owned.body.agentId = snapshot.agentId;
+        owned.body.workspaceId = snapshot.workspaceId;
+        owned.body.reviewedModel = snapshot.model;
+        await journal.save();
+      },
     });
-    owned.body.agentId = agent.agentId;
-    await journal.save();
+    const agent = { agentId: prepared.agentId };
+    wire("WorkspaceBinding", prepared.created);
+    const createdBinding = prepared.created as WorkspaceBinding;
+    const binding = await roles.call({
+      operationId: "describeWorkspace",
+      path: { workspaceId: prepared.workspaceId },
+      query: {},
+      body: undefined,
+    });
+    assert.equal(binding.workspaceId, prepared.workspaceId);
+    assert.equal(binding.config.kind, "computer");
+    assert.deepEqual(binding, createdBinding);
+    const initialManifest = await roles.call({
+      operationId: "getWorkspaceManifest",
+      path: { workspaceId: binding.workspaceId },
+      query: { revision: binding.revision },
+      body: undefined,
+    });
+    wire("ManifestResponse", initialManifest);
+    assert.equal(initialManifest.workspaceId, binding.workspaceId);
+    assert.equal(initialManifest.revision, binding.revision);
+    assert.equal(initialManifest.manifestHash, binding.manifestHash);
+    await assertFreshSelectionWorkspace(binding, initialManifest.manifest);
+    retainedRevisions.push({
+      version: 1,
+      label: "create",
+      revision: binding.revision,
+      manifestHash: binding.manifestHash,
+      bindingVersion: binding.bindingVersion,
+      baseRevision: null,
+      commitId: null,
+      commitDigest: null,
+      receiptSha256: null,
+    });
     await setSetupStage("create-conversations");
     for (const name of selectionCases) {
       const conversation = await createConversationWithRetry(
@@ -2238,21 +2333,6 @@ export async function operateSelection(input: {
       owned.body.conversations[name] = conversation.conversationId;
       await journal.save();
     }
-    await setSetupStage("create-workspace");
-    const createdBinding = await roles.call({
-      operationId: "createWorkspace",
-      path: {},
-      query: {},
-      body: { requestId: owned.body.workspaceRequestId, config: { kind: "computer" } },
-    });
-    const binding = await roles.call({
-      operationId: "describeWorkspace",
-      path: { workspaceId: createdBinding.workspaceId },
-      query: {},
-      body: undefined,
-    });
-    owned.body.workspaceId = binding.workspaceId;
-    await journal.save();
     await setSetupStage("prepare-writer");
     const writerScope = {
       ...emptySelectionScope(),
@@ -2261,9 +2341,14 @@ export async function operateSelection(input: {
     };
     const writerRole = await scopedRole(journal, "writer", writerScope),
       writer = await installedClient(state.installed, roles.endpoint, writerRole.token);
-    let workspace = (
-      await publishNotes(journal, writer, binding, Buffer.from(`selection-input:${randomUUID()}\n`))
-    ).workspace;
+    const seeded = await publishNotes(
+      journal,
+      writer,
+      binding,
+      Buffer.from(`selection-input:${randomUUID()}\n`),
+    );
+    let workspace = seeded.workspace;
+    retainedRevisions.push(selectionRetentionRevision(2, "seed", seeded.workspace, seeded.receipt));
     const logical = (await writer.negotiate()).deploymentId;
     await setSetupStage("register-executors");
     for (const [index, executorId] of owned.body.executorIds.entries()) {
@@ -2321,6 +2406,27 @@ export async function operateSelection(input: {
       });
       cases.push(proof);
       workspace = proof.after;
+      const receipt =
+        proof.receipt ??
+        (proof.intervention?.kind === "revision" ? proof.intervention.receipt : undefined);
+      if (receipt) {
+        if (
+          name !== "preferred-a" &&
+          name !== "preferred-b" &&
+          name !== "override-a" &&
+          name !== "stale-revision"
+        )
+          throw new Error(failure);
+        const version = {
+          "preferred-a": 3,
+          "preferred-b": 4,
+          "override-a": 5,
+          "stale-revision": 6,
+        } as const;
+        retainedRevisions.push(
+          selectionRetentionRevision(version[name], name, proof.after, receipt),
+        );
+      }
     }
     await perform("preferred-a", a.configuration);
     markSetupProgress("exercise-routing", "preferred-a", "settle-peers");
@@ -2337,6 +2443,22 @@ export async function operateSelection(input: {
     await perform("stale-revision", b.configuration);
     await perform("expired-grant", b.configuration);
     await perform("stale-executor", b.configuration);
+    assert.ok(owned.body.reviewedModel && owned.body.agentId && owned.body.workspaceId);
+    resourceEvidence = {
+      agentRequestId: stableReleaseAgentRequestId,
+      agentName: "selection-acceptance",
+      model: owned.body.reviewedModel,
+      agentId: owned.body.agentId,
+      workspaceRequestId: owned.body.workspaceRequestId,
+      workspaceId: owned.body.workspaceId,
+      retention: {
+        workspaceId: owned.body.workspaceId,
+        retainedLimit: freeRetainedVersions,
+        revisions: retainedRevisions,
+        currentRevision: workspace.binding.revision,
+      },
+    };
+    assertSelectionWorkspaceLedger(resourceEvidence.retention);
     markSetupProgress("exercise-routing", "stale-executor", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     await setSetupStage("phase-f-rollout");
@@ -2346,7 +2468,7 @@ export async function operateSelection(input: {
       state.installed,
       journal,
       f.deployment,
-      { cases },
+      { cases, resources: resourceEvidence },
       (name, step) => markSetupProgress("verify-selection", name, step),
     );
   } catch (error) {
@@ -2422,6 +2544,19 @@ export async function operateSelection(input: {
     await setSetupStage("finalize");
     const current = owned.body.phases[2]?.deployment;
     assert.ok(current);
+    const cutover = await readJson(resolve(input.directory, "cutover-receipt.json"));
+    assertCutoverReceipt(cutover, {
+      sourceCommit: owned.sourceCommit,
+      candidateSha256: owned.candidateSha256,
+      scope: owned.scope,
+      workerName: current.workerName,
+      backend: current.backend,
+    });
+    const reviewedModel = owned.body.reviewedModel;
+    const agentId = owned.body.agentId;
+    const workspaceId = owned.body.workspaceId;
+    assert.ok(reviewedModel && agentId && workspaceId && resourceEvidence);
+    assert.equal(owned.body.agentRequestId, stableReleaseAgentRequestId);
     const evidence: SelectionEvidence = {
       schemaVersion: 1,
       mode: "performed",
@@ -2435,6 +2570,8 @@ export async function operateSelection(input: {
       }),
       cases,
       cleanup: owned.body.cleanup!,
+      cutover,
+      resources: resourceEvidence,
     };
     assertSelectionEvidence(evidence, current);
     roles.assertSanitized(evidence, journal.tokens);
@@ -2464,11 +2601,185 @@ export async function operateSelection(input: {
   }
 }
 
+async function verifySelectionRetention(roles: ReleaseCaller, ledger: SelectionWorkspaceLedger) {
+  assertSelectionWorkspaceLedger(ledger);
+  for (const row of ledger.revisions) {
+    const saved = (await roles.call({
+      operationId: "getWorkspaceManifest",
+      path: { workspaceId: ledger.workspaceId },
+      query: { revision: row.revision },
+      body: undefined,
+    })) as OperationValue<"getWorkspaceManifest">;
+    wire("ManifestResponse", saved);
+    assert.equal(saved.workspaceId, ledger.workspaceId);
+    assert.equal(saved.revision, row.revision);
+    assert.equal(saved.manifestHash, row.manifestHash);
+    assert.equal(await manifestDigest(saved.manifest), row.manifestHash);
+    if (row.commitId && row.commitDigest && row.receiptSha256) {
+      const receipt = (await roles.call({
+        operationId: "getCommitReceipt",
+        path: { workspaceId: ledger.workspaceId, commitId: row.commitId },
+        query: { commitDigest: row.commitDigest },
+        body: undefined,
+      })) as CommitReceipt;
+      wire("CommitReceipt", receipt);
+      assert.equal(sha256(canonicalJson(receipt)), row.receiptSha256);
+      assert.equal(receipt.baseRevision, row.baseRevision);
+      assert.equal(receipt.revision, row.revision);
+      assert.equal(receipt.manifestHash, row.manifestHash);
+    }
+  }
+}
+
+export async function verifyExistingSelectionReadOnly(
+  roles: RoleContext,
+  current: DeploymentIdentity,
+  evidence: SelectionEvidence,
+  progress: (name: SelectionCase, step: SelectionSetupStep) => void = () => {},
+) {
+  const reader = readOnlyReleaseCaller({ call: (input) => roles.call(input as never) });
+  await awaitPhaseConfiguration(
+    current,
+    async () =>
+      (await reader.call({
+        operationId: "getConfiguration",
+        path: {},
+        query: {},
+        body: undefined,
+      })) as Configuration,
+  );
+  const observations: unknown[] = [];
+  const readWorkspace = async (workspace: RecoveryWorkspaceCanary) => {
+    const selected = (await reader.call({
+      operationId: "getWorkspaceManifest",
+      path: { workspaceId: workspace.binding.workspaceId },
+      query: { revision: workspace.binding.revision },
+      body: undefined,
+    })) as OperationValue<"getWorkspaceManifest">;
+    wire("ManifestResponse", selected);
+    assert.equal(selected.workspaceId, workspace.binding.workspaceId);
+    assert.equal(selected.revision, workspace.binding.revision);
+    assert.equal(selected.manifestHash, workspace.binding.manifestHash);
+    assert.equal(await manifestDigest(selected.manifest), workspace.binding.manifestHash);
+    assert.deepEqual(
+      selected.manifest.entries,
+      workspace.files.map((file) => ({ type: "file", mode: 420, ...file })),
+    );
+    for (const file of workspace.files) {
+      const bytes = await roles.readWorkspaceFile(
+        workspace.binding.workspaceId,
+        workspace.binding.revision,
+        file.path,
+      );
+      assert.equal(bytes.byteLength, file.size);
+      assert.equal(sha256(bytes), file.sha256);
+    }
+  };
+  for (const proof of evidence.cases) {
+    progress(proof.name, "verify-task");
+    const task = (await reader.call({
+      operationId: "describeTask",
+      path: { id: proof.admission.taskId },
+      query: {},
+      body: undefined,
+    })) as Task;
+    wire("Task", task);
+    assert.deepEqual(task, proof.task);
+    const conversation = (await reader.call({
+      operationId: "getConversation",
+      path: { id: proof.conversationId },
+      query: {},
+      body: undefined,
+    })) as OperationValue<"getConversation">;
+    assert.equal(conversation.conversation.conversationId, proof.conversationId);
+    assert.equal(conversation.conversation.agentId, proof.agentId);
+    progress(proof.name, "verify-workspace");
+    await readWorkspace(proof.before);
+    await readWorkspace(proof.after);
+    if (proof.job) {
+      const job = (await reader.call({
+        operationId: "describeJob",
+        path: { id: proof.job.jobId },
+        query: {},
+        body: undefined,
+      })) as Job;
+      wire("Job", job);
+      assert.deepEqual(job, proof.job);
+      assert.ok(proof.receipt);
+      const receipt = (await reader.call({
+        operationId: "getCommitReceipt",
+        path: {
+          workspaceId: proof.receipt.workspaceId,
+          commitId: proof.receipt.commitId,
+        },
+        query: { commitDigest: proof.receipt.commitDigest },
+        body: undefined,
+      })) as CommitReceipt;
+      wire("CommitReceipt", receipt);
+      assert.deepEqual(receipt, proof.receipt);
+    }
+    const through = Math.max(
+      ...proof.events.map((event) => event.eventSeq),
+      proof.admission.eventSeq,
+      proof.admittedEventSeq,
+    );
+    let after = 0;
+    const events: DurableEvent[] = [];
+    while (after < through) {
+      const page = (await reader.call({
+        operationId: "replayEvents",
+        path: { id: proof.conversationId },
+        query: { after },
+        body: undefined,
+      })) as OperationValue<"replayEvents">;
+      assert.ok(page.retainedFloor <= 1);
+      const previous = after;
+      for (const event of page.events.filter((event) => event.eventSeq <= through)) {
+        assert.equal(event.eventSeq, after + 1);
+        after = event.eventSeq;
+        events.push(event);
+      }
+      assert.ok(after > previous && (after >= through || page.hasMore));
+    }
+    for (const event of proof.events)
+      assert.deepEqual(
+        events.find((currentEvent) => currentEvent.eventSeq === event.eventSeq),
+        event,
+      );
+    observations.push({
+      name: proof.name,
+      conversationId: proof.conversationId,
+      taskId: task.taskId,
+      before: proof.before.files,
+      after: proof.after.files,
+      ...(proof.job ? { jobId: proof.job.jobId } : { refusal: proof.expected.refusal }),
+    });
+  }
+  assert.ok(evidence.resources);
+  await verifySelectionRetention(reader, evidence.resources.retention);
+  const last = evidence.cases.at(-1);
+  assert.ok(last);
+  const binding = await reader.call({
+    operationId: "describeWorkspace",
+    path: { workspaceId: last.after.binding.workspaceId },
+    query: {},
+    body: undefined,
+  });
+  assert.deepEqual(binding, last.after.binding);
+  return {
+    providerDeploymentId: current.deploymentId,
+    workerVersionId: current.workerVersionId,
+    casesSha256: sha256(canonicalJson(evidence.cases)),
+    checkedAt: new Date().toISOString(),
+    cases: observations,
+  };
+}
+
 export async function verifyExistingSelection(
   installed: Installed,
   journal: SelectionJournal,
   current: DeploymentIdentity,
-  evidence: Pick<SelectionEvidence, "cases">,
+  evidence: Pick<SelectionEvidence, "cases"> & { resources?: SelectionEvidence["resources"] },
   progress: (name: SelectionCase, step: SelectionSetupStep) => void = () => {},
 ) {
   const request = deviceReadRequests(),
@@ -2578,6 +2889,11 @@ export async function verifyExistingSelection(
       exportCredential: exportRole.credential,
     });
   }
+  if (evidence.resources)
+    await verifySelectionRetention(
+      { call: (input) => journal.roles.call(input as never) },
+      evidence.resources.retention,
+    );
   const last = evidence.cases.at(-1)!;
   progress(last.name, "verify-final-workspace");
   const binding = await journal.roles.call({
@@ -2748,7 +3064,7 @@ export async function authenticateSelectionEvidence(input: {
       assert.deepEqual(object(row.receipt).pendingRecipients, []);
     }
   }
-  assert.equal(result.executors.length, 2);
+  assert.equal(result.executors.length, context.operation === "deploy" ? 2 : 0);
   assert.equal(result.admissions.length, owned.body.admissions.length);
   for (const [index, row] of result.admissions.entries()) {
     const saved = owned.body.admissions[index];
@@ -2771,14 +3087,19 @@ export async function authenticateSelectionEvidence(input: {
       .map(object)
       .find((c) => c.name === original.name);
     assert.ok(fresh);
-    assert.deepEqual(
-      fresh.credential,
-      result.roles.find((row) => row.name === `${original.name}-client`)?.credential,
-    );
-    assert.deepEqual(
-      fresh.exportCredential,
-      result.roles.find((row) => row.name === `${original.name}-export`)?.credential,
-    );
+    if (context.operation === "deploy") {
+      assert.deepEqual(
+        fresh.credential,
+        result.roles.find((row) => row.name === `${original.name}-client`)?.credential,
+      );
+      assert.deepEqual(
+        fresh.exportCredential,
+        result.roles.find((row) => row.name === `${original.name}-export`)?.credential,
+      );
+    } else {
+      assert.equal(fresh.credential, undefined);
+      assert.equal(fresh.exportCredential, undefined);
+    }
   }
   assert.ok(
     result.roles.every((role) => role.state !== "unknown") &&
@@ -2916,11 +3237,37 @@ export function assertSelectionEvidence(
       "phases",
       "cases",
       "cleanup",
+      "cutover",
     ],
-    ["original"],
+    ["original", "resources"],
   );
   assert.equal(v.schemaVersion, 1);
   assert.equal(v.mode, "performed");
+  if (v.resources !== undefined) {
+    const resources = rawObject(v.resources, [
+      "agentRequestId",
+      "agentName",
+      "model",
+      "agentId",
+      "workspaceRequestId",
+      "workspaceId",
+      "retention",
+    ]);
+    assert.equal(resources.agentRequestId, stableReleaseAgentRequestId);
+    assert.equal(resources.agentName, "selection-acceptance");
+    assert.equal(
+      resources.workspaceRequestId,
+      releaseWorkspaceRequestId(current.candidateSha256, "workspace"),
+    );
+    const reviewed = rawObject(resources.model, ["providerId", "modelId"]);
+    assert.equal(typeof reviewed.providerId, "string");
+    assert.equal(typeof reviewed.modelId, "string");
+    assert.match(String(resources.agentId), /^[A-Za-z0-9_-]{1,128}$/);
+    assert.match(String(resources.workspaceId), /^[A-Za-z0-9_-]{1,128}$/);
+    const retention = resources.retention as SelectionWorkspaceLedger;
+    assertSelectionWorkspaceLedger(retention);
+    assert.equal(retention.workspaceId, resources.workspaceId);
+  }
   assert.equal(v.sourceCommit, current.sourceCommit);
   assert.equal(v.candidateSha256, current.candidateSha256);
   assertTarget(v.reviewedTarget);
@@ -2958,6 +3305,25 @@ export function assertSelectionEvidence(
   }
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.workerVersionId)).size, 3);
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.deploymentId)).size, 3);
+  assertCutoverReceipt(evidence.cutover, {
+    sourceCommit: current.sourceCommit,
+    candidateSha256: current.candidateSha256,
+    workerName: current.workerName,
+    backend: current.backend,
+  });
+  assert.equal(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[0]?.deployment.workerVersionId,
+  );
+  assert.equal(evidence.cutover.after.deploymentId, evidence.phases[0]?.deployment.deploymentId);
+  assert.notEqual(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[1]?.deployment.workerVersionId,
+  );
+  assert.notEqual(
+    evidence.cutover.after.workerVersionId,
+    evidence.phases[2]?.deployment.workerVersionId,
+  );
   const final = evidence.phases[2]!.deployment;
   for (const key of ["configSha256", "runtimeConfigSha256"] as const)
     assert.equal(final[key], current[key]);
@@ -3063,6 +3429,35 @@ export function assertSelectionEvidence(
       assert.equal(proof.nativeWrite.size, proof.after.files[0]?.size);
       assert.equal(proof.nativeWrite.sha256, proof.after.files[0]?.sha256);
     } else assert.ok(proof.intervention && proof.expected.refusal);
+  }
+  if (evidence.resources) {
+    const ledger = evidence.resources.retention;
+    for (const proof of evidence.cases) {
+      assert.equal(proof.agentId, evidence.resources.agentId);
+      assert.equal(proof.before.binding.workspaceId, evidence.resources.workspaceId);
+      assert.equal(proof.after.binding.workspaceId, evidence.resources.workspaceId);
+    }
+    const committed = evidence.cases
+      .map((proof) => ({
+        proof,
+        receipt:
+          proof.receipt ??
+          (proof.intervention?.kind === "revision" ? proof.intervention.receipt : undefined),
+      }))
+      .filter((row): row is { proof: SelectionCaseProof; receipt: CommitReceipt } => !!row.receipt);
+    assert.equal(committed.length, 4);
+    for (const [index, { proof, receipt }] of committed.entries()) {
+      const row = ledger.revisions[index + 2];
+      assert.ok(row);
+      assert.equal(row.label, proof.name);
+      assert.equal(row.revision, proof.after.binding.revision);
+      assert.equal(row.manifestHash, proof.after.binding.manifestHash);
+      assert.equal(row.baseRevision, receipt.baseRevision);
+      assert.equal(row.commitId, receipt.commitId);
+      assert.equal(row.commitDigest, receipt.commitDigest);
+      assert.equal(row.receiptSha256, sha256(canonicalJson(receipt)));
+    }
+    assert.equal(ledger.currentRevision, evidence.cases.at(-1)?.after.binding.revision);
   }
   assert.equal(evidence.cleanup.state, "complete");
   assert.equal(evidence.cleanup.roles.length, roleNames.length);

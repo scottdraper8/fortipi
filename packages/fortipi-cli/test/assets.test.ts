@@ -14,7 +14,13 @@ import {
   offlineWranglerEnvironment,
   verifyOfflineWranglerAuth,
 } from "../../../tests/clients/offline-wrangler.ts";
-import { prepare, verifyAssets, verifyPrepared } from "../dist/assets.js";
+import {
+  composeDeployment,
+  type MigrationHistory,
+  prepare,
+  verifyAssets,
+  verifyPrepared,
+} from "../dist/assets.js";
 import { deploy } from "../dist/deployment.js";
 import { wranglerBin } from "../dist/wrangler.js";
 import { packageWorkerAssets, regularFiles } from "../scripts/package-worker-assets.ts";
@@ -23,6 +29,130 @@ import { config, temp } from "./fixtures.ts";
 const root = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
 const assets = resolve(root, "packages/fortipi-cli/worker-assets");
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+const previousControlMigrations = [
+  { tag: "v1", new_sqlite_classes: ["ControlPlane", "AgentSession", "WorkspaceObject"] },
+  {
+    tag: "v2-retain-pre-v0.1-control",
+    renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlane" }],
+  },
+  { tag: "v3-v0.1-control", new_sqlite_classes: ["ControlPlane"] },
+];
+const finalControlCutoverMigrations = [
+  {
+    tag: "v4-retain-v0.1-preview-control",
+    renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlanePreview" }],
+  },
+  { tag: "v5-v0.1-release-control", new_sqlite_classes: ["ControlPlane"] },
+];
+const finalControlMigrations = [...previousControlMigrations, ...finalControlCutoverMigrations];
+const previousLinuxMigrations = [
+  ...previousControlMigrations,
+  { tag: "v2-linux", new_sqlite_classes: ["LinuxContainerHost"] },
+];
+const finalLinuxMigrations = [...previousLinuxMigrations, ...finalControlCutoverMigrations];
+
+const priorHistory = (
+  migrations: MigrationHistory["migrations"],
+  containers: boolean,
+  loaders: boolean,
+): MigrationHistory => ({
+  sourceCommit: "a".repeat(40),
+  assetManifestSha256: "b".repeat(64),
+  migrations,
+  containers,
+  loaders,
+});
+
+test("cutover migrations preserve each deployed runtime prefix", async (t) => {
+  const directory = await temp(t);
+  const templates = join(directory, "templates");
+  await mkdir(templates, { recursive: true });
+  const workerConfig = JSON.parse(await readFile(join(root, "apps/worker/wrangler.jsonc"), "utf8"));
+  assert.deepEqual(workerConfig.migrations, finalControlMigrations);
+  assert.deepEqual(workerConfig.durable_objects.bindings, [
+    { name: "CONTROL_PLANE", class_name: "ControlPlane" },
+    { name: "AGENT_SESSIONS", class_name: "AgentSession" },
+    { name: "WORKSPACES", class_name: "WorkspaceObject" },
+  ]);
+  const base = structuredClone(workerConfig);
+  delete base.$schema;
+  delete base.name;
+  delete base.vars;
+  await writeFile(join(templates, "wrangler.base.json"), JSON.stringify(base));
+  const container = JSON.parse(
+    await readFile(join(root, "apps/worker/wrangler.container.template.json"), "utf8"),
+  );
+  container.containers[0].images.computerd = {
+    dockerfile: "./assets/linux/container/Dockerfile",
+    build_context: "./assets/linux/container",
+  };
+  await writeFile(join(templates, "wrangler.container.json"), JSON.stringify(container));
+  const imageDigest = `sha256:${"c".repeat(64)}`;
+  const manifest = {
+    entry: "worker/index.js",
+    image: { builtManifestDigest: imageDigest },
+  } as Parameters<typeof composeDeployment>[2];
+  const freeConfig = await config();
+  const free = await composeDeployment(
+    freeConfig,
+    directory,
+    manifest,
+    priorHistory(previousControlMigrations, false, false),
+  );
+  assert.deepEqual(free.migrations, finalControlMigrations);
+  const cloudConfig = structuredClone(freeConfig);
+  const deploymentId = "d".repeat(64);
+  cloudConfig.deployment.deploymentId = deploymentId;
+  cloudConfig.runtime.infrastructure.profile = "verified";
+  cloudConfig.runtime.infrastructure.accountPlan = "paid";
+  cloudConfig.runtime.infrastructure.capabilities = [
+    {
+      capability: "loader",
+      state: "available",
+      accountPlan: "paid",
+      deploymentId,
+      observedAt: 1,
+    },
+  ];
+  cloudConfig.runtime.execution = {
+    kind: "cloud-js",
+    backendId: "js",
+    modules: [],
+    egress: [],
+    onInterrupt: "fail",
+  };
+  const cloud = await composeDeployment(
+    cloudConfig,
+    directory,
+    manifest,
+    priorHistory(previousControlMigrations, false, true),
+  );
+  assert.deepEqual(cloud.migrations, finalControlMigrations);
+  const linuxConfig = structuredClone(cloudConfig);
+  linuxConfig.runtime.infrastructure.capabilities = [
+    {
+      capability: "containers",
+      state: "available",
+      accountPlan: "paid",
+      deploymentId,
+      observedAt: 1,
+    },
+  ];
+  linuxConfig.runtime.execution = {
+    kind: "linux",
+    backendId: "linux",
+    host: "container",
+    imageDigest,
+    runtime: { cpuMs: 1000, memoryBytes: 1048576, timeoutMs: 1000 },
+  };
+  const linux = await composeDeployment(
+    linuxConfig,
+    directory,
+    manifest,
+    priorHistory(previousLinuxMigrations, true, false),
+  );
+  assert.deepEqual(linux.migrations, finalLinuxMigrations);
+});
 
 test("actual emitted asset closure is reproducible and preserves independent Free/paid choices and migration history", async (t) => {
   const directory = await temp(t);
@@ -90,14 +220,7 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   assert.ok(free.compatibility_flags.includes("no_web_socket_compression"));
   assert.ok(!free.compatibility_flags.includes("web_socket_compression"));
   assert.equal(free.durable_objects.bindings.length, 3);
-  assert.deepEqual(free.migrations, [
-    { tag: "v1", new_sqlite_classes: ["ControlPlane", "AgentSession", "WorkspaceObject"] },
-    {
-      tag: "v2-retain-pre-v0.1-control",
-      renamed_classes: [{ from: "ControlPlane", to: "RetiredControlPlane" }],
-    },
-    { tag: "v3-v0.1-control", new_sqlite_classes: ["ControlPlane"] },
-  ]);
+  assert.deepEqual(free.migrations, finalControlMigrations);
   assert.equal(free.vars.FORTIPI_CONFIG.workspace.kind, "local");
   assert.equal(free.vars.FORTIPI_CONFIG.execution.kind, "native");
   await verifyPrepared(freeDir);
@@ -146,15 +269,12 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   };
   await writeFile(input, JSON.stringify(paid));
   const linuxDir = join(directory, "linux");
-  await prepare(input, linuxDir, freeDir);
+  await prepare(input, linuxDir);
   const linux = JSON.parse(await readFile(join(linuxDir, "wrangler.json"), "utf8"));
   assert.equal(linux.worker_loaders, undefined);
   assert.deepEqual(linux.compatibility_flags, free.compatibility_flags);
   assert.equal(linux.durable_objects.bindings.length, 4);
-  assert.deepEqual(linux.migrations, [
-    ...free.migrations,
-    { tag: "v2-linux", new_sqlite_classes: ["LinuxContainerHost"] },
-  ]);
+  assert.deepEqual(linux.migrations, finalLinuxMigrations);
   assert.deepEqual(linux.containers[0].images.computerd, {
     dockerfile: "./assets/linux/container/Dockerfile",
     build_context: "./assets/linux/container",

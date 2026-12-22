@@ -13,10 +13,12 @@ import type {
   DurableEvent,
   WorkspaceOperationLease,
 } from "../../../packages/fortipi-contract/dist/index.js";
+import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
 import { CoordinatorHttpFailure, RoleContext } from "../../../tests/clients/roles.ts";
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { TargetDescriptor } from "../../deploy-smoke.ts";
 import {
+  assertFreshSelectionWorkspace,
   assertSelectionCleanupIntent,
   assertSelectionOwnership,
   awaitPhaseConfiguration,
@@ -146,6 +148,33 @@ function authorizeCleanup(owned: SelectionOwnership) {
   assertSelectionOwnership(owned);
   return owned;
 }
+test("selection workspace retention starts only from an authenticated empty binding", async () => {
+  const manifest = { version: 1 as const, entries: [] };
+  const binding = {
+    workspaceId: "workspace",
+    bindingVersion: 1,
+    config: { kind: "computer" as const },
+    revision: "r1",
+    manifestHash: await manifestDigest(manifest),
+    availability: "available" as const,
+  };
+  await assertFreshSelectionWorkspace(binding, manifest);
+  await assert.rejects(
+    assertFreshSelectionWorkspace(binding, {
+      version: 1,
+      entries: [
+        {
+          type: "file",
+          path: "notes.txt",
+          mode: 420,
+          size: 1,
+          sha256: "a".repeat(64),
+        },
+      ],
+    }),
+  );
+});
+
 test("selection entrypoint initializes routing action constants before execution", async () => {
   const source = await readFile(
       new URL("../../live-selection-evidence.ts", import.meta.url),
@@ -278,12 +307,12 @@ test("release-owned durable resources are stable only for one exact candidate", 
     second = await ownership(candidateHash, null),
     different = await ownership(sha256("candidate-b"), null),
     uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-  assert.match(first.body.agentRequestId, uuid);
+  assert.equal(first.body.agentRequestId, "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d");
   assert.match(first.body.workspaceRequestId, uuid);
   assert.notEqual(first.body.agentRequestId, first.body.workspaceRequestId);
   assert.equal(first.body.agentRequestId, second.body.agentRequestId);
   assert.equal(first.body.workspaceRequestId, second.body.workspaceRequestId);
-  assert.notEqual(first.body.agentRequestId, different.body.agentRequestId);
+  assert.equal(first.body.agentRequestId, different.body.agentRequestId);
   assert.notEqual(first.body.workspaceRequestId, different.body.workspaceRequestId);
   assert.notDeepEqual(first.body.conversationRequestIds, second.body.conversationRequestIds);
   assert.notDeepEqual(first.body.executorIds, second.body.executorIds);

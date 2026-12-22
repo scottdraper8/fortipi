@@ -144,9 +144,28 @@ export function verifyLocalInfrastructureProof(value: unknown, target: Infrastru
 
 /** The LOCAL producer uses the same semantic checks before writing its claim;
  * this function is not artifact/producer authentication. */
-export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsSha256: string) {
+export function verifyLocalInfrastructureObservation(
+  input: unknown,
+  baseBoundsSha256: string,
+  observe: (section: string, facts?: Record<string, unknown>) => void = () => {},
+) {
+  const section = (name: string, facts?: Record<string, unknown>) => {
+    try {
+      observe(name, facts);
+    } catch {}
+  };
   const observation = object(input);
   const admissions = object(observation.admissions);
+  section("admissions", {
+    contenders: admissions.contenders,
+    finalSlots: admissions.finalSlots,
+    acceptedBeforeRelease: admissions.acceptedBeforeRelease,
+    rejectedBeforeRelease: admissions.rejectedBeforeRelease,
+    rejectedPiInputs: admissions.rejectedPiInputs,
+    duplicatePreservedReceipt: admissions.duplicatePreservedReceipt,
+    sameRefusedKeyAdmittedAfterSettlement: admissions.sameRefusedKeyAdmittedAfterSettlement,
+    actualFreeAccountExhaustion: admissions.actualFreeAccountExhaustion,
+  });
   assert.equal(admissions.contenders, 2);
   assert.equal(admissions.finalSlots, 1);
   assert.equal(admissions.acceptedBeforeRelease, 1);
@@ -156,9 +175,26 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(admissions.sameRefusedKeyAdmittedAfterSettlement, true);
   assert.equal(admissions.actualFreeAccountExhaustion, false);
   const workspace = object(observation.workspaceAllocations);
-  assert.equal(workspace.oldPublishedBytesAndRevisionsPreservedOnRefusal, true);
   const bounds = object(workspace.discoveredConfiguredBounds);
   const edges = workspace.actualPublicComputerByteBoundaries;
+  section("workspace-allocations", {
+    oldPublishedBytesAndRevisionsPreservedOnRefusal:
+      workspace.oldPublishedBytesAndRevisionsPreservedOnRefusal,
+    discoveredConfiguredBounds: bounds,
+    actualPublicComputerByteBoundaries: Array.isArray(edges)
+      ? edges.map((value) => {
+          const edge = object(value);
+          return {
+            resource: edge.resource,
+            below: edge.below,
+            at: edge.at,
+            above: edge.above,
+            rejectedStatus: edge.rejectedStatus,
+          };
+        })
+      : null,
+  });
+  assert.equal(workspace.oldPublishedBytesAndRevisionsPreservedOnRefusal, true);
   assert.ok(Array.isArray(edges) && edges.length === 3);
   for (const [resource, field] of [
     ["file", "fileBytes"],
@@ -176,6 +212,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   // These details must be produced by the genuine LOCAL scenario. The old
   // two-case claim deliberately fails here; neither its label nor a root-test
   // success supplies the missing observed cases.
+  section("detail-envelope");
   const detail = closed(observation.localInfrastructureDetails, [
     "schemaVersion",
     "baseBoundsSha256",
@@ -189,8 +226,19 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   ]);
   assert.equal(detail.schemaVersion, 1);
   same(detail.baseBoundsSha256, baseBoundsSha256);
+  section("default-computer-declarations");
   verifyDefaultComputerDeclarations(detail.defaultComputerDeclarations);
   const retention = object(detail.retention);
+  section("retention", {
+    lowerFixtureRetainedEvents: retention.lowerFixtureRetainedEvents,
+    retainedOriginalEvents: retention.retainedOriginalEvents,
+    retainedFloor: retention.retainedFloor,
+    expiredStatus: retention.expiredStatus,
+    expiredCode: retention.expiredCode,
+    futureStatus: retention.futureStatus,
+    futureCode: retention.futureCode,
+    actualFreeCeilingClaim: retention.actualFreeCeilingClaim,
+  });
   assert.ok(count(retention.lowerFixtureRetainedEvents) > 0);
   assert.ok(count(retention.retainedOriginalEvents) <= count(retention.lowerFixtureRetainedEvents));
   assert.ok(count(retention.retainedFloor) > 0);
@@ -199,6 +247,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(retention.futureStatus, 400);
   assert.equal(retention.futureCode, "cursor.invalid");
   assert.equal(retention.actualFreeCeilingClaim, false);
+  section("output");
   const output = closed(detail.output, [
     "limits",
     "below",
@@ -229,6 +278,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
     assert.equal(edge.truncated, delta > 0);
   }
   same(output.bodyHashBefore, output.bodyHashAfterReopen);
+  section("refusal-restoration");
   const refusal = closed(detail.refusalRestoration, [
     "fault",
     "rowsBefore",
@@ -248,6 +298,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(refusal.unknownStorageReset, null);
   assert.ok(count(refusal.knownRetryAt) > 0);
   assert.equal(refusal.knownRetryAt, refusal.retainedRetryAtAfterReopen);
+  section("staging-and-history");
   assert.ok(Array.isArray(detail.stagingAndHistory) && detail.stagingAndHistory.length === 2);
   for (const resource of ["stagingBytesPerWorkspace", "retainedVersions"]) {
     const edge = closed(
@@ -281,6 +332,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
     }
     same(edge.canonicalHashBefore, edge.canonicalHashAfter);
   }
+  section("headroom");
   const headroom = object(detail.headroom);
   assert.equal(headroom.scope, "LOCAL actual CP/SQLite default request meter");
   assert.equal(headroom.applicationLimit, 90);
@@ -295,6 +347,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(headroom.reservationRows, 1);
   string(headroom.originalReservationId);
   string(headroom.limitation, 4096);
+  section("retained-cleanup");
   const cleanup = closed(headroom.retainedCleanup, [
     "scope",
     "originalExecutionId",
@@ -333,6 +386,17 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(cleanup.sameOriginalIdentity, true);
   string(cleanup.limitation, 4096);
   const retirement = object(detail.retirement);
+  section("retirement", {
+    actualComputerAndSqlite: retirement.actualComputerAndSqlite,
+    realGraceMs: retirement.realGraceMs,
+    graceProtected: retirement.graceProtected,
+    actualDeallocation: retirement.actualDeallocation,
+    disposableMeasuredBytesBefore: retirement.disposableMeasuredBytesBefore,
+    disposableMeasuredBytesAfter: retirement.disposableMeasuredBytesAfter,
+    tombstonePreserved: retirement.tombstonePreserved,
+    unreferencedPublicReadStatus: retirement.unreferencedPublicReadStatus,
+    publishedIndependentHashesPreserved: retirement.publishedIndependentHashesPreserved,
+  });
   assert.equal(retirement.actualComputerAndSqlite, true);
   assert.equal(retirement.realGraceMs, 60000);
   assert.equal(retirement.graceProtected, true);
@@ -344,6 +408,7 @@ export function verifyLocalInfrastructureObservation(input: unknown, baseBoundsS
   assert.equal(retirement.tombstonePreserved, true);
   assert.equal(retirement.unreferencedPublicReadStatus, 404);
   assert.equal(retirement.publishedIndependentHashesPreserved, true);
+  section("complete");
   return structuredClone(observation);
 }
 

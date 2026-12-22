@@ -14,6 +14,16 @@ test("LOCAL public Computer staging/history and CP retained cleanup preserve bou
   timeout: 90000,
 }, async () => {
   const observed = await runLocalInfrastructureDetails();
+  const history = observed.stagingAndHistory.find((row) => row.resource === "retainedVersions");
+  assert.ok(history);
+  assert.deepEqual(
+    [history.below, history.at, history.above],
+    [
+      { attempted: 7, accepted: 7, status: 200 },
+      { attempted: 8, accepted: 8, status: 200 },
+      { attempted: 9, accepted: 8, status: 429 },
+    ],
+  );
   // Numeric/hashes/public IDs only; never profile/token/request headers.
   console.log(JSON.stringify(observed));
 });

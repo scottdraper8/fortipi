@@ -12,6 +12,13 @@ import type {
   ResourceScope,
 } from "../../packages/fortipi-contract/dist/index.js";
 import {
+  ReleaseResourceError,
+  readOnlyReleaseCaller,
+  releaseAgentCreateBody,
+  releaseWorkspaceRequestId,
+  runDeviceResourceSetup,
+} from "../../scripts/release-resource-identities.ts";
+import {
   canonicalJson,
   type DeploymentIdentity,
   object,
@@ -182,6 +189,20 @@ export async function liveContext(
   installed: Installed,
   deployment: DeploymentIdentity,
   roles: RoleContext,
+  resources?: {
+    candidateSha256: string;
+    agent: {
+      candidateSha256: string;
+      requestId: string;
+      name: string;
+      model: { providerId: string; modelId: string };
+      agentId: string;
+      workspaceRequestId: string;
+      workspaceId: string;
+    };
+    deviceWorkspace: { candidateSha256: string; requestId: string; workspaceId: string };
+    publication?: "seed" | "workspace-atomicity";
+  },
 ) {
   assert.equal(deployment.origin, roles.endpoint);
   assert.equal(new URL(roles.endpoint).protocol, "https:");
@@ -224,12 +245,42 @@ export async function liveContext(
     selected = select();
   }
   assert.ok(selected, "A configured and available actual Workers AI model is required");
-  const agent = await roles.call({
-    operationId: "createAgent",
-    path: {},
-    query: {},
-    body: { requestId: randomUUID(), name: "evidence-1010-live", model: selected },
-  });
+  let agent: { agentId: string; name?: string; model?: { providerId: string; modelId: string } };
+  if (resources) {
+    assert.equal(resources.candidateSha256, deployment.candidateSha256);
+    assert.equal(resources.deviceWorkspace.candidateSha256, deployment.candidateSha256);
+    assert.equal(
+      resources.deviceWorkspace.requestId,
+      releaseWorkspaceRequestId(deployment.candidateSha256, "deviceWorkspace"),
+    );
+    assert.deepEqual(
+      { providerId: selected.providerId, modelId: selected.modelId },
+      resources.agent.model,
+      "Reviewed model changed before release resource replay",
+    );
+    const confirmed = await runDeviceResourceSetup({
+      candidateSha256: deployment.candidateSha256,
+      selection: resources.agent,
+      roles: { call: (input) => roles.call(input as never) },
+      persistedWorkspaceId: resources.deviceWorkspace.workspaceId,
+      persist: async (snapshot) => {
+        assert.equal(snapshot.agentId, resources.agent.agentId);
+        assert.equal(snapshot.workspaceId, resources.deviceWorkspace.workspaceId);
+      },
+    });
+    assert.deepEqual(releaseAgentCreateBody(resources.agent.model).model, resources.agent.model);
+    agent = {
+      agentId: confirmed.agentId,
+      name: resources.agent.name,
+      model: resources.agent.model,
+    };
+  } else
+    agent = await roles.call({
+      operationId: "createAgent",
+      path: {},
+      query: {},
+      body: { requestId: randomUUID(), name: "evidence-1010-live", model: selected },
+    });
   const conversations: Conversation[] = [];
   for (let i = 0; i < 3; i++)
     conversations.push(
@@ -439,6 +490,15 @@ export async function liveContext(
           deploymentId: protocol.deploymentId,
           publicConfigurationVersion: configuration.version,
         },
+        ...(resources
+          ? {
+              existing: resources.deviceWorkspace,
+              releaseRevision:
+                resources.publication === "seed"
+                  ? { version: 2 as const, label: "seed" as const }
+                  : { version: 5 as const, label: "workspace-atomicity" as const },
+            }
+          : {}),
       });
       const workspaceId = evidence.observation.workspaceId;
       const files = evidence.observation.files;
@@ -615,38 +675,35 @@ export async function liveContext(
         }),
         workspace,
       );
-      const readRole = await roles.issue({
-        requestId: randomUUID(),
-        role: "client",
-        expiresAt: Date.now() + 900000,
-        grants: [
-          {
-            grantId: randomUUID(),
-            version: 1,
-            resources: {
-              agentIds: [originalAgent],
-              conversationIds: [originalConversation],
-              workspaceIds: [workspaceId],
-              executorIds: target.kind === "executor" ? [id(target.executorId)] : [],
-              backendIds: target.kind === "backend" ? [id(target.backendId)] : [],
-              tools: ["shell"],
-              actions: [
-                "conversations.read",
-                "events.read",
-                "tasks.read",
-                "jobs.read",
-                "approvals.read",
-                "workspaces.read",
-                "workspace.read",
-              ],
-            },
-          },
-        ],
-      });
-      const reader = new module.FortiPiClient({
-        endpoint: roles.endpoint,
-        credentials: async () => readRole.token,
-      });
+      const refuse = () => {
+        throw new ReleaseResourceError("ordering", "mutating liveContext path refused");
+      };
+      const read = (
+        operationId: string,
+        path: Record<string, string>,
+        query: Record<string, unknown> = {},
+      ) =>
+        readOnlyReleaseCaller({ call: (input) => roles.call(input as never) }).call({
+          operationId,
+          path,
+          query,
+        });
+      const reader = {
+        conversations: {
+          get: (id: string) => read("getConversation", { id }),
+          events: (id: string, query: { after?: number } = {}) =>
+            read("replayEvents", { id }, query),
+          send: refuse,
+        },
+        tasks: { get: (id: string) => read("describeTask", { id }) },
+        jobs: { get: (id: string) => read("describeJob", { id }) },
+        approvals: { get: (id: string) => read("describeApproval", { id }) },
+        workspaces: {
+          get: (id: string) => read("describeWorkspace", { workspaceId: id }),
+          read: (id: string, query: { revision: string; path: string }) =>
+            roles.readWorkspaceFile(id, query.revision, query.path),
+        },
+      } as unknown as InstanceType<typeof module.FortiPiClient>;
       let consumed = false;
       const retainedReply: ExistingApplicationRecoveryBridge = {
         async verifyExisting() {

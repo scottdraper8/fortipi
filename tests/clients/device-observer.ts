@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import {
+  type CommitReceipt,
   type CredentialRef,
   canonicalJson,
+  manifestDigest,
   type RevocationReceipt,
 } from "../../packages/fortipi-contract/dist/index.js";
-import type { ArtifactReference, DeploymentIdentity } from "../../scripts/verify-release-gates.ts";
+import {
+  assertDeviceWorkspaceLedger,
+  type DeviceWorkspaceLedger,
+} from "../../scripts/release-resource-identities.ts";
+import {
+  type ArtifactReference,
+  type DeploymentIdentity,
+  object,
+} from "../../scripts/verify-release-gates.ts";
 import type { Installed } from "../distribution/install.ts";
 import type { ScenarioEvidence } from "./evidence.ts";
 import {
@@ -183,7 +193,24 @@ export function assertDeviceEvidenceData(data: DeviceEvidenceData, current: Depl
   }
   assert.notEqual(a.workspace.binding.revision, a.initialWorkspace.binding.revision);
   assert.notEqual(b.replacement.workspace.binding.revision, a.workspace.binding.revision);
+  if (seed.retention) {
+    closed(seed.retention, ["v1", "v2"]);
+    closed(seed.retention.v2, ["binding", "files", "fence", "receipt"]);
+    assert.equal(seed.retention.v1.workspaceId, seed.workspace.binding.workspaceId);
+    assert.equal(seed.retention.v1.bindingVersion, seed.workspace.binding.bindingVersion);
+    assert.deepEqual(seed.retention.v1.config, seed.workspace.binding.config);
+    assert.notEqual(seed.retention.v1.revision, seed.retention.v2.binding.revision);
+    assert.deepEqual(seed.retention.v2.binding, seed.workspace.binding);
+    assert.deepEqual(seed.retention.v2.files, seed.workspace.files);
+    id(seed.retention.v2.fence);
+    assert.equal(seed.retention.v2.receipt.workspaceId, seed.workspace.binding.workspaceId);
+    assert.equal(seed.retention.v2.receipt.baseRevision, seed.retention.v1.revision);
+    assert.equal(seed.retention.v2.receipt.revision, seed.workspace.binding.revision);
+    assert.equal(seed.retention.v2.receipt.manifestHash, seed.workspace.binding.manifestHash);
+  }
   for (const phase of [a, b.replacement]) {
+    id(phase.commitId);
+    sha(phase.commitDigest);
     sha(phase.receiptSha256);
     sha(phase.eventPrefixSha256);
     sha(phase.promptSha256);
@@ -310,6 +337,8 @@ export async function observeDeviceContinuation(input: {
     assert.equal(receipt.workspaceId, phase.workspace.binding.workspaceId);
     assert.equal(receipt.baseRevision, phase.oldLease.baseRevision);
     assert.equal(receipt.operationId, phase.oldLease.operationId);
+    assert.equal(receipt.commitId, phase.commitId);
+    assert.equal(receipt.commitDigest, phase.commitDigest);
     assert.equal(receipt.commitId, job.preparedResult.commitId);
     assert.equal(receipt.manifestHash, job.preparedResult.manifestHash);
     assert.equal(receipt.revision, phase.workspace.binding.revision);
@@ -481,4 +510,186 @@ export async function runDeviceContinuation(input: {
   result.observation.freshReaderCleanup = { credential: role.credential, receipt: revocation };
   roles.assertSanitized(result, [role.token]);
   return result;
+}
+
+/** Dedicated verify-existing surface. Only fixed read operations are exposed. */
+export function readOnlyReleaseSurface(roles: RoleContext) {
+  return Object.freeze({
+    describeWorkspace: (workspaceId: string) =>
+      roles.call({
+        operationId: "describeWorkspace",
+        path: { workspaceId },
+        query: {},
+        body: undefined,
+      }),
+    manifest: (workspaceId: string, revision: string) =>
+      roles.call({
+        operationId: "getWorkspaceManifest",
+        path: { workspaceId },
+        query: { revision },
+        body: undefined,
+      }),
+    read: (workspaceId: string, revision: string, path: string) =>
+      roles.readWorkspaceFile(workspaceId, revision, path),
+    receipt: (workspaceId: string, commitId: string, commitDigest: string) =>
+      roles.call({
+        operationId: "getCommitReceipt",
+        path: { workspaceId, commitId },
+        query: { commitDigest },
+        body: undefined,
+      }),
+    describeJob: (id: string) =>
+      roles.call({ operationId: "describeJob", path: { id }, query: {}, body: undefined }),
+    describeTask: (id: string) =>
+      roles.call({ operationId: "describeTask", path: { id }, query: {}, body: undefined }),
+    describeApproval: (id: string) =>
+      roles.call({ operationId: "describeApproval", path: { id }, query: {}, body: undefined }),
+    conversation: (id: string) =>
+      roles.call({ operationId: "getConversation", path: { id }, query: {}, body: undefined }),
+    events: (id: string, after: number) =>
+      roles.call({
+        operationId: "replayEvents",
+        path: { id },
+        query: { after },
+        body: undefined,
+      }),
+    refuseMutation: async (operationId: string) => {
+      throw new Error(`mutating operation refused: ${operationId}`);
+    },
+  });
+}
+export async function observeUnchangedReleaseLedger(input: {
+  roles: RoleContext;
+  ledger: DeviceWorkspaceLedger;
+}) {
+  assertDeviceWorkspaceLedger(input.ledger);
+  const surface = readOnlyReleaseSurface(input.roles);
+  const before = object(await surface.describeWorkspace(input.ledger.workspaceId));
+  assert.equal(before.workspaceId, input.ledger.workspaceId);
+  assert.equal(before.bindingVersion, input.ledger.bindingVersion);
+  assert.equal(before.revision, input.ledger.currentRevision);
+  assert.equal(before.manifestHash, input.ledger.revisions[5]?.manifestHash);
+  let historicalBytes = 0;
+  let freshReceipts = 0;
+  const freshJobs: { version: number; jobId: string; taskId: string; fence: string }[] = [];
+  for (const [index, revision] of input.ledger.revisions.entries()) {
+    const manifest = await surface.manifest(input.ledger.workspaceId, revision.revision);
+    assert.equal(manifest.workspaceId, input.ledger.workspaceId);
+    assert.equal(manifest.revision, revision.revision);
+    assert.equal(manifest.manifestHash, revision.manifestHash);
+    assert.equal(await manifestDigest(manifest.manifest), revision.manifestHash);
+    const entries = manifest.manifest.entries.map((entry) => {
+      assert.equal(entry.type, "file");
+      if (entry.type !== "file") throw new Error("Retained release file required");
+      return { path: entry.path, sha256: entry.sha256, size: entry.size };
+    });
+    assert.deepEqual(entries, revision.files);
+    for (const file of revision.files) {
+      const bytes = await surface.read(input.ledger.workspaceId, revision.revision, file.path);
+      assert.equal(bytes.byteLength, file.size);
+      assert.equal(hash(bytes), file.sha256);
+      historicalBytes += bytes.byteLength;
+    }
+    let freshReceipt: CommitReceipt | undefined;
+    if (revision.version > 1) {
+      assert.ok(revision.commitId && revision.commitDigest && revision.receiptSha256);
+      const receipt = await surface.receipt(
+        input.ledger.workspaceId,
+        revision.commitId,
+        revision.commitDigest,
+      );
+      assert.equal(receipt.commitId, revision.commitId);
+      assert.equal(receipt.commitDigest, revision.commitDigest);
+      assert.equal(receipt.workspaceId, input.ledger.workspaceId);
+      assert.equal(receipt.baseRevision, input.ledger.revisions[index - 1]?.revision);
+      assert.equal(receipt.revision, revision.revision);
+      assert.equal(receipt.manifestHash, revision.manifestHash);
+      assert.equal(hash(canonicalJson(receipt)), revision.receiptSha256);
+      freshReceipt = receipt;
+      freshReceipts++;
+    }
+    if (revision.jobId && revision.taskId && revision.conversationId && revision.fence) {
+      const task = await surface.describeTask(revision.taskId);
+      const job = await surface.describeJob(revision.jobId);
+      assert.equal(task.taskId, revision.taskId);
+      assert.equal(task.conversationId, revision.conversationId);
+      assert.equal(task.status.state, "completed");
+      assert.equal(job.jobId, revision.jobId);
+      assert.equal(job.agentId, input.ledger.agentId);
+      assert.equal(job.taskId, revision.taskId);
+      assert.equal(job.conversationId, revision.conversationId);
+      assert.equal(job.workspaceId, input.ledger.workspaceId);
+      assert.equal(job.state, "completed");
+      if (job.state !== "completed" || job.evidence.kind !== "committed" || !job.execution)
+        throw new Error("Retained release job is not committed");
+      assert.equal(job.execution.jobId, revision.jobId);
+      assert.equal(job.execution.executionId, revision.executionId);
+      assert.equal(job.execution.baseRevision, input.ledger.revisions[index - 1]?.revision);
+      assert.equal(job.execution.lease.ownerKind, "job");
+      if (job.execution.lease.ownerKind !== "job")
+        throw new Error("Retained release job lease required");
+      assert.equal(job.execution.lease.jobId, revision.jobId);
+      assert.equal(job.execution.lease.workspaceId, input.ledger.workspaceId);
+      assert.equal(job.execution.target.kind, "executor");
+      if (job.execution.target.kind !== "executor")
+        throw new Error("Retained release executor target required");
+      assert.equal(job.execution.target.executorId, job.execution.lease.executorId);
+      assert.equal(job.execution.target.generation, job.execution.lease.executorGeneration);
+      assert.equal(job.execution.lease.fence, revision.fence);
+      assert.equal(job.execution.lease.baseRevision, input.ledger.revisions[index - 1]?.revision);
+      assert.ok(freshReceipt);
+      assert.deepEqual(job.preparedResult?.identity, job.execution);
+      assert.deepEqual(job.evidence.receipt, freshReceipt);
+      assert.equal(job.evidence.receipt.baseRevision, input.ledger.revisions[index - 1]?.revision);
+      assert.equal(job.evidence.receipt.revision, revision.revision);
+      assert.equal(job.evidence.receipt.manifestHash, revision.manifestHash);
+      assert.equal(hash(canonicalJson(job.evidence.receipt)), revision.receiptSha256);
+      assert.ok(revision.eventThrough && revision.eventPrefixSha256);
+      const conversation = await surface.conversation(revision.conversationId);
+      assert.equal(conversation.conversation.conversationId, revision.conversationId);
+      assert.equal(conversation.conversation.agentId, input.ledger.agentId);
+      const eventPrefix = await deviceEventPrefix(
+        {
+          conversations: {
+            get: (id) => surface.conversation(id),
+            events: (id, query) => surface.events(id, query.after ?? 0),
+          },
+        },
+        revision.conversationId,
+        revision.eventThrough,
+        deviceReadRequests(),
+      );
+      assert.equal(eventPrefix, revision.eventPrefixSha256);
+      freshJobs.push({
+        version: revision.version,
+        jobId: revision.jobId,
+        taskId: revision.taskId,
+        fence: revision.fence,
+      });
+    }
+  }
+  assert.ok(historicalBytes > 0, "Retained release bytes must be freshly read");
+  assert.deepEqual(
+    freshJobs.map((row) => row.version),
+    [3, 4, 6],
+  );
+  const after = object(await surface.describeWorkspace(input.ledger.workspaceId));
+  assert.deepEqual(after, before);
+  assert.equal(after.revision, input.ledger.currentRevision);
+  assert.equal(input.ledger.currentFence, input.ledger.revisions[5]?.fence);
+  return {
+    unchanged: true,
+    workspaceId: input.ledger.workspaceId,
+    revision: String(after.revision),
+    fence: input.ledger.currentFence,
+    retainedRevisions: input.ledger.revisions.length,
+    historicalBytes,
+    freshReceipts,
+    freshJobs,
+    allocatedAgent: false,
+    allocatedWorkspace: false,
+    mintedCredential: false,
+    committed: false,
+    admitted: false,
+  };
 }

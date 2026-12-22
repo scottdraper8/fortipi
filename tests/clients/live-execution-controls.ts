@@ -986,6 +986,18 @@ export async function openLiveExecutionControls(input: {
         // Configuration identity and all role scopes remain unchanged.
         workspace.binding = result.workspace.binding;
         workspace.files = result.workspace.files;
+        const leaseFence = result.evidence.observation.leaseFence;
+        assert.equal(typeof leaseFence, "string");
+        const projection = await request(() =>
+          client.conversations.get(conversation.conversationId),
+        );
+        const eventThrough = projection.lastEventSeq;
+        const eventPrefixSha256 = await deviceEventPrefix(
+          client,
+          conversation.conversationId,
+          eventThrough,
+          request,
+        );
         const evidence: ScenarioEvidence = {
           ...result.evidence,
           observation: {
@@ -997,6 +1009,17 @@ export async function openLiveExecutionControls(input: {
             authenticatedRuntimeConfigSha256: deployment.runtimeConfigSha256,
             publicConfigurationVersion: current.version,
             configuredModel: actualAgent.model,
+            releaseRevision: {
+              version: 6,
+              label: "ordinary-tools",
+              workspaceId: result.workspace.binding.workspaceId,
+              revision: result.workspace.binding.revision,
+              manifestHash: result.workspace.binding.manifestHash,
+              bindingVersion: result.workspace.binding.bindingVersion,
+              fence: leaseFence,
+              eventThrough,
+              eventPrefixSha256,
+            },
             clientCredential: issued.credential,
             executorCredential: executor.credential,
             nativeCommands: structuredClone(nativeCommands),
@@ -1026,6 +1049,16 @@ export async function openLiveExecutionControls(input: {
         assert.equal(job.evidence.workspaceId, workspace.binding.workspaceId);
         assert.equal(job.evidence.baseRevision, workspace.binding.revision);
         assert.equal(job.evidence.manifestHash, workspace.binding.manifestHash);
+        assert.deepEqual(
+          await roles.call({
+            operationId: "describeWorkspace",
+            path: { workspaceId: workspace.binding.workspaceId },
+            query: {},
+            body: undefined,
+          }),
+          workspace.binding,
+          "Dispatch must not create a workspace revision",
+        );
         await until(
           async () =>
             events.some(
@@ -1166,6 +1199,16 @@ export async function openLiveExecutionControls(input: {
           beforePrefix,
         );
         await deviceCanonicalBytes(client, workspace, request);
+        assert.deepEqual(
+          await roles.call({
+            operationId: "describeWorkspace",
+            path: { workspaceId: workspace.binding.workspaceId },
+            query: {},
+            body: undefined,
+          }),
+          workspace.binding,
+          "Reconciliation must not create a workspace revision",
+        );
         await observedStart(run.marker, run.nonce);
         assert.deepEqual(await request(() => client.tasks.get(run.admission.taskId)), originalTask);
         const evidence: ScenarioEvidence = {

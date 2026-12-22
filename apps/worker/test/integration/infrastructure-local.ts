@@ -30,6 +30,38 @@ import { stageWorkspace } from "./workspace-portability.ts";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
+async function observedInfrastructureHelper<T>(name: string, operation: () => T | Promise<T>) {
+  const began = performance.now();
+  process.stderr.write(
+    `${JSON.stringify({ diagnostic: "local-infrastructure-helper", name, event: "enter" })}\n`,
+  );
+  try {
+    const result = await operation();
+    process.stderr.write(
+      `${JSON.stringify({
+        diagnostic: "local-infrastructure-helper",
+        name,
+        event: "exit",
+        elapsedMs: Math.round(performance.now() - began),
+        outcome: "pass",
+      })}\n`,
+    );
+    return result;
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        diagnostic: "local-infrastructure-helper",
+        name,
+        event: "exit",
+        elapsedMs: Math.round(performance.now() - began),
+        outcome: "fail",
+        errorClass: error instanceof Error ? error.name : "UnknownFailure",
+      })}\n`,
+    );
+    throw error;
+  }
+}
+
 /** Completes the SAME original LOCAL observation using genuine companion
  * results. This is shared by the runner and its bounded composition check;
  * neither invocation creates a Gate or authenticates an artifact producer. */
@@ -39,27 +71,43 @@ export async function completeLocalInfrastructureObservation(prior: {
   retirement: unknown;
   baseBoundsSha256: string;
 }) {
-  const [details, output, refusalRestoration, defaultComputerDeclarations] = await Promise.all([
-    runLocalInfrastructureDetails(),
-    runInfrastructureLocalOutput(),
-    produceLocalRefusalRestoration(),
-    produceDefaultComputerDeclarations(),
-  ]);
-  const observation = verifyLocalInfrastructureObservation(
-    {
-      ...prior.observation,
-      localInfrastructureDetails: {
-        schemaVersion: 1,
-        baseBoundsSha256: prior.baseBoundsSha256,
-        retention: prior.retention,
-        retirement: prior.retirement,
-        output,
-        refusalRestoration,
-        defaultComputerDeclarations,
-        ...details,
+  // Each helper owns local runtimes or native state; serial execution keeps each
+  // retained observation isolated from hosted-runner resource contention.
+  const details = await observedInfrastructureHelper("details", runLocalInfrastructureDetails);
+  const output = await observedInfrastructureHelper("output", runInfrastructureLocalOutput);
+  const refusalRestoration = await observedInfrastructureHelper(
+    "refusal-restoration",
+    produceLocalRefusalRestoration,
+  );
+  const defaultComputerDeclarations = await observedInfrastructureHelper(
+    "default-computer-declarations",
+    produceDefaultComputerDeclarations,
+  );
+  const observation = await observedInfrastructureHelper("verification", () =>
+    verifyLocalInfrastructureObservation(
+      {
+        ...prior.observation,
+        localInfrastructureDetails: {
+          schemaVersion: 1,
+          baseBoundsSha256: prior.baseBoundsSha256,
+          retention: prior.retention,
+          retirement: prior.retirement,
+          output,
+          refusalRestoration,
+          defaultComputerDeclarations,
+          ...details,
+        },
       },
-    },
-    prior.baseBoundsSha256,
+      prior.baseBoundsSha256,
+      (section, facts) =>
+        process.stderr.write(
+          `${JSON.stringify({
+            diagnostic: "local-infrastructure-verification",
+            section,
+            ...(facts ? { facts } : {}),
+          })}\n`,
+        ),
+    ),
   );
   return {
     observation,
@@ -176,7 +224,7 @@ async function confirmedAbort(
 }
 export async function localStagingAndHistory() {
   const runtime = await start({
-      testBounds: { stagingBytesPerWorkspace: 8192, retainedVersions: 3 },
+      testBounds: { stagingBytesPerWorkspace: 8192, retainedVersions: 8 },
     }),
     roles = new RoleContext(runtime.endpoint, runtime.admin);
   try {
@@ -281,25 +329,41 @@ export async function localStagingAndHistory() {
     const history = await privateWorkspace(runtime, roles);
     const revisions = new Set([history.initialRevision, history.binding.revision]);
     const historyBefore = await canonical(runtime, history.binding, history.token);
-    const below = { attempted: 2, accepted: revisions.size, status: 200 };
-    const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
-    const committed = await next.commit();
-    assert.equal(committed.status, 200);
-    await confirmedRelease(next);
-    history.binding = {
-      ...history.binding,
-      revision: committed.body.revision,
-      manifestHash: committed.body.manifestHash,
+    const extendHistory = async (target: number) => {
+      let committedStatus = 200;
+      while (revisions.size < target) {
+        const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
+        const committed = await next.commit();
+        assert.equal(committed.status, 200);
+        await confirmedRelease(next);
+        history.binding = {
+          ...history.binding,
+          revision: committed.body.revision,
+          manifestHash: committed.body.manifestHash,
+        };
+        revisions.add(committed.body.revision);
+        committedStatus = committed.status;
+      }
+      return committedStatus;
     };
-    revisions.add(committed.body.revision);
-    const at = { attempted: 3, accepted: revisions.size, status: committed.status };
-    assert.equal(revisions.size, 3);
+    const below = { attempted: 7, accepted: 7, status: await extendHistory(7) };
+    assert.equal(revisions.size, below.accepted);
+    const at = { attempted: 8, accepted: 8, status: await extendHistory(8) };
+    assert.equal(revisions.size, 8);
+    const bindingBeforeRefusal = await runtime.api<D.WorkspaceBinding>(
+      `/v1/workspaces/${history.binding.workspaceId}`,
+      undefined,
+      "GET",
+      history.token,
+    );
+    assert.equal(bindingBeforeRefusal.status, 200);
+    assert.deepEqual(bindingBeforeRefusal.body, history.binding);
     const aboveStage = await stageWorkspace(runtime, history.binding, history.token, history.files);
     let above: { attempted: number; accepted: number; status: number } | undefined;
     try {
       const refused = await aboveStage.commit();
       assert.equal(refused.status, 429);
-      above = { attempted: 4, accepted: revisions.size, status: refused.status };
+      above = { attempted: 9, accepted: revisions.size, status: refused.status };
     } finally {
       try {
         await confirmedAbort(runtime, history.binding.workspaceId, history.token, aboveStage);
@@ -308,6 +372,14 @@ export async function localStagingAndHistory() {
       }
     }
     assert.ok(above);
+    const bindingAfterRefusal = await runtime.api<D.WorkspaceBinding>(
+      `/v1/workspaces/${history.binding.workspaceId}`,
+      undefined,
+      "GET",
+      history.token,
+    );
+    assert.equal(bindingAfterRefusal.status, 200);
+    assert.deepEqual(bindingAfterRefusal.body, bindingBeforeRefusal.body);
     const afterHistory = await canonical(runtime, history.binding, history.token);
     assert.equal(afterHistory, historyBefore);
     // Independent returned revision IDs remain publicly readable; the initial
@@ -341,7 +413,7 @@ export async function localStagingAndHistory() {
       },
       {
         resource: "retainedVersions",
-        configuredLimit: 3,
+        configuredLimit: 8,
         below,
         at,
         above,

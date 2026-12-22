@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { validateRecoveryRetention } from "./application-recovery-retention.ts";
 import { repository } from "./build-workspaces.ts";
 import {
@@ -9,6 +9,16 @@ import {
   deploymentFailureLine,
   type ProviderObservationCheckpoint,
 } from "./deployment-observation.ts";
+import {
+  assertCutoverIntent,
+  assertCutoverReceipt,
+  assertReceiptMatchesCustody,
+  authorizeCutoverBeforeEffects,
+  type CutoverDeployPhase,
+  cutoverReceiptFromCustody,
+  readControlCutoverCustody,
+  releaseOperationConfirmation,
+} from "./live-infrastructure-identity.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 import {
   childEnvironment,
@@ -514,6 +524,8 @@ export async function installDeployment(
     candidatePath: resolve(candidatePath),
   });
 }
+const cutoverIntentFile = "cutover-intent.json";
+const cutoverReceiptFile = "cutover-receipt.json";
 export async function operateDeployment(
   operation: "deploy" | "verify",
   installationPath: string,
@@ -521,6 +533,10 @@ export async function operateDeployment(
   confirmation: string,
   proofsPath: string,
   previous?: string,
+  cutover: { directory: string; phase: CutoverDeployPhase } = {
+    directory: dirname(out),
+    phase: "sole",
+  },
 ): Promise<void> {
   let phase: DeploymentPhase = "load";
   let processResult: unknown = null;
@@ -560,11 +576,35 @@ export async function operateDeployment(
     cliErrorCode = null;
     wranglerFailure = null;
     assertTarget(target);
-    const _deployment = object(object(target.operator).deployment);
+    const declared = object(object(target.operator).deployment);
     assert.equal(
       confirmation,
-      `${operation} ${candidate.tag} ${candidate.sourceCommit} ${candidate.scope}`,
+      releaseOperationConfirmation(
+        operation,
+        candidate.tag,
+        candidate.sourceCommit,
+        candidate.scope,
+      ),
     );
+    const cutoverBinding = {
+      sourceCommit: candidate.sourceCommit,
+      candidateSha256: hash,
+      scope: candidate.scope,
+      runId: integer(Number(process.env.GITHUB_RUN_ID)),
+      runAttempt: integer(Number(process.env.GITHUB_RUN_ATTEMPT)),
+      confirmation,
+      backend: target.backend,
+      workerName: string(declared.name),
+    };
+    const preparedWrangler = object(
+      await readJson(resolve(string(installed.prepared), "wrangler.json")),
+    );
+    const cutoverMode =
+      operation === "verify"
+        ? "verify"
+        : cutover.phase === "b" || cutover.phase === "f"
+          ? "forbid"
+          : "perform";
     const account = process.env.CLOUDFLARE_ACCOUNT_ID;
     assert.ok(
       typeof account === "string" && sha256(account) === target.accountBindingSha256,
@@ -572,8 +612,29 @@ export async function operateDeployment(
     );
     assert.ok(!(await realpath(string(installed.consumer))).startsWith(`${repository}${sep}`));
     let cli: unknown;
+    let verifiedCutoverReceipt: unknown;
     if (operation === "deploy") {
       await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
+      await authorizeCutoverBeforeEffects({
+        mode: cutoverMode,
+        binding: cutoverBinding,
+        read: cloudflareRequest(
+          account,
+          target.accountBindingSha256,
+          string(process.env.CLOUDFLARE_API_TOKEN),
+        ),
+        migrations: preparedWrangler.migrations,
+        recordedAt: new Date().toISOString(),
+        ...(cutoverMode === "perform"
+          ? {
+              persistIntent: async (intent) => {
+                await saveJson(resolve(cutover.directory, cutoverIntentFile), intent);
+              },
+            }
+          : {
+              loadReceipt: async () => readJson(resolve(cutover.directory, cutoverReceiptFile)),
+            }),
+      });
       phase = "cli";
       let stderr: ReturnType<typeof collectDeploymentCliErrorCode> | undefined;
       try {
@@ -666,10 +727,31 @@ export async function operateDeployment(
           sha256(await regularBytes(resolve(directory, "gate.json"))),
         );
         await verifyPayload(directory, receipt.files, ["gate.json"]);
+        const loaded = JSON.parse(
+          (await regularBytes(resolve(directory, cutoverReceiptFile), 1_048_576)).toString("utf8"),
+        );
+        if (verifiedCutoverReceipt === undefined) verifiedCutoverReceipt = loaded;
+        else assert.deepEqual(loaded, verifiedCutoverReceipt);
         matched = true;
       }
       assert.ok(matched, "Prior version receipt is not retained in a trusted live producer");
+      assert.ok(verifiedCutoverReceipt, "Trusted live cutover receipt required");
     }
+    if (operation === "verify")
+      await authorizeCutoverBeforeEffects({
+        mode: "verify",
+        binding: cutoverBinding,
+        read: cloudflareRequest(
+          account,
+          target.accountBindingSha256,
+          string(process.env.CLOUDFLARE_API_TOKEN),
+        ),
+        migrations: preparedWrangler.migrations,
+        recordedAt: new Date().toISOString(),
+        loadReceipt: async () => verifiedCutoverReceipt,
+      });
+    if (operation === "verify")
+      await saveJson(resolve(dirname(out), cutoverReceiptFile), verifiedCutoverReceipt);
     phase = "provider-observation";
     processResult = null;
     cliErrorCode = null;
@@ -694,6 +776,32 @@ export async function operateDeployment(
     cliErrorCode = null;
     wranglerFailure = null;
     await saveJson(out, identity);
+    if (operation === "deploy") {
+      const read = cloudflareRequest(account, target.accountBindingSha256, token);
+      const custody = await readControlCutoverCustody(cutoverBinding.workerName, read);
+      const primary = resolve(cutover.directory, cutoverReceiptFile);
+      if (cutoverMode === "perform") {
+        const intent = await readJson(resolve(cutover.directory, cutoverIntentFile));
+        assertCutoverIntent(intent, cutoverBinding);
+        assert.equal(custody.workerVersionId, identity.workerVersionId);
+        assert.equal(custody.deploymentId, identity.deploymentId);
+        const receipt = cutoverReceiptFromCustody(
+          cutoverBinding,
+          intent.before,
+          custody,
+          intent.recordedAt,
+        );
+        await saveJson(primary, receipt);
+        const sibling = resolve(dirname(out), cutoverReceiptFile);
+        if (sibling !== primary) await saveJson(sibling, receipt);
+      } else {
+        const receipt = await readJson(primary);
+        assertCutoverReceipt(receipt);
+        assertReceiptMatchesCustody(receipt, custody);
+        const sibling = resolve(dirname(out), cutoverReceiptFile);
+        if (sibling !== primary) await saveJson(sibling, receipt);
+      }
+    }
   } catch (error) {
     try {
       const line = deploymentFailureLine(
@@ -805,6 +913,24 @@ export async function retainEvidence(
   }
   if (devices)
     await devices.helpers.retainDevicePhaseBytes(resolve(out, "device-phases"), devices.result);
+  const carried = devices
+    ? devices.result.phases.find((phase) => phase.metadata.phase === "initial")?.metadata.cutover
+    : await readJson(resolve(dirname(deploymentPath), "cutover-receipt.json"));
+  assertCutoverReceipt(carried, {
+    sourceCommit: loaded.candidate.sourceCommit,
+    candidateSha256: loaded.hash,
+    scope: loaded.candidate.scope,
+    workerName: deployment.workerName,
+    backend: deployment.backend,
+  });
+  if (deployment.backend === "free" && devices) {
+    const initial = devices.result.phases.find((phase) => phase.metadata.phase === "initial");
+    assert.deepEqual(
+      object(object(initial?.payloads["selection.json"]?.data).history).cutover,
+      carried,
+    );
+  }
+  await saveJson(resolve(out, "cutover-receipt.json"), carried);
   const sourceProducer = await producer(repository, true, "deploy.yml");
   const result: GateReceipt = {
     ...child,

@@ -301,6 +301,23 @@ test("workflow topology keeps target credentials in fixed slots, publication aft
       "live-device-b",
     ]);
     assert.match(String(object(jobs["live-device-cleanup"]).if), /always\(\)/);
+    const initialSteps = object(jobs["initial-installed-deployment"]).steps;
+    assert.ok(Array.isArray(initialSteps));
+    const cutoverUpload = initialSteps
+      .map(object)
+      .find((step) => String(object(step.with ?? {}).name).startsWith("control-cutover-"));
+    assert.ok(cutoverUpload);
+    assert.equal(cutoverUpload.if, "always()");
+    assert.equal(object(cutoverUpload.with)["if-no-files-found"], "warn");
+    const cutoverPaths = String(object(cutoverUpload.with).path).split("\n");
+    const runnerTemp = "$" + "{{ runner.temp }}";
+    for (const path of [
+      `${runnerTemp}/cutover-intent.json`,
+      `${runnerTemp}/cutover-receipt.json`,
+      `${runnerTemp}/selection/cutover-intent.json`,
+      `${runnerTemp}/selection/cutover-receipt.json`,
+    ])
+      assert.ok(cutoverPaths.includes(path));
     assert.deepEqual(object(jobs.operate).needs, [
       "proofs",
       "initial-installed-deployment",

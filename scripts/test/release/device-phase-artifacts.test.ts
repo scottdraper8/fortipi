@@ -21,6 +21,7 @@ import {
   readHistoricalSelectionOwnershipArtifacts,
   readSelectionOwnershipArtifacts,
 } from "../../device-phase-artifacts.ts";
+import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
 import {
   type ArtifactReference,
   canonicalJson,
@@ -127,6 +128,57 @@ test("historical selection recovery binds a failed ancestor run to exact separat
     ),
   );
 });
+function phaseCutoverReceipt(c: ReturnType<typeof candidate>, hash: string, workerName: string) {
+  const activeBefore = "1".repeat(32);
+  const retired = "2".repeat(32);
+  const activeAfter = "3".repeat(32);
+  const row = (id: string, className: string) => ({
+    id,
+    script: workerName,
+    className,
+    useSqlite: true,
+    qualifying: true,
+  });
+  const beforeInventory = [row(activeBefore, "ControlPlane"), row(retired, "RetiredControlPlane")];
+  const afterInventory = [
+    row(activeAfter, "ControlPlane"),
+    row(retired, "RetiredControlPlane"),
+    row(activeBefore, "RetiredControlPlanePreview"),
+  ];
+  const recordedAt = "2026-12-21T00:00:00.000Z";
+  return cutoverReceiptFromCustody(
+    {
+      sourceCommit: c.sourceCommit,
+      candidateSha256: hash,
+      scope: c.scope,
+      runId: 81,
+      runAttempt: 1,
+      confirmation: `deploy ${c.tag} ${c.sourceCommit} ${c.scope} final-v0.1-control-cutover`,
+      backend: "free",
+      workerName,
+    },
+    {
+      workerVersionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      deploymentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      migrationTag: "v3-v0.1-control",
+      activeControlPlaneId: activeBefore,
+      retiredControlPlaneId: retired,
+      inventory: beforeInventory,
+      inventorySha256: sha256(canonicalJson(beforeInventory)),
+    },
+    {
+      workerVersionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      deploymentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      migrationTag: "v5-v0.1-release-control",
+      activeControlPlaneId: activeAfter,
+      retiredControlPlaneId: retired,
+      retiredPreviewId: activeBefore,
+      inventory: afterInventory,
+      inventorySha256: sha256(canonicalJson(afterInventory)),
+    },
+    recordedAt,
+  );
+}
 async function fixture(
   t: TestContext,
   phase: DevicePhase = "a",
@@ -242,7 +294,10 @@ async function fixture(
     ...(expectedLinks.a ? { aReference } : {}),
     ...(expectedLinks.b ? { bReference } : {}),
     ...(phase === "initial"
-      ? { custody: { reference: custodyRef, record: wireRecord("custody.json", cipherBytes) } }
+      ? {
+          custody: { reference: custodyRef, record: wireRecord("custody.json", cipherBytes) },
+          cutover: phaseCutoverReceipt(c, hash, deployment.workerName),
+        }
       : {}),
   };
   const ownershipJournal: DeviceOwnershipJournal = {
@@ -788,6 +843,20 @@ test("public record byte boundary and closed metadata reject authenticated overs
     meta.custody.record.size = 65_537;
   });
   await assert.rejects(readDeviceCustodyArtifact(initial.input, initial.request), /unavailable/);
+});
+
+test("initial metadata rejects a missing or mutated cutover receipt before payload use", async (t) => {
+  const missing = await fixture(t, "initial");
+  await missing.rewrite((meta) => {
+    delete meta.cutover;
+  });
+  await assert.rejects(readDevicePhaseArtifact(missing.input, missing.request), /unavailable/);
+  const mutated = await fixture(t, "initial");
+  await mutated.rewrite((meta) => {
+    assert.ok(meta.cutover);
+    meta.cutover.after.activeControlPlaneId = "4".repeat(32);
+  });
+  await assert.rejects(readDevicePhaseArtifact(mutated.input, mutated.request), /unavailable/);
 });
 
 test("cleanup-only ownership accepts completed failed/cancelled initial jobs without granting phase/custody proof; missing and unfinished ownership remain unavailable", async (t) => {

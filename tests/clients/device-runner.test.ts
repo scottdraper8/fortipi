@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { canonicalJson, type Job } from "../../packages/fortipi-contract/dist/index.js";
+import { cutoverReceiptFromCustody } from "../../scripts/live-infrastructure-identity.ts";
 import {
   assertSelectionAcceptanceData,
   type SelectionAcceptanceData,
@@ -24,7 +25,11 @@ import {
   selectionEvidenceCases,
   selectionTarget,
 } from "../../scripts/live-selection-evidence.ts";
-import { type DeploymentIdentity, sha256 } from "../../scripts/verify-release-gates.ts";
+import {
+  type DeploymentIdentity,
+  canonicalJson as gateJson,
+  sha256,
+} from "../../scripts/verify-release-gates.ts";
 import type { DeviceEvidenceData } from "./device-observer.ts";
 import {
   liveRecoveryReady,
@@ -352,6 +357,59 @@ async function selectionFixture(): Promise<{
     "peer-b",
     ...selectionEvidenceCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
   ];
+  const activeBefore = "1".repeat(32);
+  const retired = "2".repeat(32);
+  const activeAfter = "3".repeat(32);
+  const namespace = (id: string, className: string) => ({
+    id,
+    script: current.workerName,
+    className,
+    useSqlite: true,
+    qualifying: true,
+  });
+  const beforeInventory = [
+    namespace(activeBefore, "ControlPlane"),
+    namespace(retired, "RetiredControlPlane"),
+  ];
+  const afterInventory = [
+    namespace(activeAfter, "ControlPlane"),
+    namespace(retired, "RetiredControlPlane"),
+    namespace(activeBefore, "RetiredControlPlanePreview"),
+  ];
+  const phaseA = phases[0]?.deployment;
+  assert.ok(phaseA);
+  const cutover = cutoverReceiptFromCustody(
+    {
+      sourceCommit: current.sourceCommit,
+      candidateSha256: current.candidateSha256,
+      scope: "device-runner",
+      runId: 81,
+      runAttempt: 1,
+      confirmation: `deploy v0.1.0 ${current.sourceCommit} device-runner final-v0.1-control-cutover`,
+      backend: "free",
+      workerName: current.workerName,
+    },
+    {
+      workerVersionId: "00000000-0000-4000-8000-000000000050",
+      deploymentId: "00000000-0000-4000-8000-000000000060",
+      migrationTag: "v3-v0.1-control",
+      activeControlPlaneId: activeBefore,
+      retiredControlPlaneId: retired,
+      inventory: beforeInventory,
+      inventorySha256: sha256(gateJson(beforeInventory)),
+    },
+    {
+      workerVersionId: phaseA.workerVersionId,
+      deploymentId: phaseA.deploymentId,
+      migrationTag: "v5-v0.1-release-control",
+      activeControlPlaneId: activeAfter,
+      retiredControlPlaneId: retired,
+      retiredPreviewId: activeBefore,
+      inventory: afterInventory,
+      inventorySha256: sha256(gateJson(afterInventory)),
+    },
+    "2026-12-21T00:00:00.000Z",
+  );
   const history = {
     schemaVersion: 1 as const,
     mode: "performed" as const,
@@ -361,6 +419,7 @@ async function selectionFixture(): Promise<{
     executorIds: ids,
     phases,
     cases,
+    cutover,
     cleanup: {
       schemaVersion: 1 as const,
       state: "complete" as const,
