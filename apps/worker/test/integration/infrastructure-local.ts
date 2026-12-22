@@ -99,6 +99,14 @@ export async function completeLocalInfrastructureObservation(prior: {
         },
       },
       prior.baseBoundsSha256,
+      (section, facts) =>
+        process.stderr.write(
+          `${JSON.stringify({
+            diagnostic: "local-infrastructure-verification",
+            section,
+            ...(facts ? { facts } : {}),
+          })}\n`,
+        ),
     ),
   );
   return {
