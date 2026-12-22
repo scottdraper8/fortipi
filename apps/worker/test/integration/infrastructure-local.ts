@@ -329,22 +329,26 @@ export async function localStagingAndHistory() {
     const history = await privateWorkspace(runtime, roles);
     const revisions = new Set([history.initialRevision, history.binding.revision]);
     const historyBefore = await canonical(runtime, history.binding, history.token);
-    const below = { attempted: 2, accepted: revisions.size, status: 200 };
-    let committedStatus = 200;
-    while (revisions.size < 8) {
-      const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
-      const committed = await next.commit();
-      assert.equal(committed.status, 200);
-      await confirmedRelease(next);
-      history.binding = {
-        ...history.binding,
-        revision: committed.body.revision,
-        manifestHash: committed.body.manifestHash,
-      };
-      revisions.add(committed.body.revision);
-      committedStatus = committed.status;
-    }
-    const at = { attempted: 8, accepted: revisions.size, status: committedStatus };
+    const extendHistory = async (target: number) => {
+      let committedStatus = 200;
+      while (revisions.size < target) {
+        const next = await stageWorkspace(runtime, history.binding, history.token, history.files);
+        const committed = await next.commit();
+        assert.equal(committed.status, 200);
+        await confirmedRelease(next);
+        history.binding = {
+          ...history.binding,
+          revision: committed.body.revision,
+          manifestHash: committed.body.manifestHash,
+        };
+        revisions.add(committed.body.revision);
+        committedStatus = committed.status;
+      }
+      return committedStatus;
+    };
+    const below = { attempted: 7, accepted: 7, status: await extendHistory(7) };
+    assert.equal(revisions.size, below.accepted);
+    const at = { attempted: 8, accepted: 8, status: await extendHistory(8) };
     assert.equal(revisions.size, 8);
     const bindingBeforeRefusal = await runtime.api<D.WorkspaceBinding>(
       `/v1/workspaces/${history.binding.workspaceId}`,
