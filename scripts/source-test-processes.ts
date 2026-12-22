@@ -116,6 +116,9 @@ const admissionFailureName =
   "integrated persistent runtime retains actual Pi input and repairs the same admission across both acknowledged SIGKILL boundaries";
 const failureNames = new Set<string>([
   "an RPC callback can reenter its pending initialization more than once",
+  "public backup retains exact Pi transcript and committed Computer file bytes with scoped immutable downloads",
+  "a genuinely partial file-bearing Workspace cannot publish a completed public backup",
+  "an unavailable local Workspace keeps a real Pi aggregate unavailable without publishing a subset",
   "actual PiHarness fixed wake preserves sleeping work across an older idle outcome",
   "actual PiHarness retry rereads replacement delayed work after a failed reopen",
   "host stopped receipt survives actual managed Wrangler SIGKILL before successful acknowledgment",
@@ -184,6 +187,7 @@ const failureNames = new Set<string>([
 ]);
 const failurePaths = new Set<string>([
   "apps/worker/test/agent/controls.test.ts",
+  "apps/worker/test/agent/admin-file-bearing.test.ts",
   "apps/worker/test/agent/runtime-reentry.test.ts",
   "apps/worker/test/agent/reentry-worker.ts",
   "apps/worker/test/agent/pi-fixed-wake.test.ts",

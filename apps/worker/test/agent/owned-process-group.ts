@@ -39,6 +39,15 @@ export function startupMarker(output: string): StartupMarker {
     output.match(/(?<![A-Za-z0-9_])(?:ERR_[A-Z_]+|E[A-Z0-9_]+|MODULE_NOT_FOUND)(?![A-Za-z0-9_])/g),
   );
   if (codes.has("EADDRINUSE") || codes.has("ERR_ADDRESS_IN_USE")) return "address-in-use";
+  if (
+    /Address already in use \((?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}\)\. Please check that you are not already running a server on this address or specify a different port with --port\./.test(
+      output,
+    ) ||
+    output.includes(
+      'Address already in use (socket "direct:1:default"). Please check that you are not already running a server on this address or specify a different port with --port.',
+    )
+  )
+    return "address-in-use";
   if (codes.has("ERR_MODULE_NOT_FOUND") || codes.has("MODULE_NOT_FOUND"))
     return "module-unavailable";
   if (
