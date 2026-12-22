@@ -4,19 +4,19 @@
     "workers-policy": {
       "catalogSha256": "3e27f68e18881bb254fdd75a7f41dc27ad4cb5d25b2715de4643393f2187d6c0",
       "snapshot": {
-        "commit": "66c765b4b5dd3f9db586e58801c6c7ea5ea27f2a",
+        "commit": "1a7ac43fe2cb54754306f031c21c88a017636d3c",
         "version": null,
         "paths": {
-          "src/content/docs/workers/platform": "a3940a418ea002a25686957a8a3d0a802fecffcd88922625ce553a5e8e01fcda",
+          "src/content/docs/workers/platform": "b815912a2820eb94fe974db6ba84965eee0ff72298ca38193970d79a57fde1c5",
           "src/content/partials/workers/outbound-request-body-limits.mdx": "18f851260038816761c8963e98fbb0ff7afa76ce583d3295d55ce0e90dad69f1",
           "src/content/partials/workers/wall-time-limits.mdx": "49cc77460a529360532c1ba86132dc745dda113a063661481a99135104ad6336",
           "src/content/partials/workers/compute-per-request.mdx": "2feb35882f85b440a0b31921823e8dfc26cccf137f100dc6e2c86ebe9457f331"
         },
-        "sha256": "9657f659ef2fed3a153302e5a31fb3c31fa1912c144714e8b945289cb2c7dbee"
+        "sha256": "6ebc1822905be5504153ce177ed11fb3da8b05f2aeda678a3d5787bf6440ef69"
       },
       "pins": {},
-      "reviewedAt": "2026-12-21T02:22:48.939Z",
-      "reviewNote": "Reviewed Cloudflare docs f3fd583a..66c765b4 (61 repository commits). Within the watched Workers platform tree only pricing.mdx changed: Vectorize is now documented on both Workers Free and Paid rather than paid-only. FortiPi has no Vectorize binding, dependency or code path; request-body, wall-time and compute-limit partials are byte-identical, and conservative Free defaults remain unchanged. SAFE_RETAIN; no new capability is adopted and account-wide headroom remains unknown."
+      "reviewedAt": "2026-12-22T02:48:19.000Z",
+      "reviewNote": "Reviewed cloudflare-docs through 1a7ac43f across all watched Workers policy paths. Changes correct first-migration raw API failure to HTTP 412/error 10079, clarify Python SDK bundling, and document that Workers upgraded from Free to Paid require a new version before paid CPU defaults apply. FortiPi stays Free by default, performs the governed final Wrangler deployment, does not infer paid capacity, and does not depend on the corrected raw-API status. SAFE_RETAIN; paid validation remains explicitly gated and redeployed."
     },
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
@@ -67,18 +67,18 @@
     "workers-compatibility": {
       "catalogSha256": "4fd0686da2a0552c666942fc950197304baa684b1cd1233e5b443559767dd2e5",
       "snapshot": {
-        "commit": "1ccd3042b2f2aa4dcde94ad4113aff7db13e5d5b",
+        "commit": "1a7ac43fe2cb54754306f031c21c88a017636d3c",
         "version": null,
         "paths": {
           "src/content/docs/workers/configuration/compatibility-dates.mdx": "fe6715e5fcc7b59042450f660aea243a60257b76ed63b806064e2a0db9a7ea95",
           "src/content/docs/workers/configuration/compatibility-flags.mdx": "77675f1756e82b577d1acb1b650b0c5f31c94f9356dbaaa5a413f3d6b7a57629",
-          "src/content/compatibility-flags": "8cb7b091e2e80b923c954b3ae2818a00aa55726a003afc2aea9bdd89ac8c8e5b"
+          "src/content/compatibility-flags": "086cda19367d523d5d88d9b6fddc0a6f4a952b4a93e03f035d0cc9652b06dc94"
         },
-        "sha256": "511597cf2cbc7ae616fd50a51b658f4dfb4a0b8abc878f50d524a4d8b7b4cc29"
+        "sha256": "84a12e9993f4e5392efef59c59159b04879bfbf99f8bf950c1cbd0b7fcc65098"
       },
       "pins": {},
-      "reviewedAt": "2026-12-18T09:41:13.261Z",
-      "reviewNote": "Reviewed Cloudflare docs workers-compatibility 2021eea4..1ccd3042. The two configuration pages are byte-identical; the sole watched change adds websocket_send_usv_string and inverse websocket_send_legacy_string, with automatic enablement on 2027-01-26. The new behavior converts lone UTF-16 surrogates passed to WebSocket.send() to U+FFFD; legacy behavior emits invalid WTF-8 and compliant peers close. pedantic_wpt also implies the new behavior from that date. FortiPi pins 2026-11-10, enables neither new flag nor pedantic_wpt, and its Worker WebSocket text frames are JSON-serialized, so this drift does not alter current behavior. nodejs_compat is unchanged; enable_request_signal remains required because its default date is 2026-11-17; request_signal_passthrough is unchanged and explicit; no_web_socket_compression is unchanged, independent, and remains the required compression mitigation. Retain date and existing flags; SAFE_RETAIN."
+      "reviewedAt": "2026-12-22T02:48:19.000Z",
+      "reviewNote": "Reviewed cloudflare-docs through 1a7ac43f across the complete watched compatibility paths. The global_fetch_strictly_public text now accurately says edge fetch blocks direct IP literals except 1.1.1.1 endpoints and hostnames resolving to private/internal ranges; the Python external SDK text is clarification only. FortiPi uses no direct IP-literal Worker fetch and does not enable this opt-in flag or deploy Python Workers. SAFE_RETAIN with the pinned compatibility date and existing hostname-based provider/API boundaries."
     },
     "computer-fuse": {
       "catalogSha256": "c4c8b17f74da3c8b3563522a2c0d5356d4805d624ce4de15cb25a3e8c34051cc",
@@ -311,11 +311,11 @@
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "54cc3f3ef608f84142960a400f6fc853abafbe8f",
+        "worker": "6006aa71b8c58d7867401d498da4404fdb525778",
         "packages": "e077ddc9b3cf495140ffe3892225d14d0521e712"
       }
     },
-    "cohortSha256": "39dea7dd757938c830121fcb9ca1eb698c200344c3bd037b4f3090d1468f7309",
+    "cohortSha256": "fc6cbeab4543ac766b80fd6d0c786af20dacc914b45c907fa7a1d0333e52c393",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
