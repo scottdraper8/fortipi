@@ -108,6 +108,14 @@ test("startup markers expose only explicit code categories", () => {
   for (const [output, marker] of [
     ["Error: listen EADDRINUSE: private-address", "address-in-use"],
     ["MiniflareCoreError [ERR_ADDRESS_IN_USE]: private-address", "address-in-use"],
+    [
+      "Address already in use (localhost:60411). Please check that you are not already running a server on this address or specify a different port with --port.",
+      "address-in-use",
+    ],
+    [
+      'Address already in use (socket "direct:1:default"). Please check that you are not already running a server on this address or specify a different port with --port.',
+      "address-in-use",
+    ],
     ["Error [ERR_MODULE_NOT_FOUND]: private-module", "module-unavailable"],
     ["code: 'ENOMEM', private-detail", "memory"],
     ["code: 'EACCES', private-path", "permission"],
@@ -117,6 +125,7 @@ test("startup markers expose only explicit code categories", () => {
     assert.equal(startupMarker(output), marker);
   for (const output of [
     "private-canary: address already in use; module unavailable; out of memory; permission denied",
+    "Address already in use (private.example:60411). Please check that you are not already running a server on this address or specify a different port with --port.",
     "The service was stopped; runtime failed; no such file",
     "prefixEADDRINUSE EADDRINUSE_suffix ERR_MODULE_NOT_FOUND_suffix",
     "prefixERR_ADDRESS_IN_USE ERR_ADDRESS_IN_USE_suffix",

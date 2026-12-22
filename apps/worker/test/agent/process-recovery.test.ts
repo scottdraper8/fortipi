@@ -94,6 +94,18 @@ test("standalone readiness refuses a foreign listener after actual runtime death
     if (result.status === "rejected") failure ??= { error: result.reason };
   if (failure) throw failure.error;
 });
+test("initial standalone startup retries a raced port handoff before exposing its endpoint", {
+  timeout: 30000,
+}, async (t) => {
+  const h = await processHarness(undefined, { initialPortCollision: true });
+  try {
+    const response = await fetch(`${h.origin}/__test/ping`, { signal: t.signal });
+    assert.equal(response.status, 200);
+  } finally {
+    await h.close();
+  }
+});
+
 test("SIGKILL/reopen preserves canary, allocation provenance and stable accepted input", {
   timeout: 90000,
 }, async (t) => {

@@ -103,13 +103,38 @@ async function runtimePorts(): Promise<readonly [number, number]> {
 /** A real standalone Wrangler/workerd process. createTestHarness cannot persist. */
 export async function processHarness(
   main = resolve("apps/worker/test/agent/runtime-worker.ts"),
-  options: { holdAfterSubmit?: true; lifecycleAdmissions?: 8 } = {},
+  options: {
+    holdAfterSubmit?: true;
+    lifecycleAdmissions?: 8;
+    initialPortCollision?: true;
+  } = {},
 ) {
   const sourcePath = sourceRecoveryPath();
   const currentHarness = ++harnessOrdinal;
   const runId = randomUUID();
   const directory = await mkdtemp(join(tmpdir(), "fortipi-process-"));
-  const [port, inspector] = await runtimePorts();
+  let [port, inspector] = await runtimePorts();
+  let initialCollision: Server | undefined;
+  const openInitialCollision = async () => {
+    if (!options.initialPortCollision) return;
+    const server = createServer((socket) => socket.destroy());
+    initialCollision = server;
+    await new Promise<void>((accept, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        accept();
+      });
+    });
+  };
+  const closeInitialCollision = async () => {
+    const server = initialCollision;
+    if (!server) return;
+    initialCollision = undefined;
+    await new Promise<void>((accept, reject) =>
+      server.close((error) => (error ? reject(error) : accept())),
+    );
+  };
   const configPath = join(directory, "wrangler.json");
   const policy = structuredClone(freeInfrastructurePolicy);
   // Explicit lifecycle/recovery headroom; default and Free quota vehicles stay1.
@@ -151,7 +176,7 @@ export async function processHarness(
   let owned: OwnedRuntime | undefined;
   let childInvocation = 0;
   let stopJoin: Promise<void> | undefined;
-  const origin = `http://127.0.0.1:${port}`;
+  const origin = () => `http://127.0.0.1:${port}`;
   const api = async <T>(
     path: string,
     body?: unknown,
@@ -161,7 +186,7 @@ export async function processHarness(
     const signal = AbortSignal.timeout(20000);
     let stage: RequestFailure["stage"] = "response";
     try {
-      const response = await fetch(`${origin}${path}`, {
+      const response = await fetch(`${origin()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -322,7 +347,7 @@ export async function processHarness(
         const signal = AbortSignal.timeout(300);
         attempts++;
         try {
-          const response = await fetch(`${origin}/__test/ping`, { signal });
+          const response = await fetch(`${origin()}/__test/ping`, { signal });
           status = response.status;
           if (response.ok && announcementMatches() === true) {
             ready = true;
@@ -482,10 +507,23 @@ export async function processHarness(
     return stopJoin;
   }
   try {
-    await start();
+    await openInitialCollision();
+    for (let collisionRetries = 0; ; collisionRetries++) {
+      try {
+        await start();
+        break;
+      } catch (error) {
+        if (startupMarker(output) !== "address-in-use" || collisionRetries >= 2) throw error;
+        await stop("SIGTERM");
+        await closeInitialCollision();
+        [port, inspector] = await runtimePorts();
+      }
+    }
+    await closeInitialCollision();
   } catch (error) {
     try {
       await stop("SIGTERM");
+      await closeInitialCollision();
       await rm(directory, { recursive: true, force: true });
     } catch {
       /* Preserve startup's original error; an unconfirmed join retains its block. */
@@ -493,7 +531,7 @@ export async function processHarness(
     throw error;
   }
   return {
-    origin,
+    origin: origin(),
     inspectorPort: inspector,
     api,
     async armBarrier(agentId: string, point: ProcessArm["point"], fault?: "hold" | "reject") {
