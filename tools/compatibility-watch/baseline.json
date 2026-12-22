@@ -153,21 +153,21 @@
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
       "snapshot": {
-        "commit": "a2ca8ecfd26aab9167b805167e2b536fa8b76e0b",
+        "commit": "7a87ea8013264e62b24101115b4167e93f7895f1",
         "version": "4.176.2",
         "paths": {
-          "packages/wrangler": "2e605d5c851c6e18ca0b6f6c564ccb93014089ffa32648b38f0b76104e3fa9de",
+          "packages/wrangler": "4016ccfc71151730247f60909cc0411eff5d3c6c77b49f5defdb8e786f5ca775",
           "packages/wrangler/package.json": "249560b90805083a898aa34d995eb7943a3a67206754fcc37a6e2f6b7ed861f2",
           "packages/autoconfig": "9e4243df8c2e24dba0a8f5f4214f92c97e8fa79d28e762bc5f4c08c6a4267e5e"
         },
-        "sha256": "54ec0bb25e6fa0d7089c912219621b6901384dc647726ece709d0616748b15f0"
+        "sha256": "77a4dc63ac713dc88c8046d9f1fb3d6ab1d3fb06d95dbb3ce5602bd1ce4be1cc"
       },
       "pins": {
         "apps/worker/package.json#devDependencies/wrangler": "4.172.1",
         "packages/fortipi-cli/package.json#dependencies/wrangler": "4.172.1"
       },
-      "reviewedAt": "2026-12-21T23:32:55.300Z",
-      "reviewNote": "Reviewed workers-sdk bc9cf71d..a2ca8ecf through the complete watched Wrangler/autoconfig paths. The new increment moves wrangler init to dashboard-download-only behavior, delegates creation/import to an explicit create-cloudflare package, refuses occupied destinations and uses exclusive file writes; it also relocates autoconfig E2E tests, removes a stale Qwik comment and updates a local explorer comment. FortiPi never invokes init or autoconfig and retains exact patched Wrangler 4.172.1 for deploy with an explicit absolute --config and the 20261207.1 runtime cohort. SAFE_RETAIN; no initialization, Vite, autoconfig or runtime behavior is adopted."
+      "reviewedAt": "2026-12-22T00:44:22.000Z",
+      "reviewNote": "Reviewed workers-sdk bc9cf71d..7a87ea80 through the complete watched Wrangler/autoconfig paths. Wrangler init now performs dashboard downloads only, delegates creation/import to an explicit create-cloudflare package, refuses occupied destinations and uses exclusive writes. The latest increment only updates Astro and vike-react inside the new autoconfig E2E fixture. FortiPi never invokes init or autoconfig and retains exact patched Wrangler 4.172.1 for deploy with an explicit absolute --config and the 20261207.1 runtime cohort. SAFE_RETAIN; no initialization, Vite, autoconfig or runtime behavior is adopted."
     },
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
@@ -311,11 +311,11 @@
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "2bcc9641499bfd1560b332a4dda6695f316ca092",
+        "worker": "54cc3f3ef608f84142960a400f6fc853abafbe8f",
         "packages": "e077ddc9b3cf495140ffe3892225d14d0521e712"
       }
     },
-    "cohortSha256": "d9eb90210d43e1bd8efb6f4efb29c85be9c683a948c5be7a1e37b7b796b22ddc",
+    "cohortSha256": "39dea7dd757938c830121fcb9ca1eb698c200344c3bd037b4f3090d1468f7309",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
@@ -384,7 +384,7 @@
       "wrangler": {
         "sourceFactsSha256": "c2767584355c83418efe467380f244afbaef05aabe1ca62ecc5f53dfcbe3bf22",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-21T23:32:55.300Z",
+        "basisReviewedAt": "2026-12-22T00:44:22.000Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@cloudflare/workers-types/-/workers-types-5.20261124.2.tgz",
@@ -419,7 +419,7 @@
             "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
           }
         ],
-        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through a2ca8ecf/4.176.2: endpoint migration, init/C3 replacement, autoconfig test relocation, local compressed streaming and newer runtime behavior are not adopted. FortiPi supplies an explicit absolute --config and pinned compatibility date; adoption requires aged coherent provenance plus deployment, image, migration, local-runtime and provider acceptance proof."
+        "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through 7a87ea80/4.176.2: endpoint migration, init/C3 replacement, autoconfig fixture dependency updates, local compressed streaming and newer runtime behavior are not adopted. FortiPi supplies an explicit absolute --config and pinned compatibility date; adoption requires aged coherent provenance plus deployment, image, migration, local-runtime and provider acceptance proof."
       }
     }
   }
