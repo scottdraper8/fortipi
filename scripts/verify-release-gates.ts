@@ -30,6 +30,7 @@ import {
   assertOperatorConfirmedFreePlan,
   type OperatorConfirmedFreePlan,
 } from "./operator-free-plan.ts";
+import { releaseOperationConfirmation } from "./release-operation-confirmation.ts";
 
 export { canonicalJson };
 export const REPOSITORY = "scottdraper8/fortipi";
@@ -1917,7 +1918,6 @@ export async function dispatchEnvironment(): Promise<void> {
   assert.match(string(process.env.RELEASE_SCOPE), /^[a-z0-9][a-z0-9._-]*$/);
   const operation = string(process.env.OPERATION);
   assert.ok(["candidate", "publish", "deploy", "verify"].includes(operation));
-  const { releaseOperationConfirmation } = await import("./live-infrastructure-identity.ts");
   assert.equal(
     process.env.CONFIRM,
     releaseOperationConfirmation(

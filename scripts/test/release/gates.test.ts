@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { appendFile, chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -87,6 +89,43 @@ import {
   temporary,
   workflow,
 } from "./fixtures.ts";
+
+test("release dispatch confirmation resolves without a module cycle", {
+  timeout: 10_000,
+}, async () => {
+  const source = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repository,
+    encoding: "utf8",
+  }).trim();
+  const child = spawn(process.execPath, ["scripts/verify-release-gates.ts", "dispatch"], {
+    cwd: repository,
+    env: {
+      PATH: process.env.PATH,
+      GITHUB_REPOSITORY: REPOSITORY,
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_SHA: source,
+      SOURCE_SHA: source,
+      EXPECTED_TAG: "v0.1.0",
+      RELEASE_VERSION: "0.1.0",
+      RELEASE_SCOPE: "fortipi",
+      OPERATION: "candidate",
+      CONFIRM: `candidate v0.1.0 ${source} fortipi`,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (data: Buffer) => {
+    stderr += data.toString();
+  });
+  try {
+    const [code, signal] = await once(child, "exit", { signal: AbortSignal.timeout(8_000) });
+    assert.equal(signal, null, stderr);
+    assert.equal(code, 0, stderr);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  }
+});
 
 test("candidate image identity matches authenticated metadata", () => {
   const c = candidate();
