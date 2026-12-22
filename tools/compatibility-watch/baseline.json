@@ -172,16 +172,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "12d79f4236ce9115700f348e7fb9dbd31246c6fc",
-        "version": "v1.20261217.1",
-        "sha256": "4673eaae506bfe5e34d9724ac47375ac97a53e5d8d838f7b7d7dbe5be2e82ce3",
+        "commit": "4e3dfb4d7f1d3babe5c4d1302d36a74b237cbdd5",
+        "version": "v1.20261219.1",
+        "sha256": "89f973c0b02003794e919c3aea26d7a7fb8519a432842236a19e4955c35aab79",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-18T08:36:14.405Z",
-      "reviewNote": "Reviewed workerd v1.20261216.1..v1.20261217.1 (7eef6fae..12d79f42): 38 commits add experimental UDP, fix socket/WebSocket close races, change node:fs symlink traversal, DO/RPC exception and entrypoint internals, pending-stream/SQLite GC, autogated Rust compression, and standalone multithreaded/cgroup sizing. No disclosed security fix compels adoption; v1.20261217.1 was not on npm and had no coherent Wrangler/Miniflare cohort at review time. Retain exact Wrangler 4.172.1 / Miniflare 5.20261207.1 / workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN; adoption requires exact-candidate WebSocket malformed-frame, durable recovery/SQLite/RPC, symlink, stream-GC, compression, tracing, container and provider deployment qualification."
+      "reviewedAt": "2026-12-22T04:24:02.403Z",
+      "reviewNote": "Reviewed workerd v1.20261217.1..v1.20261219.1 (12d79f42..4e3dfb4d; 57 commits). Fixes cover Durable Object alarm deletion and transaction ordering, legacy writable-stream re-entry and a RingBuffer use-after-free, stream errors and cppgc cages; SQLite moves to a 3.56.0 development snapshot. Future behavior includes onHibernate, opt-in RPC async-context capture, WebSocket USV strings from 2027-01-26, configurable blockConcurrencyWhile timeout and arbitrary HTTP methods. No CVE is disclosed. FortiPi imports none of those APIs or flags; its 2026-11-10 date retains legacy WebSocket behavior. Production is Cloudflare-managed; pinned workerd is development/test-only and FortiPi starts no local runtime. Retain Wrangler 4.172.1 / Miniflare 5.20261207.1 / workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN as a reference only; adoption requires a coherent authenticated cohort and exact-candidate recovery, RPC, WebSocket, stream, memory, HTTP, container and provider qualification."
     },
     "node": {
       "catalogSha256": "0a488087c41ec420785d701b374ddaec6ba80d9cc422ad935b82918978dc6869",
