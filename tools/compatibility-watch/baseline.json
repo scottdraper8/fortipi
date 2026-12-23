@@ -120,12 +120,12 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "975c2f272714b7676eb634510e4646b7b18d2aa5",
+        "commit": "9e875e640125efcc93004d10cab227a688e3e333",
         "version": "1.11.0",
         "paths": {
           "packages/agent": "1c4d0683a9554e01859123690d47113db3fae4a07ffbf872202928943a480741",
           "packages/ai": "6a93b41bf4b07b38ef4a5fa1b1e2e6c84cac041352c098da197f3b2ceb4fa846",
-          "packages/chord": "bf58a95ffc20b0f0e35886db80864bae3a768844b2a42c8fec3421381cbd329e",
+          "packages/chord": "750c1cf21a77e7746c117be71aad691c98cdbc3cda8877612ca308a4e860d84a",
           "packages/codemode": "ee0bc9fe9e42a60074428c7283537db6c7d7836a2127156fdd67ca61d745cb28",
           "packages/durable": "83077db1fd6e0068dd153c35826aaac230281ca7c59c7706a8b66f2a856fb1d1",
           "packages/env": "c67fb893c8489f8b2925de239459405a3e2dcc2c80c987ecbbd22254b57ca06b",
@@ -135,7 +135,7 @@
           "packages/tui": "9b88d4cf9f0071514b02d77e53af6d95dd5d07cf43d2c5953a6cbbe39d8d20f1",
           "packages/durable/package.json": "46652532a450cd082b75ff60d10dd1adb036d53edc8f9741d70bb01d957fe5a5"
         },
-        "sha256": "57b8227290498ce71f825a72bb62a078003af70a04692759ac021c6a3e2fb125"
+        "sha256": "801a34e265470f6285eb4c0b8debcb110851026f10d5a83b9c71847fb62364e1"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-23T01:10:03.310Z",
-      "reviewNote": "Reviewed Pi 617e7da0..975c2f27 across every watched package. Agent, codemode, MCP, schema, telemetry and TUI are unchanged. The increment adds shell-timeout exit diagnostics, hidden Windows pi-env child windows, Chord acknowledgement of externally installed plugin dependencies, preferred-provider ordering, and optional Google/Radius OAuth display data. FortiPi imports none of the changed env/plugin/provider paths, supports only OpenAI, Anthropic and OpenAI Codex, and retains exact Pi/Chord 1.6.0 with the real Pi Durable loop. Existing replay, cancellation, storage, process and provider gates remain required. SAFE_RETAIN; no observed tip behavior is adopted."
+      "reviewedAt": "2026-12-23T01:47:29.916Z",
+      "reviewNote": "Reviewed Pi 617e7da0..9e875e64 across every watched package. Through 975c2f27, agent, codemode, MCP, schema, telemetry and TUI were unchanged; env gained shell-timeout diagnostics and hidden Windows children, Chord external-install acknowledgement, AI preferred-provider ordering, and optional Google/Radius OAuth display data. The new increment changes only Chord's unreleased plugin API: installed(name, ctx) becomes acceptInstall(accept, ctx), with one discovery, per-install-top judgement including excluded sharers, immediate credit and one verify; the 1.11.0 manifest is unchanged. FortiPi retains exact Pi/Chord 1.6.0, imports no chord/plugins path, and adopts none of this behavior. SAFE_RETAIN; adoption still requires atomic Pi-family and plugin/restart qualification."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -320,7 +320,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-23T01:10:03.310Z",
+        "basisReviewedAt": "2026-12-23T01:47:29.916Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -351,7 +351,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Reviewed through 975c2f27: env timeout diagnostics, Windows process hiding, Chord external-install acknowledgement and provider/UI changes are not adopted. Future adoption requires coherent provenance plus process, plugin-integrity, provider/model, replay, recovery, cancellation, storage migration and deployed-equivalence qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Reviewed through 9e875e64: env diagnostics, Windows process hiding, provider/UI changes and Chord's unreleased external-install acceptance API are not adopted; FortiPi imports no chord/plugins path. Future adoption requires coherent provenance plus process, plugin/restart integrity, provider/model, replay, recovery, cancellation, storage migration and deployed-equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
