@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import type { CloudflareRead } from "./deploy-smoke.ts";
 import { projectCutoverProvider } from "./deployment-observation.ts";
 import {
+  finalCutoverConfirmationSuffix,
+  releaseOperationConfirmation,
+} from "./release-operation-confirmation.ts";
+import {
   assertDeployment,
   canonicalJson,
   type DeploymentIdentity,
@@ -10,6 +14,8 @@ import {
   sha256,
   string,
 } from "./verify-release-gates.ts";
+
+export { finalCutoverConfirmationSuffix, releaseOperationConfirmation };
 
 const bindings = [
   ["CONTROL_PLANE", "ControlPlane"],
@@ -115,7 +121,6 @@ export async function readInfrastructureNamespaces(
   return { namespaces, metadataSha256: sha256(canonicalJson({ version, inventory: listed })) };
 }
 
-export const finalCutoverConfirmationSuffix = "final-v0.1-control-cutover";
 export const cutoverPreviewTag = "v4-retain-v0.1-preview-control";
 export const cutoverReleaseTag = "v5-v0.1-release-control";
 export const retiredControlClass = "RetiredControlPlane";
@@ -261,15 +266,6 @@ export function assertCutoverBinding(value: CutoverBinding): void {
   string(value.confirmation, 512);
   assert.ok(value.backend === "free" || value.backend === "cloud-js" || value.backend === "linux");
   assert.match(value.workerName, /^[a-z0-9][a-z0-9-]{0,62}$/);
-}
-export function releaseOperationConfirmation(
-  operation: string,
-  versionTag: string,
-  source: string,
-  scope: string,
-): string {
-  const base = `${operation} ${versionTag} ${source} ${scope}`;
-  return operation === "deploy" ? `${base} ${finalCutoverConfirmationSuffix}` : base;
 }
 export function assertPreparedCutoverMigrations(
   migrations: unknown,
