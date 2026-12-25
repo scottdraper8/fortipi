@@ -311,7 +311,7 @@
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "6ed98cc0f8193e8d17e86f2458e940d04a782b01",
+        "worker": "836f6b5251be733701b0cfb2e68c6b762e46c950",
         "packages": "4dd6df042ec5a97af6433898d05afeeadc8d2618"
       }
     },
