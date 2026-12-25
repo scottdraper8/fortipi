@@ -2583,7 +2583,7 @@ if (import.meta.main) {
     const args = cliArgs();
     const operation = process.argv[2];
     if (operation === "descriptor") {
-      const descriptor = JSON.parse(string(process.env.FORTIPI_POST_CUTOVER_RECOVERY));
+      const descriptor = JSON.parse(string(process.env.FORTIPI_POST_CUTOVER_RECOVERY, 4096));
       assertPostCutoverRecoveryDescriptor(descriptor);
       await saveJson(string(args.out), descriptor);
     } else if (operation === "preflight")
