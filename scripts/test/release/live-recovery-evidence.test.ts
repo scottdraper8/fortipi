@@ -520,6 +520,14 @@ async function controlled() {
       before: f.input.beforeCheckpoint,
     });
     const performedProvider = await recoverProvider({ ...f.input, mode: "perform" }, f.ports);
+    const verifiedProvider = await recoverProvider(
+      {
+        ...f.input,
+        mode: "verify-existing",
+        retainedTransitionSha256: performedProvider.transitionSha256,
+      },
+      f.ports,
+    );
     const c = retainedCandidate;
     observePhase("consumer");
     const installedFixture = await installCandidate(manifestPath, resolve(root, "installed"));
@@ -1179,14 +1187,6 @@ async function controlled() {
     const verifyDeployment = resolve(root, "verify-deployment.json");
     await saveJson(verifyDeployment, link.current);
     await copyFile(result.currentReceiptPath, `${verifyDeployment}.cli.json`);
-    const verifiedProvider = await recoverProvider(
-      {
-        ...f.input,
-        mode: "verify-existing",
-        retainedTransitionSha256: performedProvider.transitionSha256,
-      },
-      f.ports,
-    );
     const verifyProviderDirectory = resolve(root, "verify-provider");
     const verifyCheckpointDirectory = resolve(verifyProviderDirectory, "application-recovery");
     await mkdir(verifyCheckpointDirectory, { recursive: true, mode: 0o700 });
