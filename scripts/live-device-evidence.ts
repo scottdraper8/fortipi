@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import {
@@ -16,7 +16,18 @@ import {
 } from "../tests/clients/live-device.ts";
 import { type IssuedRole, RoleContext } from "../tests/clients/roles.ts";
 import { validateRecoveryRetention } from "./application-recovery-retention.ts";
-import { cloudflareRequest, observeDeployment } from "./deploy-smoke.ts";
+import {
+  assertApplicationAuthorityOnly,
+  assertProviderAuthorityOnly,
+  assertTokenFreeAuthority,
+} from "./credential-authority.ts";
+import { assertCurrentDeviceJobObservation } from "./current-device-job-observation.ts";
+import {
+  assertApplicationDeploymentCheckpoint,
+  authenticateApplicationDeployment,
+  cloudflareRequest,
+  observeDeployment,
+} from "./deploy-smoke.ts";
 import {
   authorizeCurrentDeviceJob,
   type CurrentDeviceJobContext,
@@ -40,6 +51,7 @@ import {
   type LiveDeviceOwnership,
 } from "./live-device-allocation.ts";
 import {
+  type LiveDeviceCustodyEnvelope,
   type LiveDeviceCustodyFrame,
   openLiveDeviceRole,
   sealLiveDeviceRole,
@@ -49,11 +61,25 @@ import {
   loadLiveDeviceInstallation,
 } from "./live-device-installation.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
-import { assertReleaseResourceCrossBinding } from "./release-resource-identities.ts";
+import type {
+  PostCutoverRecoveryDraft,
+  PostCutoverRecoveryReceipt,
+} from "./post-cutover-deploy-recovery.ts";
+import {
+  assertPostCutoverRecoveryControl,
+  recoveryCheckpointEvidenceSha256,
+} from "./post-cutover-recovery-evidence.ts";
+import {
+  assertReleaseResourceCrossBinding,
+  releaseCapacityBytes,
+  releaseWorkspaceCreateBody,
+  stableReleaseAgentRequestId,
+} from "./release-resource-identities.ts";
 import {
   type ArtifactReference,
   assertDeployment,
   assertGate,
+  assertProducer,
   canonicalJson,
   cliArgs,
   type DeploymentIdentity,
@@ -75,6 +101,21 @@ import {
 
 const stable = ({ checkedAt: _time, ...identity }: DeploymentIdentity) => identity;
 const maximum = 1_048_576;
+async function durableExclusive(path: string, data: Buffer): Promise<void> {
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.writeFile(data);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  const directory = await open(dirname(path), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
 type Setup = Awaited<ReturnType<typeof setup>>;
 async function setup(installationPath: string, expected: DeviceJob) {
   const local = await loadLiveDeviceInstallation(installationPath);
@@ -84,10 +125,19 @@ async function setup(installationPath: string, expected: DeviceJob) {
   };
   const context = currentDeviceJobContext();
   assert.equal(context.job, expected);
-  const job = await authorizeCurrentDeviceJob(
-    { loaded, context },
-    githubRequest(process.env.GITHUB_TOKEN),
-  );
+  const job = process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH
+    ? assertCurrentDeviceJobObservation(
+        await readJson(resolve(process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH)),
+        loaded,
+        context,
+      )
+    : await (async () => {
+        assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
+        return authorizeCurrentDeviceJob(
+          { loaded, context },
+          githubRequest(process.env.GITHUB_TOKEN),
+        );
+      })();
   const prepared = await verifyPrepared(local.installed.prepared);
   assert.equal(prepared.sourceCommit, loaded.candidate.sourceCommit);
   assert.equal(prepared.assetManifestSha256, loaded.candidate.assetManifestSha256);
@@ -97,37 +147,44 @@ async function setup(installationPath: string, expected: DeviceJob) {
     loaded,
     context,
     job,
-    mode: context.operation === "deploy" ? ("perform" as const) : ("verify-existing" as const),
+    mode: context.operation === "verify" ? ("verify-existing" as const) : ("perform" as const),
   };
 }
-async function keys(state: Setup, provider = true) {
-  // Refresh the actual current source/job/attempt after all artifact awaits.
-  await authorizeCurrentDeviceJob(state, githubRequest(process.env.GITHUB_TOKEN));
-  const admin = process.env.FORTIPI_ADMIN_TOKEN;
-  assert.ok(typeof admin === "string" && admin.length >= 32);
-  if (!provider) return { admin, account: undefined, token: undefined };
-  const account = process.env.CLOUDFLARE_ACCOUNT_ID,
-    token = process.env.CLOUDFLARE_API_TOKEN;
-  assert.ok(
-    account &&
-      /^[a-f0-9]{32}$/.test(account) &&
-      sha256(account) === state.target.accountBindingSha256,
-  );
-  assert.ok(token && token.length > 0);
-  return { admin, account, token };
+async function reauthorize(state: Setup) {
+  if (!process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH) {
+    assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
+    await authorizeCurrentDeviceJob(state, githubRequest(process.env.GITHUB_TOKEN));
+  }
 }
-async function observe(state: Setup, cli: unknown, secret: Awaited<ReturnType<typeof keys>>) {
-  assert.ok(secret.account && secret.token);
+async function applicationAuthority(state: Setup) {
+  await reauthorize(state);
+  return assertApplicationAuthorityOnly().admin;
+}
+async function providerAuthority(state: Setup) {
+  await reauthorize(state);
+  const provider = assertProviderAuthorityOnly();
+  assert.ok(
+    /^[a-f0-9]{32}$/.test(provider.account) &&
+      sha256(provider.account) === state.target.accountBindingSha256,
+  );
+  return provider;
+}
+async function observeProvider(state: Setup, cli: unknown) {
+  const provider = await providerAuthority(state);
   return observeDeployment(
     state.loaded.candidate,
     state.loaded.hash,
     state.target,
     state.installed.prepared,
     cli,
-    cloudflareRequest(secret.account, state.target.accountBindingSha256, secret.token),
-    fetch,
-    secret.admin,
+    cloudflareRequest(provider.account, state.target.accountBindingSha256, provider.token),
   );
+}
+async function authenticateApplication(state: Setup, deployment: DeploymentIdentity) {
+  const admin = await applicationAuthority(state);
+  const checkpoint = await authenticateApplicationDeployment(deployment, state.target, admin);
+  assertApplicationDeploymentCheckpoint(checkpoint, deployment);
+  return admin;
 }
 function name(
   prefix: string,
@@ -141,9 +198,12 @@ export async function findReference(
   loaded: LoadedDeviceCandidate,
   context: CurrentDeviceJobContext,
   expectedId?: number,
+  allowPriorAttempts = false,
 ): Promise<ArtifactReference> {
   const request = githubRequest(process.env.GITHUB_TOKEN);
-  const selected: Record<string, unknown>[] = [];
+  const selected: { artifact: Record<string, unknown>; runAttempt: number }[] = [];
+  const exactName = name(prefix, loaded, context);
+  const attemptPrefix = `${prefix}-${loaded.candidate.sourceCommit}-${loaded.candidate.scope}-${context.runId}-`;
   for (let page = 1; page <= 20; page++) {
     const listing = object(
       await request(
@@ -153,15 +213,30 @@ export async function findReference(
     assert.ok(Array.isArray(listing.artifacts) && listing.artifacts.length <= 100);
     const total = integer(listing.total_count);
     assert.ok(total <= 2000);
-    selected.push(
-      ...listing.artifacts.map(object).filter((row) => row.name === name(prefix, loaded, context)),
-    );
+    for (const artifact of listing.artifacts.map(object)) {
+      const artifactName = string(artifact.name);
+      if (!allowPriorAttempts) {
+        if (artifactName === exactName) selected.push({ artifact, runAttempt: context.runAttempt });
+        continue;
+      }
+      if (!artifactName.startsWith(attemptPrefix)) continue;
+      const runAttempt = Number(artifactName.slice(attemptPrefix.length));
+      if (Number.isSafeInteger(runAttempt) && runAttempt >= 1 && runAttempt <= context.runAttempt)
+        selected.push({ artifact, runAttempt });
+    }
     if (page * 100 >= total) break;
     assert.ok(page < 20);
   }
-  assert.equal(selected.length, 1, "One exact phase artifact required");
-  const artifact = selected[0];
-  assert.ok(artifact);
+  assert.ok(selected.length > 0, "One exact phase artifact required");
+  selected.sort((left, right) => right.runAttempt - left.runAttempt);
+  const chosen = selected[0];
+  assert.ok(chosen);
+  assert.equal(
+    selected.filter((row) => row.runAttempt === chosen.runAttempt).length,
+    1,
+    "One exact phase artifact required",
+  );
+  const artifact = chosen.artifact;
   const artifactId = integer(artifact.id);
   if (expectedId !== undefined) assert.equal(artifactId, expectedId);
   assert.equal(artifact.expired, false);
@@ -169,9 +244,9 @@ export async function findReference(
   assert.match(artifactDigest, /^sha256:[a-f0-9]{64}$/);
   return {
     runId: context.runId,
-    runAttempt: context.runAttempt,
+    runAttempt: chosen.runAttempt,
     artifactId,
-    artifactName: name(prefix, loaded, context),
+    artifactName: string(artifact.name),
     artifactDigest,
     candidateSha256: loaded.hash,
   };
@@ -181,8 +256,18 @@ function payload(phase: DevicePhaseArtifact, path: string) {
   assert.ok(result);
   return result.data;
 }
-export async function initial(loaded: LoadedDeviceCandidate, context: CurrentDeviceJobContext) {
-  const reference = await findReference("deployment-initial", loaded, context);
+export async function initial(
+  loaded: LoadedDeviceCandidate,
+  context: CurrentDeviceJobContext,
+  allowPriorAttempts = false,
+) {
+  const reference = await findReference(
+    "deployment-initial",
+    loaded,
+    context,
+    undefined,
+    allowPriorAttempts,
+  );
   // Bootstrap an expected identity as DATA, then authenticate the entire phase.
   // It authorizes no provider/role operation; fresh provider observation follows.
   const bytes = await githubRequest(process.env.GITHUB_TOKEN).verifyArtifact(
@@ -195,7 +280,7 @@ export async function initial(loaded: LoadedDeviceCandidate, context: CurrentDev
   const input = {
     loaded,
     phase: "initial" as const,
-    mode: context.operation === "deploy" ? ("perform" as const) : ("verify-existing" as const),
+    mode: context.operation === "verify" ? ("verify-existing" as const) : ("perform" as const),
     reference,
     context: { mode: "current" as const, current: context },
     deployment,
@@ -221,6 +306,131 @@ export async function initial(loaded: LoadedDeviceCandidate, context: CurrentDev
     deployment,
   };
 }
+function assertDeploymentControlEvidence(
+  value: unknown,
+  state: Setup,
+  deployment: DeploymentIdentity,
+): asserts value is CutoverReceipt | PostCutoverRecoveryReceipt {
+  const control = object(value);
+  if (control.kind === "final-v0.1-control-cutover-receipt")
+    assertCutoverReceipt(control, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+    });
+  else
+    assertPostCutoverRecoveryControl(control, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+      runId: state.job.producer.runId,
+      maximumRunAttempt: state.job.producer.runAttempt,
+      terminal: true,
+    });
+}
+
+async function terminalRecoveryReceipt(
+  recovery: PostCutoverRecoveryDraft,
+  current: DeploymentIdentity,
+  device: Pick<LiveDeviceOwnership, "state" | "agentId" | "deviceWorkspaceId" | "deployment">,
+): Promise<PostCutoverRecoveryReceipt> {
+  assert.equal(device.state, "ready");
+  assert.ok(device.agentId && device.deviceWorkspaceId);
+  assert.deepEqual(stable(device.deployment), stable(current));
+  const terminalCapacity = {
+    ...recovery.capacity,
+    device: releaseCapacityBytes.admission,
+  };
+  const terminalDevice = {
+    agentId: device.agentId,
+    workspaceId: device.deviceWorkspaceId,
+  };
+  const receipt: PostCutoverRecoveryReceipt = {
+    ...recovery,
+    kind: "post-cutover-deploy-recovery-receipt",
+    capacity: terminalCapacity,
+    device: terminalDevice,
+    checkpoints: [
+      ...recovery.checkpoints,
+      {
+        state: "terminal",
+        recordedAt: new Date().toISOString(),
+        evidenceSha256: recoveryCheckpointEvidenceSha256("terminal", {
+          intent: recovery.intent as unknown as Record<string, unknown>,
+          phases: recovery.phases,
+          reclaim: recovery.reclaim as unknown as Record<string, unknown>,
+          capacity: terminalCapacity,
+          device: terminalDevice,
+        }),
+        deployment: current,
+      },
+    ],
+  };
+  return receipt;
+}
+
+export async function reconstructRecoveryTerminalDevice(input: {
+  roles: Pick<RoleContext, "call">;
+  candidateSha256: string;
+  selection: { agentId: string; workspaceId: string; model: unknown };
+}) {
+  const agent = object(
+    await input.roles.call({
+      operationId: "describeAgent",
+      path: { agentId: input.selection.agentId },
+      query: {},
+      body: undefined,
+    }),
+  );
+  assert.equal(agent.agentId, input.selection.agentId);
+  assert.equal(agent.name, "selection-acceptance");
+  assert.deepEqual(agent.model, input.selection.model);
+  const expected = releaseWorkspaceCreateBody(input.candidateSha256, "deviceWorkspace").config;
+  const workspaces: Record<string, unknown>[] = [];
+  const cursors = new Set<string>();
+  let pageToken: string | undefined;
+  do {
+    const page = object(
+      await input.roles.call({
+        operationId: "listWorkspaces",
+        path: {},
+        query: { limit: 100, ...(pageToken ? { pageToken } : {}) },
+        body: undefined,
+      }),
+    );
+    assert.ok(Array.isArray(page.items));
+    workspaces.push(...page.items.map(object));
+    pageToken = page.nextPageToken === undefined ? undefined : string(page.nextPageToken);
+    if (pageToken) {
+      assert.ok(!cursors.has(pageToken), "Workspace pagination cursor repeated");
+      cursors.add(pageToken);
+      assert.ok(cursors.size <= 100, "Workspace pagination bound");
+    }
+  } while (pageToken);
+  const candidates = workspaces.filter(
+    (workspace) =>
+      workspace.workspaceId !== input.selection.workspaceId &&
+      workspace.bindingVersion === 1 &&
+      canonicalJson(workspace.config) === canonicalJson(expected),
+  );
+  assert.equal(candidates.length, 1, "Exact recovery device Workspace must be unique");
+  const workspaceId = string(candidates[0]?.workspaceId);
+  const workspace = object(
+    await input.roles.call({
+      operationId: "describeWorkspace",
+      path: { workspaceId },
+      query: {},
+      body: undefined,
+    }),
+  );
+  assert.deepEqual(workspace, candidates[0]);
+  return { agentId: input.selection.agentId, workspaceId };
+}
+
 async function writeMetadata(
   state: Setup,
   phase: DevicePhase,
@@ -228,17 +438,19 @@ async function writeMetadata(
   deployment: DeploymentIdentity,
   links: Pick<
     DevicePhaseMetadata,
-    "initialReference" | "aReference" | "bReference" | "custody" | "cutover"
+    "initialReference" | "aReference" | "bReference" | "custody" | "cutover" | "recovery"
   > = {},
 ) {
-  if (phase === "initial")
-    assertCutoverReceipt(links.cutover, {
-      sourceCommit: state.loaded.candidate.sourceCommit,
-      candidateSha256: state.loaded.hash,
-      scope: state.loaded.candidate.scope,
-      workerName: deployment.workerName,
-      backend: deployment.backend,
-    });
+  if (phase === "initial") {
+    assert.notEqual(Boolean(links.cutover), Boolean(links.recovery));
+    if (links.recovery !== undefined)
+      assertDeploymentControlEvidence(links.recovery, state, deployment);
+    else
+      assertCutoverReceipt(links.cutover, {
+        workerName: deployment.workerName,
+        backend: deployment.backend,
+      });
+  }
   const files = await inventory(directory);
   assert.ok(files.every((file) => file.mode === 0o600 && file.size > 0 && file.size <= maximum));
   const metadata: DevicePhaseMetadata = {
@@ -265,6 +477,7 @@ function frame(
   deployment: DeploymentIdentity,
   ownership: LiveDeviceOwnership,
   destination: "client" | "a" | "b",
+  runAttempt = state.context.runAttempt,
 ): LiveDeviceCustodyFrame {
   const owned = ownership.roles.filter((role) => role.name === destination);
   assert.equal(owned.length, 1);
@@ -276,7 +489,7 @@ function frame(
     candidateSha256: state.loaded.hash,
     repositoryId: state.loaded.candidate.repositoryId,
     runId: state.context.runId,
-    runAttempt: state.context.runAttempt,
+    runAttempt,
     targetIdentitySha256: sha256(
       canonicalJson({
         purpose: "fortipi-device-role-v1",
@@ -396,19 +609,49 @@ export async function initializeLiveDevices(input: {
   out: string;
   selectionPath?: string;
 }) {
+  assertApplicationAuthorityOnly();
   const state = await setup(input.installationPath, "initial");
-  await mkdir(resolve(input.out), { mode: 0o700 });
+  await mkdir(resolve(input.out), {
+    mode: 0o700,
+    recursive: state.context.operation === "recover",
+  });
   const deployment = await readJson(input.deploymentPath);
   assertDeployment(deployment);
-  const cutover = await readJson(resolve(dirname(input.deploymentPath), "cutover-receipt.json"));
-  assertCutoverReceipt(cutover, {
-    sourceCommit: state.loaded.candidate.sourceCommit,
-    candidateSha256: state.loaded.hash,
-    scope: state.loaded.candidate.scope,
-    workerName: deployment.workerName,
-    backend: deployment.backend,
-  });
-  await saveJson(resolve(input.out, "cutover-receipt.json"), cutover);
+  const recoveryDirectory = process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY;
+  let historicalCutover: CutoverReceipt;
+  let recoveryControl: PostCutoverRecoveryDraft | PostCutoverRecoveryReceipt | undefined;
+  let reconstructedTerminal = false;
+  if (state.context.operation === "recover") {
+    assert.ok(recoveryDirectory);
+    try {
+      recoveryControl = (await readJson(
+        resolve(recoveryDirectory, "post-cutover-recovery-receipt.json"),
+      )) as PostCutoverRecoveryReceipt;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      recoveryControl = (await readJson(
+        resolve(recoveryDirectory, "post-cutover-recovery-draft.json"),
+      )) as PostCutoverRecoveryDraft;
+    }
+    assert.ok(
+      recoveryControl.kind === "post-cutover-deploy-recovery-draft" ||
+        recoveryControl.kind === "post-cutover-deploy-recovery-receipt",
+    );
+    assert.equal(recoveryControl.intent.sourceCommit, state.loaded.candidate.sourceCommit);
+    assert.equal(recoveryControl.intent.candidateSha256, state.loaded.hash);
+    historicalCutover = recoveryControl.historicalCutover;
+  } else {
+    historicalCutover = (await readJson(
+      resolve(dirname(input.deploymentPath), "cutover-receipt.json"),
+    )) as CutoverReceipt;
+    assertCutoverReceipt(historicalCutover, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+    });
+  }
   const cli = await readJson(`${input.deploymentPath}.cli.json`);
   assert.equal(deployment.candidateSha256, state.loaded.hash);
   assert.equal(deployment.sourceCommit, state.loaded.candidate.sourceCommit);
@@ -418,10 +661,9 @@ export async function initializeLiveDevices(input: {
     state.mode === "verify-existing"
       ? await originalHistory(state, input.proofsPath, deployment)
       : undefined;
-  const secret = await keys(state);
-  const current = await observe(state, cli, secret);
-  assert.deepEqual(stable(current), stable(deployment));
-  const selection =
+  const admin = await authenticateApplication(state, deployment);
+  const current = deployment;
+  let selection =
     current.backend === "free" ? await readJson(string(input.selectionPath)) : undefined;
   let selectionAgent:
     | import("./release-resource-identities.ts").ReleaseSelectionIdentity
@@ -431,7 +673,14 @@ export async function initializeLiveDevices(input: {
     const validate: typeof selectionModule.assertSelectionEvidence =
       selectionModule.assertSelectionEvidence;
     validate(object(selection).history, current);
-    assert.deepEqual(object(object(selection).history).cutover, cutover);
+    const selectionHistory = object(object(selection).history);
+    if (recoveryControl) {
+      assert.equal(selectionHistory.cutover, undefined);
+      assert.deepEqual(selectionHistory.recovery, recoveryControl);
+    } else {
+      assert.deepEqual(selectionHistory.cutover, historicalCutover);
+      assert.equal(selectionHistory.recovery, undefined);
+    }
     assert.ok(object(selection).observation);
     if (!history) {
       const identities = await import("./release-resource-identities.ts");
@@ -452,7 +701,182 @@ export async function initializeLiveDevices(input: {
       };
     }
   }
-  const roles = new RoleContext(current.origin, secret.admin);
+  const roles = new RoleContext(current.origin, admin);
+  if (recoveryControl?.kind === "post-cutover-deploy-recovery-draft") {
+    const recoveryDraft = recoveryControl;
+    let retainedDocument: Record<string, unknown> | undefined;
+    let retainedOwnership: LiveDeviceOwnership | undefined;
+    try {
+      retainedDocument = object(await readJson(resolve(input.out, "ownership/ownership.json")));
+      retainedOwnership = retainedDocument.body as LiveDeviceOwnership;
+      assertLiveDeviceOwnership(retainedOwnership);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const publishReconstructedTerminal = async (
+      receipt: PostCutoverRecoveryReceipt,
+      retained: Record<string, unknown>,
+      ownership: LiveDeviceOwnership,
+    ) => {
+      const retainedProducer = retained.producer;
+      assertProducer(retainedProducer);
+      assert.ok(integer(retained.jobId) > 0);
+      const custody = object(await readJson(resolve(input.out, "custody/custody.json")));
+      assert.equal(custody.schemaVersion, 1);
+      const retainedRoles = object(custody.roles) as Record<
+        "client" | "a" | "b",
+        LiveDeviceCustodyEnvelope
+      >;
+      assert.deepEqual(Object.keys(retainedRoles).sort(), ["a", "b", "client"]);
+      const currentRoles = Object.fromEntries(
+        (["client", "a", "b"] as const).map((destination) => {
+          const envelope = retainedRoles[destination];
+          assert.ok(envelope);
+          const currentFrame = frame(state, current, ownership, destination);
+          const role = openLiveDeviceRole({
+            key: admin,
+            envelope,
+            expectedFrame: {
+              ...currentFrame,
+              runId: retainedProducer.runId,
+              runAttempt: retainedProducer.runAttempt,
+            },
+            now: Date.now(),
+          });
+          return [
+            destination,
+            sealLiveDeviceRole({
+              key: admin,
+              role,
+              frame: currentFrame,
+              now: Date.now(),
+            }),
+          ];
+        }),
+      );
+      const checkedAt = new Date().toISOString();
+      await saveJson(
+        resolve(input.out, "ownership/ownership.json"),
+        {
+          ...retained,
+          producer: state.job.producer,
+          jobId: state.job.job.id,
+          checkedAt,
+          body: ownership,
+        },
+        false,
+      );
+      await saveJson(
+        resolve(input.out, "custody/custody.json"),
+        { schemaVersion: 1, roles: currentRoles },
+        false,
+      );
+      const initialSelection = object(await readJson(resolve(input.out, "initial/selection.json")));
+      object(initialSelection.history).recovery = receipt;
+      await saveJson(resolve(input.out, "initial/selection.json"), initialSelection, false);
+      await saveJson(
+        resolve(string(recoveryDirectory), "post-cutover-recovery-receipt.json"),
+        receipt,
+      );
+    };
+    if (retainedDocument && retainedOwnership?.state === "ready") {
+      assert.equal(
+        recoveryControl.intent.historicalAuthority.stableAgentRequestId,
+        stableReleaseAgentRequestId,
+      );
+      const usage = await roles.call({
+        operationId: "getUsage",
+        path: {},
+        query: {},
+        body: undefined,
+      });
+      assert.equal(usage.reservedBytes, releaseCapacityBytes.admission);
+      assert.ok(retainedOwnership.agentId && retainedOwnership.deviceWorkspaceId);
+      const retainedAgentId = retainedOwnership.agentId;
+      const retainedWorkspaceId = retainedOwnership.deviceWorkspaceId;
+      const agent = await roles.call({
+        operationId: "describeAgent",
+        path: { agentId: retainedAgentId },
+        query: {},
+        body: undefined,
+      });
+      assert.equal(agent.agentId, retainedAgentId);
+      const workspace = await roles.call({
+        operationId: "describeWorkspace",
+        path: { workspaceId: retainedWorkspaceId },
+        query: {},
+        body: undefined,
+      });
+      assert.equal(workspace.workspaceId, retainedWorkspaceId);
+      recoveryControl = await terminalRecoveryReceipt(recoveryDraft, current, retainedOwnership);
+      await publishReconstructedTerminal(recoveryControl, retainedDocument, retainedOwnership);
+      reconstructedTerminal = true;
+    }
+    if (!reconstructedTerminal) {
+      const usage = await roles.call({
+        operationId: "getUsage",
+        path: {},
+        query: {},
+        body: undefined,
+      });
+      if (usage.reservedBytes === releaseCapacityBytes.admission) {
+        assert.ok(
+          selectionAgent && retainedDocument && retainedOwnership,
+          "Retained device authority required for terminal reconstruction",
+        );
+        const device = await reconstructRecoveryTerminalDevice({
+          roles,
+          candidateSha256: state.loaded.hash,
+          selection: selectionAgent,
+        });
+        assert.equal(retainedOwnership.agentId, device.agentId);
+        assert.equal(retainedOwnership.deviceWorkspaceId, device.workspaceId);
+        recoveryControl = await terminalRecoveryReceipt(recoveryDraft, current, retainedOwnership);
+        await publishReconstructedTerminal(recoveryControl, retainedDocument, retainedOwnership);
+        reconstructedTerminal = true;
+      }
+    }
+  }
+  if (recoveryControl?.kind === "post-cutover-deploy-recovery-receipt") {
+    assertDeploymentControlEvidence(recoveryControl, state, current);
+    const usage = await roles.call({
+      operationId: "getUsage",
+      path: {},
+      query: {},
+      body: undefined,
+    });
+    assert.equal(usage.reservedBytes, recoveryControl.capacity.device);
+    const agent = await roles.call({
+      operationId: "describeAgent",
+      path: { agentId: recoveryControl.device.agentId },
+      query: {},
+      body: undefined,
+    });
+    assert.equal(agent.agentId, recoveryControl.device.agentId);
+    const workspace = await roles.call({
+      operationId: "describeWorkspace",
+      path: { workspaceId: recoveryControl.device.workspaceId },
+      query: {},
+      body: undefined,
+    });
+    assert.equal(workspace.workspaceId, recoveryControl.device.workspaceId);
+    if (reconstructedTerminal) {
+      await state.installed.verifyUnchanged();
+      return;
+    }
+    for (const path of [
+      resolve(input.out, "ownership/ownership.json"),
+      resolve(input.out, "custody/custody.json"),
+      resolve(input.out, "initial/deployment.json"),
+      resolve(input.out, "initial/deployment.cli.json"),
+      resolve(input.out, "initial/seed.json"),
+      resolve(input.out, "initial/ownership.json"),
+      resolve(input.out, "initial/selection.json"),
+    ])
+      await regularBytes(path, maximum);
+    await state.installed.verifyUnchanged();
+    return;
+  }
   const ownershipDirectory = resolve(input.out, "ownership");
   await mkdir(ownershipDirectory, { mode: 0o700 });
   let allocationId: string | undefined;
@@ -477,6 +901,46 @@ export async function initializeLiveDevices(input: {
     );
     allocationId = body.allocationId;
   };
+  const publicDirectory = resolve(input.out, "initial"),
+    custodyDirectory = resolve(input.out, "custody");
+  await mkdir(publicDirectory, { mode: 0o700 });
+  await mkdir(custodyDirectory, { mode: 0o700 });
+  const persistReady = async (ready: {
+    seed: DeviceContinuitySeed;
+    clientRole: IssuedRole;
+    aRole: IssuedRole;
+    bRole: IssuedRole;
+    ownership: LiveDeviceOwnership;
+  }) => {
+    const carried = { client: ready.clientRole, a: ready.aRole, b: ready.bRole };
+    const envelopes = Object.fromEntries(
+      Object.entries(carried).map(([destination, role]) => [
+        destination,
+        sealLiveDeviceRole({
+          key: admin,
+          role,
+          frame: frame(state, current, ready.ownership, destination as "client" | "a" | "b"),
+          now: Date.now(),
+        }),
+      ]),
+    );
+    const custody = { schemaVersion: 1, roles: envelopes };
+    roles.assertSanitized(
+      custody,
+      Object.values(carried).map((role) => role.token),
+    );
+    const serialized = Buffer.from(`${canonicalJson(custody)}\n`);
+    assert.ok(serialized.length <= 65536);
+    await durableExclusive(resolve(custodyDirectory, "custody.json"), serialized);
+    await saveJson(resolve(publicDirectory, "deployment.json"), current);
+    await saveJson(resolve(publicDirectory, "deployment.cli.json"), cli);
+    await saveJson(resolve(publicDirectory, "seed.json"), {
+      schemaVersion: 1,
+      seed: ready.seed,
+    });
+    await saveJson(resolve(publicDirectory, "ownership.json"), ready.ownership);
+    if (selection) await saveJson(resolve(publicDirectory, "selection.json"), selection);
+  };
   const allocated = history
     ? await allocateLiveDeviceReadRole({
         roles,
@@ -488,57 +952,66 @@ export async function initializeLiveDevices(input: {
         installed: state.installed,
         deployment: current,
         roles,
-        bootstrapRoles: new RoleContext(current.origin, secret.admin),
+        bootstrapRoles: new RoleContext(current.origin, admin),
         ...(selectionAgent ? { selection: selectionAgent } : {}),
+        ...(recoveryControl?.kind === "post-cutover-deploy-recovery-draft"
+          ? { requestIdentities: recoveryControl.intent.requests.device }
+          : {}),
         writeJournal,
+        persistReady,
       });
   const ownership = allocated.ownership;
+  assertCutoverReceipt(historicalCutover, {
+    workerName: current.workerName,
+    backend: current.backend,
+  });
+  if (!recoveryControl)
+    await saveJson(resolve(input.out, "cutover-receipt.json"), historicalCutover);
   const seed = history
     ? history.initial.seed
     : (allocated as Awaited<ReturnType<typeof allocateLiveDeviceRoles>>).seed;
   assert.equal(ownership.kind, history ? "read" : "perform");
-  const carried: Record<string, IssuedRole> = {};
-  if (!history) {
-    const performed = allocated as Awaited<ReturnType<typeof allocateLiveDeviceRoles>>;
-    carried.client = performed.clientRole;
-    carried.a = performed.aRole;
-    carried.b = performed.bRole;
+  if (history) {
+    const custody = { schemaVersion: 1, roles: {} };
+    roles.assertSanitized(custody);
+    const serialized = Buffer.from(`${canonicalJson(custody)}\n`);
+    assert.ok(serialized.length <= 65536);
+    await durableExclusive(resolve(custodyDirectory, "custody.json"), serialized);
+    await saveJson(resolve(publicDirectory, "deployment.json"), current);
+    await saveJson(resolve(publicDirectory, "deployment.cli.json"), cli);
+    await saveJson(resolve(publicDirectory, "seed.json"), {
+      schemaVersion: 1,
+      seed,
+      history,
+    });
+    await saveJson(resolve(publicDirectory, "ownership.json"), ownership);
+    if (selection) await saveJson(resolve(publicDirectory, "selection.json"), selection);
+  } else {
+    await saveJson(resolve(publicDirectory, "ownership.json"), ownership, false);
   }
-  const envelopes = Object.fromEntries(
-    Object.entries(carried).map(([destination, role]) => [
-      destination,
-      sealLiveDeviceRole({
-        key: secret.admin,
-        role,
-        frame: frame(state, current, ownership, destination as "client" | "a" | "b"),
-        now: Date.now(),
-      }),
-    ]),
-  );
-  const publicDirectory = resolve(input.out, "initial"),
-    custodyDirectory = resolve(input.out, "custody");
-  await mkdir(publicDirectory, { mode: 0o700 });
-  await mkdir(custodyDirectory, { mode: 0o700 });
-  const custody = { schemaVersion: 1, roles: envelopes };
-  roles.assertSanitized(
-    custody,
-    Object.values(carried).map((role) => role.token),
-  );
-  const serialized = Buffer.from(`${canonicalJson(custody)}\n`);
-  assert.ok(serialized.length <= 65536);
-  await writeFile(resolve(custodyDirectory, "custody.json"), serialized, {
-    flag: "wx",
-    mode: 0o600,
-  });
-  await saveJson(resolve(publicDirectory, "deployment.json"), current);
-  await saveJson(resolve(publicDirectory, "deployment.cli.json"), cli);
-  await saveJson(resolve(publicDirectory, "seed.json"), {
-    schemaVersion: 1,
-    seed,
-    ...(history ? { history } : {}),
-  });
-  await saveJson(resolve(publicDirectory, "ownership.json"), ownership);
-  if (selection) await saveJson(resolve(publicDirectory, "selection.json"), selection);
+  if (state.context.operation === "recover") {
+    assert.ok(
+      recoveryDirectory &&
+        ownership.agentId &&
+        ownership.deviceWorkspaceId &&
+        recoveryControl?.kind === "post-cutover-deploy-recovery-draft",
+    );
+    const usage = await roles.call({
+      operationId: "getUsage",
+      path: {},
+      query: {},
+      body: undefined,
+    });
+    assert.equal(usage.reservedBytes, releaseCapacityBytes.admission);
+    const terminal = await terminalRecoveryReceipt(recoveryControl, current, ownership);
+    assertDeploymentControlEvidence(terminal, state, current);
+    recoveryControl = terminal;
+    const selectionDocument = object(selection);
+    object(selectionDocument.history).recovery = terminal;
+    selection = selectionDocument;
+    await saveJson(resolve(publicDirectory, "selection.json"), selection, false);
+    await saveJson(resolve(recoveryDirectory, "post-cutover-recovery-receipt.json"), terminal);
+  }
   await state.installed.verifyUnchanged();
 }
 
@@ -563,20 +1036,31 @@ export async function finalizeInitialDevices(input: {
     "custody.json": 65536,
   });
   assert.deepEqual(selected.members["custody.json"], bytes);
-  const cutover = await readJson(resolve(input.out, "cutover-receipt.json"));
-  assertCutoverReceipt(cutover, {
-    sourceCommit: state.loaded.candidate.sourceCommit,
-    candidateSha256: state.loaded.hash,
-    scope: state.loaded.candidate.scope,
-    workerName: deployment.workerName,
-    backend: deployment.backend,
-  });
+  let cutover: CutoverReceipt;
+  let recovery: PostCutoverRecoveryReceipt | undefined;
+  if (state.context.operation === "recover") {
+    const recoveryDirectory = string(process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY);
+    recovery = (await readJson(
+      resolve(recoveryDirectory, "post-cutover-recovery-receipt.json"),
+    )) as PostCutoverRecoveryReceipt;
+    assertDeploymentControlEvidence(recovery, state, deployment);
+    cutover = recovery.historicalCutover;
+  } else {
+    cutover = (await readJson(resolve(input.out, "cutover-receipt.json"))) as CutoverReceipt;
+    assertCutoverReceipt(cutover, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+    });
+  }
   await writeMetadata(state, "initial", directory, deployment, {
     custody: {
       reference,
       record: { path: "custody.json", mode: 0o600, size: bytes.length, sha256: sha256(bytes) },
     },
-    cutover: cutover as CutoverReceipt,
+    ...(recovery ? { recovery } : { cutover }),
   });
 }
 
@@ -618,12 +1102,16 @@ export async function runLiveDevicePhase(input: {
   installationPath: string;
   phase: "a" | "b";
   out: string;
+  providerDeploymentPath?: string;
 }) {
+  assertApplicationAuthorityOnly();
   const state = await setup(input.installationPath, input.phase);
-  const started = await initial(state.loaded, state.context);
+  const started = await initial(state.loaded, state.context, true);
   assert.equal(started.ownership.kind, state.mode === "perform" ? "perform" : "read");
   const aReference =
-    input.phase === "b" ? await findReference("device-a", state.loaded, state.context) : undefined;
+    input.phase === "b"
+      ? await findReference("device-a", state.loaded, state.context, undefined, true)
+      : undefined;
   const previous = aReference
     ? await readDevicePhaseArtifact(
         {
@@ -647,17 +1135,26 @@ export async function runLiveDevicePhase(input: {
     Object.keys(envelopes).sort(),
     state.mode === "perform" ? ["a", "b", "client"] : [],
   );
-  const secret = await keys(state);
-  const current = await observe(state, started.cli, secret);
+  const current = input.providerDeploymentPath
+    ? await readJson(input.providerDeploymentPath)
+    : started.deployment;
+  assertDeployment(current);
   assert.deepEqual(stable(current), stable(started.deployment));
-  const roles = new RoleContext(current.origin, secret.admin);
+  const admin = await authenticateApplication(state, current);
+  const roles = new RoleContext(current.origin, admin);
   let result: unknown;
   const tokens: string[] = [];
   if (state.mode === "perform") {
     const clientRole = openLiveDeviceRole({
-      key: secret.admin,
+      key: admin,
       envelope: envelopes.client,
-      expectedFrame: frame(state, current, started.ownership, "client"),
+      expectedFrame: frame(
+        state,
+        current,
+        started.ownership,
+        "client",
+        started.artifact.reference.runAttempt,
+      ),
       now: Date.now(),
     });
     assert.equal(clientRole.role, "client");
@@ -667,9 +1164,15 @@ export async function runLiveDevicePhase(input: {
       "Insufficient original role lifetime; no remint",
     );
     const executorRole = openLiveDeviceRole({
-      key: secret.admin,
+      key: admin,
       envelope: envelopes[input.phase],
-      expectedFrame: frame(state, current, started.ownership, input.phase),
+      expectedFrame: frame(
+        state,
+        current,
+        started.ownership,
+        input.phase,
+        started.artifact.reference.runAttempt,
+      ),
       now: Date.now(),
     });
     assert.equal(executorRole.role, "executor");
@@ -719,8 +1222,15 @@ export async function runLiveDevicePhase(input: {
 }
 
 export async function cleanupLiveDevices(input: { installationPath: string; out: string }) {
+  assertApplicationAuthorityOnly();
   const state = await setup(input.installationPath, "cleanup");
-  const reference = await findReference("device-ownership", state.loaded, state.context);
+  const reference = await findReference(
+    "device-ownership",
+    state.loaded,
+    state.context,
+    undefined,
+    true,
+  );
   const journal = await readDeviceOwnershipArtifact(
     { loaded: state.loaded, reference, context: state.context },
     githubRequest(process.env.GITHUB_TOKEN),
@@ -733,8 +1243,8 @@ export async function cleanupLiveDevices(input: { installationPath: string; out:
   const declared = object(object(state.target.operator).deployment);
   assert.equal(ownership.deployment.origin, declared.origin);
   assert.equal(ownership.deployment.workerName, declared.name);
-  const secret = await keys(state, false);
-  const roles = new RoleContext(ownership.deployment.origin, secret.admin);
+  const admin = await applicationAuthority(state);
+  const roles = new RoleContext(ownership.deployment.origin, admin);
   const cleanup = await cleanupLiveDeviceRoles({ roles, ownership });
   const directory = resolve(input.out, "cleanup");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -744,13 +1254,21 @@ export async function cleanupLiveDevices(input: { installationPath: string; out:
   // successful device phase or make operate run. Missing prior proofs stay absent.
   const links: Pick<DevicePhaseMetadata, "initialReference" | "aReference" | "bReference"> = {};
   if (journal.conclusion === "success")
-    links.initialReference = await findReference("deployment-initial", state.loaded, state.context);
+    links.initialReference = await findReference(
+      "deployment-initial",
+      state.loaded,
+      state.context,
+      undefined,
+      true,
+    );
   for (const phase of ["a", "b"] as const) {
     try {
       links[phase === "a" ? "aReference" : "bReference"] = await findReference(
         `device-${phase}`,
         state.loaded,
         state.context,
+        undefined,
+        true,
       );
     } catch {
       /* Missing failed/skipped phase does not erase owned cleanup. */
@@ -770,7 +1288,7 @@ export async function authenticateDeviceEvidence(input: {
   assert.equal(input.context.job, "operate");
   assertDeployment(input.deployment);
   await authorizeCurrentDeviceJob(input, githubRequest(process.env.GITHUB_TOKEN));
-  const started = await initial(input.loaded, input.context);
+  const started = await initial(input.loaded, input.context, true);
   const phases: DevicePhaseArtifact[] = [started.artifact];
   const links = { initial: started.artifact.reference } as {
     initial: ArtifactReference;
@@ -778,7 +1296,13 @@ export async function authenticateDeviceEvidence(input: {
     b?: ArtifactReference;
   };
   for (const phase of ["a", "b", "cleanup"] as const) {
-    const reference = await findReference(`device-${phase}`, input.loaded, input.context);
+    const reference = await findReference(
+      `device-${phase}`,
+      input.loaded,
+      input.context,
+      undefined,
+      true,
+    );
     const artifact = await readDevicePhaseArtifact(
       { ...started.input, phase, reference, expectedLinks: { ...links } },
       githubRequest(process.env.GITHUB_TOKEN),
@@ -790,7 +1314,7 @@ export async function authenticateDeviceEvidence(input: {
   assert.ok(original && a && b && cleanup);
   const currentCleanup = completeCleanup(payload(cleanup, "device-cleanup.json"));
   let devices: DeviceEvidenceData;
-  if (input.context.operation === "deploy") {
+  if (input.context.operation !== "verify") {
     devices = {
       schemaVersion: 1,
       initial: { deployment: started.deployment, seed: started.seed },
@@ -824,13 +1348,29 @@ export async function authenticateDeviceEvidence(input: {
     }
     await authenticateHistoricalDevices(input.loaded, input.deployment, devices);
   }
-  assertCutoverReceipt(started.artifact.metadata.cutover, {
-    sourceCommit: input.loaded.candidate.sourceCommit,
-    candidateSha256: input.loaded.hash,
-    scope: input.loaded.candidate.scope,
-    workerName: input.deployment.workerName,
-    backend: input.deployment.backend,
-  });
+  const recovery = started.artifact.metadata.recovery;
+  if (input.context.operation === "recover") {
+    assert.equal(started.artifact.metadata.cutover, undefined);
+    assertPostCutoverRecoveryControl(recovery, {
+      sourceCommit: input.loaded.candidate.sourceCommit,
+      candidateSha256: input.loaded.hash,
+      scope: input.loaded.candidate.scope,
+      workerName: input.deployment.workerName,
+      backend: input.deployment.backend,
+      runId: input.context.runId,
+      maximumRunAttempt: input.context.runAttempt,
+      terminal: true,
+    });
+  } else {
+    assert.equal(recovery, undefined);
+    assertCutoverReceipt(started.artifact.metadata.cutover, {
+      sourceCommit: input.loaded.candidate.sourceCommit,
+      candidateSha256: input.loaded.hash,
+      scope: input.loaded.candidate.scope,
+      workerName: input.deployment.workerName,
+      backend: input.deployment.backend,
+    });
+  }
   if (input.deployment.backend === "free") {
     const selectionHistory = object(
       object(started.artifact.payloads["selection.json"]?.data).history,
@@ -839,7 +1379,13 @@ export async function authenticateDeviceEvidence(input: {
     const validate: typeof selectionModule.assertSelectionEvidence =
       selectionModule.assertSelectionEvidence;
     validate(selectionHistory, input.deployment);
-    assert.deepEqual(selectionHistory.cutover, started.artifact.metadata.cutover);
+    if (started.artifact.metadata.recovery) {
+      assert.equal(selectionHistory.cutover, undefined);
+      assert.deepEqual(selectionHistory.recovery, started.artifact.metadata.recovery);
+    } else {
+      assert.deepEqual(selectionHistory.cutover, started.artifact.metadata.cutover);
+      assert.equal(selectionHistory.recovery, undefined);
+    }
     const selectionResources = object(selectionHistory.resources);
     assertReleaseResourceCrossBinding({
       selection: {
@@ -850,7 +1396,7 @@ export async function authenticateDeviceEvidence(input: {
         agentId: devices.initial.seed.agentId,
         workspaceId: devices.initial.seed.workspace.binding.workspaceId,
       },
-      ...(input.context.operation === "deploy" ? { ownership: started.ownership } : {}),
+      ...(input.context.operation !== "verify" ? { ownership: started.ownership } : {}),
     });
   }
   assertDeviceEvidenceData(devices, input.deployment);
@@ -889,15 +1435,28 @@ export async function retainDevicePhaseBytes(
   );
 }
 
+export async function observeDevicePhaseDeployment(input: {
+  installationPath: string;
+  phase: "a" | "b";
+  out: string;
+}) {
+  assertProviderAuthorityOnly();
+  const state = await setup(input.installationPath, input.phase);
+  const started = await initial(state.loaded, state.context, true);
+  const current = await observeProvider(state, started.cli);
+  assert.deepEqual(stable(current), stable(started.deployment));
+  await saveJson(input.out, current);
+}
+
 export async function observeInitialDeployment(input: {
   installationPath: string;
   proofsPath: string;
   out: string;
 }) {
+  assertProviderAuthorityOnly();
   const state = await setup(input.installationPath, "operate");
-  const started = await initial(state.loaded, state.context);
-  const secret = await keys(state);
-  const current = await observe(state, started.cli, secret);
+  const started = await initial(state.loaded, state.context, true);
+  const current = await observeProvider(state, started.cli);
   assert.deepEqual(stable(current), stable(started.deployment));
   if (state.mode === "verify-existing") {
     assert.ok(started.history);
@@ -922,7 +1481,21 @@ if (import.meta.main) {
       });
     else {
       assert.ok(installationPath);
-      if (operation === "initial")
+      if (operation === "authorize") {
+        const local = await loadLiveDeviceInstallation(installationPath);
+        const loaded: LoadedDeviceCandidate = {
+          candidate: local.installed.candidate,
+          hash: local.installed.hash,
+        };
+        const context = currentDeviceJobContext();
+        await saveJson(
+          out,
+          await authorizeCurrentDeviceJob(
+            { loaded, context },
+            githubRequest(process.env.GITHUB_TOKEN),
+          ),
+        );
+      } else if (operation === "initial")
         await initializeLiveDevices({
           installationPath,
           out,
@@ -938,7 +1511,15 @@ if (import.meta.main) {
         });
       else if (operation === "phase") {
         assert.ok(args.phase === "a" || args.phase === "b");
-        await runLiveDevicePhase({ installationPath, out, phase: args.phase });
+        await runLiveDevicePhase({
+          installationPath,
+          out,
+          phase: args.phase,
+          providerDeploymentPath: resolve(string(args.provider)),
+        });
+      } else if (operation === "observe-phase") {
+        assert.ok(args.phase === "a" || args.phase === "b");
+        await observeDevicePhaseDeployment({ installationPath, out, phase: args.phase });
       } else if (operation === "cleanup") await cleanupLiveDevices({ installationPath, out });
       else if (operation === "observe")
         await observeInitialDeployment({
@@ -947,6 +1528,7 @@ if (import.meta.main) {
           proofsPath: resolve(string(args.proofs)),
         });
       else if (operation === "collect") {
+        assertTokenFreeAuthority();
         const state = await setup(installationPath, "operate");
         const deployment = await readJson(resolve(string(args.deployment)));
         assertDeployment(deployment);

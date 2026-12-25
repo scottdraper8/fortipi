@@ -18,7 +18,11 @@ import {
   deviceResources,
   deviceSeedBytes,
 } from "../tests/clients/live-device.ts";
-import type { IssuedRole, RoleContext } from "../tests/clients/roles.ts";
+import {
+  cleanupRetryDirective,
+  type IssuedRole,
+  type RoleContext,
+} from "../tests/clients/roles.ts";
 import type { Installed } from "../tests/distribution/install.ts";
 import {
   type ReleaseSelectionIdentity,
@@ -57,6 +61,12 @@ export interface LiveDeviceOwnedRole {
 }
 /** Public cleanup ownership only. Authentication of its retained artifact is the
  * caller's responsibility; this object never grants coordinator authority. */
+export interface LiveDeviceRequestIdentities {
+  allocationId: string;
+  executorIds: { a: string; b: string };
+  roles: { name: string; mintRequestId: string; revokeRequestId: string; grantId: string }[];
+}
+
 export interface LiveDeviceOwnership {
   schemaVersion: 1;
   kind: "perform" | "read";
@@ -243,6 +253,7 @@ export async function cleanupLiveDeviceRoles(input: {
       let state: "complete" | "pending" | "unknown" = "unknown";
       const deadline = now() + 90000;
       for (let attempt = 0; attempt < 3 && now() < deadline; attempt++) {
+        let retryAfterMs = 100;
         try {
           const current: RevocationReceipt = await input.roles.call({
             operationId: "revokeCredential",
@@ -262,11 +273,14 @@ export async function cleanupLiveDeviceRoles(input: {
           receipt = structuredClone(current);
           state = current.state;
           if (state === "complete") break;
-        } catch {
-          // An unobserved/malformed reply is uncertainty, not successful cleanup.
+        } catch (error) {
           state = "unknown";
+          const retry = cleanupRetryDirective(error);
+          if (!retry) break;
+          retryAfterMs = retry.retryAfterMs;
         }
-        if (attempt < 2) await delay(100);
+        if (attempt >= 2 || now() + retryAfterMs >= deadline) break;
+        await delay(retryAfterMs);
       }
       return { ...base, credential: role.credential, state, ...(receipt ? { receipt } : {}) };
     }),
@@ -348,11 +362,19 @@ function createOwnership(
   deployment: DeploymentIdentity,
   createdAt: number,
   executorIds: { a: string; b: string },
+  identities?: LiveDeviceRequestIdentities,
 ): LiveDeviceOwnership {
+  if (identities) {
+    assert.deepEqual(identities.executorIds, executorIds);
+    assert.deepEqual(
+      identities.roles.map((role) => role.name),
+      [...names],
+    );
+  }
   return {
     schemaVersion: 1,
     kind,
-    allocationId: randomUUID(),
+    allocationId: identities?.allocationId ?? randomUUID(),
     candidateSha256: deployment.candidateSha256,
     sourceCommit: deployment.sourceCommit,
     deployment: structuredClone(deployment),
@@ -365,15 +387,19 @@ function createOwnership(
       deployment.candidateSha256,
       "deviceWorkspace",
     ),
-    roles: (kind === "perform" ? names : []).map((name, index) => ({
-      name,
-      role: index < 4 ? "client" : "executor",
-      mintRequestId: randomUUID(),
-      revokeRequestId: randomUUID(),
-      grantId: randomUUID(),
-      expiresAt: createdAt + (kind === "perform" && index < 3 ? 15 : 45) * 60000,
-      issuance: "not-attempted",
-    })),
+    roles: (kind === "perform" ? names : []).map((name, index) => {
+      const retained = identities?.roles[index];
+      assert.ok(!retained || retained.name === name);
+      return {
+        name,
+        role: index < 4 ? ("client" as const) : ("executor" as const),
+        mintRequestId: retained?.mintRequestId ?? randomUUID(),
+        revokeRequestId: retained?.revokeRequestId ?? randomUUID(),
+        grantId: retained?.grantId ?? randomUUID(),
+        expiresAt: createdAt + (kind === "perform" && index < 3 ? 15 : 45) * 60000,
+        issuance: "not-attempted" as const,
+      };
+    }),
   };
 }
 
@@ -455,7 +481,15 @@ export async function allocateLiveDeviceRoles(input: {
   bootstrapRoles: RoleContext;
   selection?: ReleaseSelectionIdentity;
   writeJournal: (journal: LiveDeviceOwnership) => Promise<void>;
+  persistReady: (ready: {
+    seed: DeviceContinuitySeed;
+    clientRole: IssuedRole;
+    aRole: IssuedRole;
+    bRole: IssuedRole;
+    ownership: LiveDeviceOwnership;
+  }) => Promise<void>;
   now?: () => number;
+  requestIdentities?: LiveDeviceRequestIdentities;
 }): Promise<{
   seed: DeviceContinuitySeed;
   clientRole: IssuedRole;
@@ -472,10 +506,13 @@ export async function allocateLiveDeviceRoles(input: {
     assert.equal(roles.endpoint, input.deployment.origin);
   const now = input.now ?? Date.now;
   const createdAt = now();
-  const saved = createOwnership("perform", input.deployment, createdAt, {
-    a: randomUUID(),
-    b: randomUUID(),
-  });
+  const saved = createOwnership(
+    "perform",
+    input.deployment,
+    createdAt,
+    input.requestIdentities?.executorIds ?? { a: randomUUID(), b: randomUUID() },
+    input.requestIdentities,
+  );
   const { tokens, sanitized, save, mint } = journalOperations(saved, input, now);
   // This write precedes even the existing helper's createAgent/workspace effects.
   try {
@@ -699,6 +736,13 @@ export async function allocateLiveDeviceRoles(input: {
     });
     assert.equal(new Set(saved.roles.map((row) => row.credential?.credentialId)).size, 6);
     sanitized(seed);
+    await input.persistReady({
+      seed,
+      clientRole,
+      aRole,
+      bRole,
+      ownership: structuredClone(saved),
+    });
     saved.state = "ready";
     await save();
     return { seed, clientRole, aRole, bRole, ownership: structuredClone(saved) };

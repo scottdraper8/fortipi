@@ -6,6 +6,7 @@ import {
   canonicalJson,
   commitDigest,
   digestJson,
+  failedWorkspaceReclaimDigest,
   knownEventTypes,
   localIntentDigest,
   localStageDigest,
@@ -31,6 +32,29 @@ import {
 } from "./fixtures/wire.ts";
 
 const { get } = validators();
+test("failed Workspace reclaim digest binds immutable incident lineage without authority coordinates", async () => {
+  const input = {
+    reclaimRequestId: "reclaim_request",
+    historicalAuthorityDigest: "1".repeat(64),
+    failedRunId: 51269222042,
+    failedRunAttempt: 1,
+    failedCandidateSha256: "2".repeat(64),
+    recoveryCandidateSha256: "3".repeat(64),
+    recoverySourceSha: "4".repeat(64),
+    controlPlaneDeploymentId: "deployment",
+    createRequest: { requestId: "create_request", config: { kind: "computer" as const } },
+  };
+  const digest = await failedWorkspaceReclaimDigest(input);
+  for (const changed of [
+    { ...input, failedRunId: input.failedRunId + 1 },
+    { ...input, failedRunAttempt: input.failedRunAttempt + 1 },
+    { ...input, failedCandidateSha256: "5".repeat(64) },
+    { ...input, controlPlaneDeploymentId: "other_deployment" },
+    { ...input, createRequest: { ...input.createRequest, requestId: "other_request" } },
+  ])
+    assert.notEqual(await failedWorkspaceReclaimDigest(changed), digest);
+});
+
 test("received assignments reconstruct the explicit v1 preimage and validate both digests", async () => {
   const { assignment, operation } = await completeAssignment();
   const validate = get("Assignment");

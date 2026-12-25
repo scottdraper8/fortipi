@@ -25,6 +25,8 @@ export interface Env {
   /** Deployment-owned: at most16 exact HTTPS origins, no path/null/wildcard; owners5/7 validate. */
   FORTIPI_ALLOWED_ORIGINS?: string[];
   FORTIPI_ADMIN_TOKEN: string;
+  /** One exact phase-A failed-Workspace recovery digest; absent outside the bounded recovery deployment. */
+  FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST?: string;
   FORTIPI_MODEL_AUTH_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;

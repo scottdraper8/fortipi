@@ -3,22 +3,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { writeSync } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  cp,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { mock, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { extract } from "tar";
 import type {
   ApplicationRecoveryAfter,
   ApplicationRecoveryBefore,
@@ -26,9 +15,19 @@ import type {
 } from "../../../tests/clients/platform-recovery.ts";
 import { repository } from "../../build-workspaces.ts";
 import { observeDeployment, type TargetDescriptor } from "../../deploy-smoke.ts";
-import type { RecoveryInput, RecoveryPorts } from "../../platform-recovery.ts";
+import {
+  type RecoveryInput,
+  type RecoveryPorts,
+  recoverProvider,
+} from "../../platform-recovery.ts";
 import * as prepare from "../../prepare-release.ts";
-import { childEnvironment, execute, generateSbom, stageAndPack } from "../../prepare-release.ts";
+import {
+  childEnvironment,
+  execute,
+  generateSbom,
+  installCandidate,
+  stageAndPack,
+} from "../../prepare-release.ts";
 import {
   type LiveRecoveryAwait,
   type LiveRecoveryInvocation,
@@ -64,12 +63,22 @@ import {
   temporary,
 } from "./fixtures.ts";
 
+// The outer fixture prepares local candidate bytes before it enters explicit workflow frames.
+const hostedWorkflow = process.env.GITHUB_ACTIONS;
+before(() => {
+  delete process.env.GITHUB_ACTIONS;
+});
+after(() => {
+  if (hostedWorkflow === undefined) delete process.env.GITHUB_ACTIONS;
+  else process.env.GITHUB_ACTIONS = hostedWorkflow;
+});
+
 const v0 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const v1 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const other = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const d0 = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 const d1 = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
-const admin = "synthetic-application-only";
+const admin = "synthetic-application-only-credential";
 let root: string;
 let prepared: string;
 let manifestPath: string;
@@ -123,6 +132,12 @@ async function prepareCandidate() {
   const packed = await stageAndPack(repository, resolve(directory, "packs"), c.scope, c.version);
   observePhase("sbom");
   await generateSbom(repository, directory, c.scope, c.version, packed.runtimeNotices);
+  await mkdir(resolve(directory, "supply-chain"), { recursive: true });
+  await copyFile(
+    resolve(repository, "dist/supply-chain/inventory.json"),
+    resolve(directory, "supply-chain/inventory.json"),
+    1,
+  );
   await mkdir(resolve(directory, "image"));
   for (const name of ["image-metadata.json", "sources-and-notices.tar"])
     await copyFile(
@@ -301,7 +316,6 @@ async function fixture(fault = "") {
     },
     read,
     server.transport,
-    admin,
   );
   const checkpointDirectory = resolve(evidenceRoot, "application-recovery");
   const beforePath = resolve(checkpointDirectory, "application-before.json");
@@ -389,8 +403,7 @@ async function fixture(fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
-    applicationTransport: server.transport,
-    applicationAdminToken: admin,
+    publicTransport: server.transport,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -452,6 +465,7 @@ async function fixture(fault = "") {
   return {
     input,
     ports,
+    transport: server.transport,
     publicBefore,
     evidenceRoot,
     calls,
@@ -508,38 +522,27 @@ async function controlled() {
     observePhase("fixture");
     const f = await fixture();
     closeFixture = f.close;
+    await saveJson(resolve(f.evidenceRoot, "prepared-recovery.json"), {
+      schemaVersion: 1,
+      operationId: f.input.operationId,
+      deployment: f.input.before,
+      canary: f.publicBefore,
+      before: f.input.beforeCheckpoint,
+    });
+    const performedProvider = await recoverProvider({ ...f.input, mode: "perform" }, f.ports);
+    const verifiedProvider = await recoverProvider(
+      {
+        ...f.input,
+        mode: "verify-existing",
+        retainedTransitionSha256: performedProvider.transitionSha256,
+      },
+      f.ports,
+    );
     const c = retainedCandidate;
     observePhase("consumer");
-    const consumer = resolve(root, "consumer");
+    const installedFixture = await installCandidate(manifestPath, resolve(root, "installed"));
+    const consumer = installedFixture.consumer;
     const cliRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-cli`);
-    await mkdir(cliRoot, { recursive: true });
-    const cliPackage = c.packages.find((row) => row.sourceName === "fortipi-cli");
-    assert.ok(cliPackage);
-    const contractPackage = c.packages.find((row) => row.sourceName === "fortipi-contract");
-    assert.ok(contractPackage);
-    const contractRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-contract`);
-    await mkdir(contractRoot, { recursive: true });
-    await settlePreparation([
-      extract({
-        file: resolve(dirname(manifestPath), cliPackage.tarball),
-        cwd: cliRoot,
-        strip: 1,
-      }),
-      extract({
-        file: resolve(dirname(manifestPath), contractPackage.tarball),
-        cwd: contractRoot,
-        strip: 1,
-      }),
-    ]);
-    async function protect(path: string): Promise<void> {
-      const stat = await lstat(path);
-      assert.ok(!stat.isSymbolicLink());
-      if (stat.isDirectory()) {
-        for (const name of await readdir(path)) await protect(resolve(path, name));
-        await chmod(path, 0o555);
-      } else await chmod(path, stat.mode & 0o111 ? 0o555 : 0o444);
-    }
-    await protect(resolve(consumer, "node_modules"));
     observePhase("setup");
     const installedWranglerUrl = pathToFileURL(resolve(cliRoot, "dist/wrangler.js"));
     observePhase("setup-wrangler-import");
@@ -553,6 +556,7 @@ async function controlled() {
     observePhase("setup-installation");
     await saveJson(installationPath, {
       schemaVersion: 1,
+      directory: await realpath(root),
       consumer: await realpath(consumer),
       prepared,
       target,
@@ -574,6 +578,14 @@ async function controlled() {
       configSha256: preparedReceipt.configSha256,
     };
     await saveJson(`${deploymentPath}.cli.json`, cli);
+    await saveJson(resolve(f.evidenceRoot, "provider-checkpoint.json"), {
+      schemaVersion: 1,
+      mode: "perform",
+      original: f.input.before,
+      current: performedProvider.current,
+      currentReceipt: { ...cli, workerVersionId: performedProvider.current.workerVersionId },
+      perform: performedProvider,
+    });
     const originalBytes = await readFile(deploymentPath);
     const originalCli = await readFile(`${deploymentPath}.cli.json`);
     const workflow = await readFile(resolve(repository, ".github/workflows/deploy.yml"));
@@ -668,8 +680,6 @@ async function controlled() {
       RELEASE_VERSION: c.version,
       RELEASE_SCOPE: c.scope,
       CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope} final-v0.1-control-cutover`,
-      CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
-      CLOUDFLARE_API_TOKEN: "synthetic-cf-only",
       FORTIPI_ADMIN_TOKEN: admin,
     };
     Object.assign(process.env, frame);
@@ -696,8 +706,7 @@ async function controlled() {
         const path = url.pathname.replace(`/client/v4/accounts/${"a".repeat(32)}`, "") + url.search;
         return Response.json({ success: true, result: await f.ports.read(path) });
       }
-      if (url.hostname.endsWith(".workers.dev"))
-        return f.ports.applicationTransport(input, options);
+      if (url.hostname.endsWith(".workers.dev")) return f.transport(input, options);
       if (url.hostname === "fixture.blob.core.windows.net") {
         if (url.pathname === "/integrated.zip") {
           assert.ok(integratedZip);
@@ -1056,6 +1065,7 @@ async function controlled() {
       fixture: resolve(repository, "tests/clients/fixtures/local.json"),
       deploymentPath,
       proofsPath,
+      providerDirectory: f.evidenceRoot,
     };
     process.env.GITHUB_JOB = "wrong-job";
     observePhase("guard-frame");
@@ -1187,6 +1197,45 @@ async function controlled() {
     const verifyDeployment = resolve(root, "verify-deployment.json");
     await saveJson(verifyDeployment, link.current);
     await copyFile(result.currentReceiptPath, `${verifyDeployment}.cli.json`);
+    const verifyProviderDirectory = resolve(root, "verify-provider");
+    const verifyCheckpointDirectory = resolve(verifyProviderDirectory, "application-recovery");
+    await mkdir(verifyCheckpointDirectory, { recursive: true, mode: 0o700 });
+    const privateRecord = async (name: string) => {
+      const path = resolve(verifyCheckpointDirectory, name);
+      await writeFile(
+        path,
+        await regularBytes(resolve(originalDirectory, "claims/application-recovery", name)),
+        { flag: "wx", mode: 0o600 },
+      );
+      const bytes = await regularBytes(path);
+      return { path, size: bytes.length, mode: 0o600, sha256: sha256(bytes) };
+    };
+    const transition = verifiedProvider.transition;
+    await saveJson(resolve(verifyProviderDirectory, "provider-checkpoint.json"), {
+      schemaVersion: 1,
+      mode: "verify-existing",
+      original: link.current,
+      current: verifiedProvider.current,
+      currentReceipt: await readJson(`${verifyDeployment}.cli.json`),
+      verifyExisting: {
+        operation: {
+          status: "operation-confirmed",
+          before: transition.before,
+          after: transition.after,
+          requestedStrategy: transition.requestedStrategy,
+          strategyReadBack: transition.strategyReadBack,
+          reset: transition.reset,
+          incarnation: transition.incarnation,
+          eviction: transition.eviction,
+          physicalHostLoss: transition.physicalHostLoss,
+          operationEvidenceSha256: verifiedProvider.transitionSha256,
+        },
+        evidence: originalReference,
+        before: await privateRecord("application-before.json"),
+        after: await privateRecord("application-after.json"),
+      },
+    });
+    common.providerDirectory = verifyProviderDirectory;
     process.env.OPERATION = "verify";
     process.env.CONFIRM = `verify ${c.tag} ${sourceCommit} ${c.scope}`;
     const originalFiles = await inventory(originalDirectory);
@@ -1203,10 +1252,15 @@ async function controlled() {
     assert.equal(integratedDownloads, 4);
     assert.equal(copiedRecords.length, 2);
     for (const path of copiedRecords) assert.equal((await lstat(path)).mode & 0o777, 0o600);
-    assert.equal(privateRecords.length, 2);
-    for (const path of privateRecords) {
+    assert.equal(
+      privateRecords.length,
+      0,
+      "Application verification cannot invoke the provider reader",
+    );
+    for (const name of ["application-before.json", "application-after.json"]) {
+      const path = resolve(verifyCheckpointDirectory, name);
       assert.ok(!copiedRecords.includes(path));
-      await assert.rejects(lstat(path), { code: "ENOENT" });
+      assert.equal((await lstat(path)).mode & 0o777, 0o600);
     }
     assert.deepEqual(await inventory(originalDirectory), originalFiles);
     const verifiedLink = object(await readJson(verified.recoveryFactsPath));

@@ -8,6 +8,7 @@ import { repository } from "../../build-workspaces.ts";
 import {
   assertObservedDeployment,
   assertTarget,
+  authenticateApplicationDeployment,
   cloudflareRequest,
   observeDeployment,
   type TargetDescriptor,
@@ -356,7 +357,6 @@ test("Linux observation binds runtime container, application, namespace and imag
         cli,
         cloudflareRequest(accountId, sha256(accountId), "synthetic-cloud-role", server.transport),
         server.transport,
-        "synthetic-admin-role",
       );
     const identity = await observe();
     assert.equal(identity.backend, "linux");
@@ -593,7 +593,7 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
     response.end(JSON.stringify(value));
   });
   try {
-    const observe = (configurationObservation?: { attempts: number; intervalMs: number }) =>
+    const observe = () =>
       observeDeployment(
         c,
         sha256("candidate-fixture"),
@@ -602,10 +602,11 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
         cli,
         cloudflareRequest("a".repeat(32), target.accountBindingSha256, cloudRole, server.transport),
         server.transport,
-        adminRole,
-        undefined,
-        configurationObservation,
       );
+    const authenticate = (
+      identity: Awaited<ReturnType<typeof observe>>,
+      options?: { attempts: number; intervalMs: number },
+    ) => authenticateApplicationDeployment(identity, target, adminRole, server.transport, options);
     const identity = await observe();
     assert.equal(identity.workerVersionId, version);
     assert.deepEqual(identity.versions, [{ versionId: version, percentage: 100 }]);
@@ -625,11 +626,11 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
     assert.equal(identity.accountBindingSha256, target.accountBindingSha256);
     configurationReads = 0;
     fault = "configuration-propagation";
-    assert.equal((await observe({ attempts: 3, intervalMs: 0 })).workerVersionId, version);
+    await authenticate(identity, { attempts: 3, intervalMs: 0 });
     assert.equal(configurationReads, 3, "Only the exact propagated configuration can qualify");
     configurationReads = 0;
     await assert.rejects(
-      observe({ attempts: 2, intervalMs: 0 }),
+      authenticate(identity, { attempts: 2, intervalMs: 0 }),
       /Current public configuration differs/,
     );
     assert.equal(configurationReads, 2, "Configuration retries must stay bounded");
@@ -726,7 +727,6 @@ test("actual CLI prepare plus HTTP reads bind metadata while config-only Free st
         return value.result;
       },
       server.transport,
-      adminRole,
     );
     assertActualFreeDeployment(confirmed);
     assert.deepEqual(confirmed.planProvenance, decision);

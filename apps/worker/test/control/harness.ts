@@ -59,6 +59,7 @@ export async function harness<T extends FixtureControl = FixtureControl>(
     allowedOrigins?: string[];
     fixturePath?: string;
     workspaceClass?: "TestWorkspace";
+    failedWorkspaceReclaimDigest?: string;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "fortipi-control-"));
@@ -94,6 +95,11 @@ export async function harness<T extends FixtureControl = FixtureControl>(
           : { FORTIPI_MODEL_AUTH_KEY: options.modelAuthKey ?? "a1".repeat(32) }),
         FORTIPI_CONFIG: config,
         ...(options.allowedOrigins ? { FORTIPI_ALLOWED_ORIGINS: options.allowedOrigins } : {}),
+        ...(options.failedWorkspaceReclaimDigest
+          ? {
+              FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST: options.failedWorkspaceReclaimDigest,
+            }
+          : {}),
       },
       durable_objects: {
         bindings: [

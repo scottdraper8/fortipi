@@ -35,6 +35,12 @@ export class State {
       .toArray()
       .map((row) => ({ key: row.key, value: JSON.parse(row.value) as T }));
   }
+  entries<T>(): { key: string; value: T }[] {
+    return this.storage.sql
+      .exec<{ key: string; value: string }>("SELECT key,value FROM fp_ws_record ORDER BY key")
+      .toArray()
+      .map((row) => ({ key: row.key, value: JSON.parse(row.value) as T }));
+  }
   transaction<T>(work: () => T): T {
     return this.storage.transactionSync(work);
   }

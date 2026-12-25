@@ -9,7 +9,7 @@ import type {
   CredentialMint,
   WorkspaceBinding,
 } from "../../../packages/fortipi-contract/dist/index.js";
-import { RoleContext } from "../../../tests/clients/roles.ts";
+import { CleanupFailure, RoleContext } from "../../../tests/clients/roles.ts";
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { LiveDeviceOwnership } from "../../live-device-allocation.ts";
 import { childEnvironment } from "../../prepare-release.ts";
@@ -206,6 +206,7 @@ async function controlled() {
     const revokeCounts = new Map<string, number>();
     let cleanupMode = "complete";
     let journalFailure = "";
+    let readyPersisted = false;
     let workspaceDescribeCalls = 0;
     const roles = new RoleContext(origin, admin),
       bootstrapRoles = new RoleContext(origin, admin);
@@ -267,8 +268,9 @@ async function controlled() {
         });
         const count = (revokeCounts.get(credentialId) ?? 0) + 1;
         revokeCounts.set(credentialId, count);
-        if (cleanupMode === "lost-revoke" && count % 3 !== 0)
-          throw Error("Synthetic ambiguous revocation");
+        if (cleanupMode === "rate-limited" && count % 3 !== 0)
+          throw new CleanupFailure("http-non-ok", 429, 1);
+        if (cleanupMode === "unauthorized") throw new CleanupFailure("http-non-ok", 401);
         const state =
           cleanupMode === "pending" || (cleanupMode === "first-pending" && count === 1)
             ? "pending"
@@ -373,7 +375,11 @@ async function controlled() {
               (journalFailure === "known" && journal.roles.some((row) => row.issuance === "known"))
             )
               throw Error("Synthetic journal unavailable");
+            if (journal.state === "ready") assert.equal(readyPersisted, true);
             journals.push(structuredClone(journal));
+          },
+          async persistReady() {
+            readyPersisted = true;
           },
         });
       },
@@ -459,7 +465,7 @@ async function controlled() {
     assert.deepEqual(await fresh.cleanup(), []);
     allocationPhase = "cleanup-retry";
     allocationEntered(allocationPhase);
-    active.cleanupMode = "lost-revoke";
+    active.cleanupMode = "rate-limited";
     const cleanup = await cleanupLiveDeviceRoles({
       roles: fresh,
       ownership: allocation.ownership,
@@ -473,6 +479,15 @@ async function controlled() {
       6,
       "Cleanup never remints",
     );
+    active.revokeCounts.clear();
+    active.cleanupMode = "unauthorized";
+    const unauthorized = await cleanupLiveDeviceRoles({
+      roles: fresh,
+      ownership: allocation.ownership,
+      now: () => clock,
+    });
+    assert.equal(unauthorized.state, "unknown");
+    assert.deepEqual([...active.revokeCounts.values()], [1, 1, 1, 1, 1, 1]);
     allocationPhase = "cleanup-pending";
     allocationEntered(allocationPhase);
     active.cleanupMode = "pending";

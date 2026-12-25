@@ -143,10 +143,12 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
     ctx: D.AuthContext,
     fn: () => Promise<T> | T,
     completion: () => boolean = () => false,
+    allowElapsedBindingDeadline = false,
   ): Promise<D.Outcome<T>> {
     return outcome(ctx.requestId, async () => {
       await this.initialized;
-      this.identities.current(ctx);
+      if (allowElapsedBindingDeadline) this.identities.credential(ctx);
+      else this.identities.current(ctx);
       if (completion()) this.capacity.admitRepair();
       else this.capacity.admitRequest(ctx.principalId);
       return fn();
@@ -533,6 +535,21 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
     );
     return { status: 201, body: await this.identities.mint(ctx, input.body) };
   }
+  async reclaimFailedWorkspaceInitialization(
+    ctx: D.AuthContext,
+    input: D.OperationRequest<"reclaimFailedWorkspaceInitialization">,
+  ): Promise<D.Outcome<D.OperationResponse<"reclaimFailedWorkspaceInitialization">>> {
+    return this.#call(ctx, () => this.#reclaimFailedWorkspaceInitializationValue(ctx, input));
+  }
+  async #reclaimFailedWorkspaceInitializationValue(
+    ctx: D.AuthContext,
+    input: D.OperationRequest<"reclaimFailedWorkspaceInitialization">,
+  ): Promise<D.OperationResponse<"reclaimFailedWorkspaceInitialization">> {
+    return {
+      status: 200,
+      body: await this.bindings.reclaimFailedInitialization(ctx, input.body),
+    };
+  }
   async acquireWorkspaceLease(
     ctx: D.AuthContext,
     input: D.OperationRequest<"acquireWorkspaceLease">,
@@ -725,199 +742,211 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
     input: D.OperationRequest<K>,
   ): Promise<D.Outcome<D.OperationResponse<K>>> {
     const request = input as D.OperationRequest<D.ControlOperationId>;
-    const value = await this.#call(ctx, async () => {
-      const route = routeCatalog.find((r) => r.operationId === request.operationId);
-      check(route, "invalid_request", "Unknown control operation");
-      check(
-        roleAllows(ctx, route.action),
-        "unauthorized",
-        "Credential role cannot access this audience",
-      );
-      // Individual methods perform resource checks; management reads are installation scoped.
-      switch (request.operationId) {
-        case "createExport":
-          return { status: 202, body: await this.#admin.create(ctx, "export", request.body) };
-        case "createBackup":
-          return { status: 202, body: await this.#admin.create(ctx, "backup", request.body) };
-        case "listAgents":
-          return this.#listAgentsValue(ctx, request);
-        case "createAgent":
-          return this.#createAgentValue(ctx, request);
-        case "describeAgent":
-          return this.#describeAgentValue(ctx, request);
-        case "configureAgent":
-          return this.#configureAgentValue(ctx, request);
-        case "acquireWorkspaceLease":
-          return this.#acquireWorkspaceLeaseValue(ctx, request);
-        case "renewWorkspaceLease":
-          return this.#renewWorkspaceLeaseValue(ctx, request);
-        case "releaseWorkspaceLease":
-          return this.#releaseWorkspaceLeaseValue(ctx, request);
-        case "mintCredential":
-          return this.#mintCredentialValue(ctx, request);
-        case "revokeCredential":
-          return this.#revokeCredentialValue(ctx, request);
-        case "rotateCredential":
-          return this.#rotateCredentialValue(ctx, request);
-        case "revokeExecutor":
-          return this.#revokeExecutorValue(ctx, request);
-        case "mintConnectionTicket":
-          return this.#mintTicketValue(ctx, request);
-        case "getProviderAuthStatus":
-          return this.#getProviderAuthStatusValue(ctx, request);
-        case "putProviderAuth":
-          return this.#putProviderAuthValue(ctx, request);
-        case "deleteProviderAuth":
-          return this.#deleteProviderAuthValue(ctx, request);
-        case "getConfiguration": {
-          requireGrant(ctx, route.action);
-          const config = this.directory.config();
-          check("models" in config, "unavailable", "Installation configuration is incomplete");
-          return { status: 200, body: config };
+    const bindingOperation =
+      request.operationId === "createWorkspace" || request.operationId === "rebindWorkspace";
+    const value = await this.#call(
+      ctx,
+      async () => {
+        const route = routeCatalog.find((r) => r.operationId === request.operationId);
+        check(route, "invalid_request", "Unknown control operation");
+        check(
+          roleAllows(ctx, route.action),
+          "unauthorized",
+          "Credential role cannot access this audience",
+        );
+        // Individual methods perform resource checks; management reads are installation scoped.
+        switch (request.operationId) {
+          case "createExport":
+            return { status: 202, body: await this.#admin.create(ctx, "export", request.body) };
+          case "createBackup":
+            return { status: 202, body: await this.#admin.create(ctx, "backup", request.body) };
+          case "listAgents":
+            return this.#listAgentsValue(ctx, request);
+          case "createAgent":
+            return this.#createAgentValue(ctx, request);
+          case "describeAgent":
+            return this.#describeAgentValue(ctx, request);
+          case "configureAgent":
+            return this.#configureAgentValue(ctx, request);
+          case "reclaimFailedWorkspaceInitialization":
+            return this.#reclaimFailedWorkspaceInitializationValue(ctx, request);
+          case "acquireWorkspaceLease":
+            return this.#acquireWorkspaceLeaseValue(ctx, request);
+          case "renewWorkspaceLease":
+            return this.#renewWorkspaceLeaseValue(ctx, request);
+          case "releaseWorkspaceLease":
+            return this.#releaseWorkspaceLeaseValue(ctx, request);
+          case "mintCredential":
+            return this.#mintCredentialValue(ctx, request);
+          case "revokeCredential":
+            return this.#revokeCredentialValue(ctx, request);
+          case "rotateCredential":
+            return this.#rotateCredentialValue(ctx, request);
+          case "revokeExecutor":
+            return this.#revokeExecutorValue(ctx, request);
+          case "mintConnectionTicket":
+            return this.#mintTicketValue(ctx, request);
+          case "getProviderAuthStatus":
+            return this.#getProviderAuthStatusValue(ctx, request);
+          case "putProviderAuth":
+            return this.#putProviderAuthValue(ctx, request);
+          case "deleteProviderAuth":
+            return this.#deleteProviderAuthValue(ctx, request);
+          case "getConfiguration": {
+            requireGrant(ctx, route.action);
+            const config = this.directory.config();
+            check("models" in config, "unavailable", "Installation configuration is incomplete");
+            return { status: 200, body: config };
+          }
+          case "patchConfiguration":
+            return {
+              status: 200,
+              body: await this.directory.configureInstallation(ctx, request.body),
+            };
+          case "listWorkspaces":
+            return { status: 200, body: this.bindings.list(ctx, request.query) };
+          case "createWorkspace":
+            return { status: 201, body: await this.bindings.create(ctx, request.body) };
+          case "rebindWorkspace":
+            return {
+              status: 200,
+              body: await this.bindings.rebind(ctx, request.path.workspaceId, request.body),
+            };
+          case "listExecutors": {
+            const rows = this.store.page<ExecutorState>(
+              "executor",
+              this.directory.cursor(ctx, "executors", request.query.pageToken),
+              request.query.limit ?? 100,
+            );
+            const items = rows
+              .filter(
+                (r) =>
+                  r.value.description &&
+                  permits(ctx.grants, { ...emptyScope(), executorIds: [r.key] }, route.action),
+              )
+              .map((r) => {
+                const description = r.value.description;
+                check(description, "internal", "Missing executor description");
+                try {
+                  this.executors.channel(r.key, r.value.generation);
+                  return description;
+                } catch {
+                  return { ...description, state: "offline" as const };
+                }
+              });
+            return { status: 200, body: { items } };
+          }
+          case "listModels": {
+            requireGrant(ctx, route.action);
+            const config = this.directory.config();
+            const view = `models:${config.version}`;
+            const after = this.directory.cursor(ctx, view, request.query.pageToken);
+            const limit = request.query.limit ?? 100;
+            check(
+              Number.isSafeInteger(limit) && limit > 0 && limit <= 100,
+              "invalid_request",
+              "Invalid page size",
+            );
+            const configured = "models" in config ? config.models : [];
+            const selected = configured.slice(after, after + limit);
+            return {
+              status: 200,
+              body: {
+                items: selected.map((m) => {
+                  const model = this.providerAuth.models.getModel(m.providerId, m.modelId);
+                  return {
+                    providerId: m.providerId,
+                    modelId: m.modelId,
+                    capabilities: model
+                      ? [...model.input, ...(model.reasoning ? ["reasoning"] : [])]
+                      : [],
+                    available:
+                      m.providerId === "cloudflare"
+                        ? !!this.env.AI
+                        : !!model &&
+                          ("auth" in m && m.auth.kind === "secretRef"
+                            ? !!(m.auth.secretRef === "OPENAI_API_KEY"
+                                ? this.env.OPENAI_API_KEY
+                                : m.auth.secretRef === "ANTHROPIC_API_KEY"
+                                  ? this.env.ANTHROPIC_API_KEY
+                                  : undefined)
+                            : this.providerAuth.keyConfigured &&
+                              this.providerAuth.credentials.status(m.providerId).state ===
+                                "configured"),
+                  };
+                }),
+                ...(after + selected.length < configured.length
+                  ? { nextPageToken: this.directory.token(ctx, view, after + selected.length) }
+                  : {}),
+              },
+            };
+          }
+          case "getUsage": {
+            requireGrant(ctx, route.action);
+            const usage = this.directory.budget.usage();
+            return {
+              status: 200,
+              body: {
+                policy: this.directory.policy(),
+                pressure: this.capacity.pressure(),
+                reservedBytes: usage.reserved,
+                observedBytes: usage.consumed,
+              },
+            };
+          }
+          case "getAdminHealth": {
+            requireGrant(ctx, route.action);
+            const pressure = this.capacity.pressure();
+            return {
+              status: 200,
+              body: { state: pressure.length ? "degraded" : "healthy", pressure },
+            };
+          }
+          case "listAudit": {
+            requireGrant(ctx, route.action);
+            const rows = this.store.page<D.AuditEntry>(
+              "audit",
+              this.directory.cursor(ctx, "audit", request.query.pageToken),
+              request.query.limit ?? 100,
+            );
+            return {
+              status: 200,
+              body: {
+                items: rows.map((r) => r.value),
+                ...(rows.length
+                  ? { nextPageToken: this.directory.token(ctx, "audit", rows.at(-1)?.seq ?? 0) }
+                  : {}),
+              },
+            };
+          }
+          case "getAdminOperation": {
+            const retained = this.#admin.operation(ctx, request.path.id);
+            if (retained) return { status: 200, body: retained };
+            requireGrant(ctx, route.action);
+            const rev = this.store.get<{ revocationId: string }>(
+              "admin_operation",
+              request.path.id,
+            );
+            check(rev, "not_found", "Operation unavailable");
+            const receipt = this.revocations.receipt(rev.revocationId);
+            return {
+              status: 200,
+              body: {
+                operationId: receipt.operationId,
+                kind: "revocation",
+                state: receipt.state === "complete" ? "completed" : "pending",
+                artifacts: [],
+              },
+            };
+          }
+          default:
+            requireGrant(ctx, route.action);
+            fail("unavailable", "This aggregate operation requires the service coordinator");
         }
-        case "patchConfiguration":
-          return {
-            status: 200,
-            body: await this.directory.configureInstallation(ctx, request.body),
-          };
-        case "listWorkspaces":
-          return { status: 200, body: this.bindings.list(ctx, request.query) };
-        case "createWorkspace":
-          return { status: 201, body: await this.bindings.create(ctx, request.body) };
-        case "rebindWorkspace":
-          return {
-            status: 200,
-            body: await this.bindings.rebind(ctx, request.path.workspaceId, request.body),
-          };
-        case "listExecutors": {
-          const rows = this.store.page<ExecutorState>(
-            "executor",
-            this.directory.cursor(ctx, "executors", request.query.pageToken),
-            request.query.limit ?? 100,
-          );
-          const items = rows
-            .filter(
-              (r) =>
-                r.value.description &&
-                permits(ctx.grants, { ...emptyScope(), executorIds: [r.key] }, route.action),
-            )
-            .map((r) => {
-              const description = r.value.description;
-              check(description, "internal", "Missing executor description");
-              try {
-                this.executors.channel(r.key, r.value.generation);
-                return description;
-              } catch {
-                return { ...description, state: "offline" as const };
-              }
-            });
-          return { status: 200, body: { items } };
-        }
-        case "listModels": {
-          requireGrant(ctx, route.action);
-          const config = this.directory.config();
-          const view = `models:${config.version}`;
-          const after = this.directory.cursor(ctx, view, request.query.pageToken);
-          const limit = request.query.limit ?? 100;
-          check(
-            Number.isSafeInteger(limit) && limit > 0 && limit <= 100,
-            "invalid_request",
-            "Invalid page size",
-          );
-          const configured = "models" in config ? config.models : [];
-          const selected = configured.slice(after, after + limit);
-          return {
-            status: 200,
-            body: {
-              items: selected.map((m) => {
-                const model = this.providerAuth.models.getModel(m.providerId, m.modelId);
-                return {
-                  providerId: m.providerId,
-                  modelId: m.modelId,
-                  capabilities: model
-                    ? [...model.input, ...(model.reasoning ? ["reasoning"] : [])]
-                    : [],
-                  available:
-                    m.providerId === "cloudflare"
-                      ? !!this.env.AI
-                      : !!model &&
-                        ("auth" in m && m.auth.kind === "secretRef"
-                          ? !!(m.auth.secretRef === "OPENAI_API_KEY"
-                              ? this.env.OPENAI_API_KEY
-                              : m.auth.secretRef === "ANTHROPIC_API_KEY"
-                                ? this.env.ANTHROPIC_API_KEY
-                                : undefined)
-                          : this.providerAuth.keyConfigured &&
-                            this.providerAuth.credentials.status(m.providerId).state ===
-                              "configured"),
-                };
-              }),
-              ...(after + selected.length < configured.length
-                ? { nextPageToken: this.directory.token(ctx, view, after + selected.length) }
-                : {}),
-            },
-          };
-        }
-        case "getUsage": {
-          requireGrant(ctx, route.action);
-          const usage = this.directory.budget.usage();
-          return {
-            status: 200,
-            body: {
-              policy: this.directory.policy(),
-              pressure: this.capacity.pressure(),
-              reservedBytes: usage.reserved,
-              observedBytes: usage.consumed,
-            },
-          };
-        }
-        case "getAdminHealth": {
-          requireGrant(ctx, route.action);
-          const pressure = this.capacity.pressure();
-          return {
-            status: 200,
-            body: { state: pressure.length ? "degraded" : "healthy", pressure },
-          };
-        }
-        case "listAudit": {
-          requireGrant(ctx, route.action);
-          const rows = this.store.page<D.AuditEntry>(
-            "audit",
-            this.directory.cursor(ctx, "audit", request.query.pageToken),
-            request.query.limit ?? 100,
-          );
-          return {
-            status: 200,
-            body: {
-              items: rows.map((r) => r.value),
-              ...(rows.length
-                ? { nextPageToken: this.directory.token(ctx, "audit", rows.at(-1)?.seq ?? 0) }
-                : {}),
-            },
-          };
-        }
-        case "getAdminOperation": {
-          const retained = this.#admin.operation(ctx, request.path.id);
-          if (retained) return { status: 200, body: retained };
-          requireGrant(ctx, route.action);
-          const rev = this.store.get<{ revocationId: string }>("admin_operation", request.path.id);
-          check(rev, "not_found", "Operation unavailable");
-          const receipt = this.revocations.receipt(rev.revocationId);
-          return {
-            status: 200,
-            body: {
-              operationId: receipt.operationId,
-              kind: "revocation",
-              state: receipt.state === "complete" ? "completed" : "pending",
-              artifacts: [],
-            },
-          };
-        }
-        default:
-          requireGrant(ctx, route.action);
-          fail("unavailable", "This aggregate operation requires the service coordinator");
-      }
-    });
+      },
+      undefined,
+      bindingOperation,
+    );
     // Generic operation correlation is checked by the individual ports; this cast erases only K.
     return value as D.Outcome<D.OperationResponse<K>>;
   }
@@ -964,7 +993,8 @@ export class ControlPlane extends DurableObject<Env> implements ControlPlaneRpc 
         else if (task.kind === "admin_job") await this.#admin.drain(task.key);
         else if (task.kind === "admin_request") this.#admin.expire(task.key);
       } catch (error) {
-        postponeRepair(this.store, task.kind, task.key, error, Date.now() + 60000);
+        if (task.kind !== "binding_request")
+          postponeRepair(this.store, task.kind, task.key, error, Date.now() + 60000);
         break;
       }
     }

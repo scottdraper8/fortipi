@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types as utilTypes } from "node:util";
@@ -54,7 +54,18 @@ import {
   RoleContext,
 } from "../tests/clients/roles.ts";
 import type { Installed } from "../tests/distribution/install.ts";
-import { assertTarget, operateDeployment, type TargetDescriptor } from "./deploy-smoke.ts";
+import {
+  assertApplicationAuthorityOnly,
+  assertProviderAuthorityOnly,
+} from "./credential-authority.ts";
+import { assertCurrentDeviceJobObservation } from "./current-device-job-observation.ts";
+import {
+  assertApplicationDeploymentCheckpoint,
+  assertTarget,
+  authenticateApplicationDeployment,
+  operateDeployment,
+  type TargetDescriptor,
+} from "./deploy-smoke.ts";
 import {
   authorizeCurrentDeviceJob,
   currentDeviceJobContext,
@@ -73,6 +84,19 @@ import {
 import { findReference, initial } from "./live-device-evidence.ts";
 import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
+import {
+  completeRecoveryProviderPhase,
+  type PostCutoverRecoveryDraft,
+  type PostCutoverRecoveryIntent,
+  type PostCutoverRecoveryReceipt,
+  type RecoveryCheckpoint,
+  type RecoveryPhaseAObservation,
+  type RecoveryProviderPhaseObservation,
+} from "./post-cutover-deploy-recovery.ts";
+import {
+  assertPostCutoverRecoveryControl,
+  recoveryCheckpointEvidenceSha256,
+} from "./post-cutover-recovery-evidence.ts";
 import { childEnvironment, execute } from "./prepare-release.ts";
 import {
   type AuthenticatedLiveClaim,
@@ -82,6 +106,7 @@ import {
   type ReviewedModel,
   readOnlyReleaseCaller,
   releaseAgentCreateBody,
+  releaseCapacityBytes,
   releaseWorkspaceRequestId,
   runSelectionResourceSetup,
   type SelectionWorkspaceLedger,
@@ -90,11 +115,13 @@ import {
 import {
   type ArtifactReference,
   assertDeployment,
+  assertProducer,
   canonicalJson,
   cliArgs,
   type DeploymentIdentity,
   githubRequest,
   object,
+  type Producer,
   REPOSITORY_ID,
   readJson,
   readProofBundle,
@@ -529,6 +556,37 @@ export interface SelectionCaseProof {
   events: DurableEvent[];
   nativeWrite?: { jobId: string; executionId: string; size: number; sha256: string };
 }
+export interface RecoverySelectionPartial {
+  schemaVersion: 1;
+  recoveryId: string;
+  cases: SelectionCaseProof[];
+  resources: NonNullable<SelectionEvidence["resources"]>;
+  cleanup: SelectionCleanup;
+  phaseB: DeploymentIdentity;
+}
+export interface StagedSelectionPlan {
+  schemaVersion: 1;
+  sourceCommit: string;
+  candidateSha256: string;
+  identities: SelectionOwnershipRequestIdentities;
+}
+export interface StagedSelectionProviderCheckpoint {
+  schemaVersion: 1;
+  phase: "a" | "b" | "f" | "sole" | "verify";
+  sourceCommit: string;
+  candidateSha256: string;
+  target: TargetDescriptor;
+  deployment: DeploymentIdentity;
+  cli: unknown;
+}
+export interface StagedSelectionPartial {
+  schemaVersion: 1;
+  cases: SelectionCaseProof[];
+  resources: NonNullable<SelectionEvidence["resources"]>;
+  cleanup: SelectionCleanup;
+  phaseB: DeploymentIdentity;
+}
+
 export interface SelectionEvidence {
   schemaVersion: 1;
   mode: "performed";
@@ -539,7 +597,9 @@ export interface SelectionEvidence {
   phases: { phase: "a" | "b" | "f"; target: TargetDescriptor; deployment: DeploymentIdentity }[];
   cases: SelectionCaseProof[];
   cleanup: SelectionCleanup;
-  cutover: CutoverReceipt;
+  cutover?: CutoverReceipt;
+  recovery?: PostCutoverRecoveryDraft | PostCutoverRecoveryReceipt;
+  providerCheckpoints?: true;
   resources?: {
     agentRequestId: typeof stableReleaseAgentRequestId;
     agentName: "selection-acceptance";
@@ -550,6 +610,47 @@ export interface SelectionEvidence {
     retention: SelectionWorkspaceLedger;
   };
   original?: { initial: ArtifactReference; cleanup: ArtifactReference };
+}
+
+function stableRecoveryIntent(intent: PostCutoverRecoveryIntent) {
+  const {
+    runAttempt: _runAttempt,
+    producer: _producer,
+    producerJobId: _producerJobId,
+    recordedAt: _recordedAt,
+    ...stable
+  } = intent;
+  return stable;
+}
+
+export function rebindRestoredRecoveryDraft(input: {
+  restored: PostCutoverRecoveryDraft;
+  intent: PostCutoverRecoveryIntent;
+  producer: Producer;
+  producerJobId: number;
+}): PostCutoverRecoveryDraft {
+  assert.deepEqual(input.restored.producer, input.restored.intent.producer);
+  assert.equal(input.restored.producerJobId, input.restored.intent.producerJobId);
+  assert.deepEqual(input.producer, input.intent.producer);
+  assert.equal(input.producerJobId, input.intent.producerJobId);
+  assert.deepEqual(stableRecoveryIntent(input.restored.intent), stableRecoveryIntent(input.intent));
+  const { stateArtifact: _stateArtifact, ...restored } = input.restored;
+  return {
+    ...restored,
+    producer: input.producer,
+    producerJobId: input.producerJobId,
+    intent: input.intent,
+    checkpoints: input.restored.checkpoints.map(({ artifact: _artifact, ...checkpoint }) =>
+      checkpoint.state === "intent-uploaded"
+        ? {
+            ...checkpoint,
+            evidenceSha256: recoveryCheckpointEvidenceSha256("intent-uploaded", {
+              intent: { ...input.intent },
+            }),
+          }
+        : checkpoint,
+    ),
+  };
 }
 function selectionRetentionRevision(
   version: 2 | 3 | 4 | 5 | 6,
@@ -1601,17 +1702,24 @@ async function selectionSetup(
     context = currentDeviceJobContext();
   assert.equal(context.job, expected);
   const loaded = { candidate: state.installed.candidate, hash: state.installed.hash };
-  const job = await authorizeCurrentDeviceJob(
-    { loaded, context },
-    githubRequest(process.env.GITHUB_TOKEN),
-  );
+  const job = process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH
+    ? assertCurrentDeviceJobObservation(
+        await readJson(resolve(process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH)),
+        loaded,
+        context,
+      )
+    : await (async () => {
+        assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
+        return authorizeCurrentDeviceJob(
+          { loaded, context },
+          githubRequest(process.env.GITHUB_TOKEN),
+        );
+      })();
   return { ...state, loaded, context, job };
 }
 type Setup = Awaited<ReturnType<typeof selectionSetup>>;
 function adminKey() {
-  const key = process.env.FORTIPI_ADMIN_TOKEN;
-  assert.ok(key && key.length >= 32);
-  return key;
+  return assertApplicationAuthorityOnly().admin;
 }
 function ambiguousCoordinatorFailure(error: unknown): boolean {
   return (
@@ -1788,10 +1896,26 @@ async function phaseConfiguration(
     }),
   );
 }
+export interface SelectionOwnershipRequestIdentities {
+  executorIds: [string, string];
+  conversationRequestIds: Record<SelectionCase, string>;
+  roles: { name: string; mintRequestId: string; revokeRequestId: string }[];
+  executorRevocations: [string, string];
+}
+
 export function createSelectionOwnership(
   state: Pick<Setup, "loaded" | "target" | "job">,
-  ids: [string, string] = [randomUUID(), randomUUID()],
+  identities?: SelectionOwnershipRequestIdentities | [string, string],
 ): SelectionOwnership {
+  const ids = Array.isArray(identities)
+    ? identities
+    : (identities?.executorIds ?? [randomUUID(), randomUUID()]);
+  const roleIdentities = identities && !Array.isArray(identities) ? identities.roles : undefined;
+  if (roleIdentities)
+    assert.deepEqual(
+      roleIdentities.map((role) => role.name),
+      [...roleNames],
+    );
   return {
     schemaVersion: 1,
     sourceCommit: state.loaded.candidate.sourceCommit,
@@ -1808,9 +1932,13 @@ export function createSelectionOwnership(
       executorIds: ids,
       agentRequestId: stableReleaseAgentRequestId,
       workspaceRequestId: releaseWorkspaceRequestId(state.loaded.hash, "workspace"),
-      conversationRequestIds: Object.fromEntries(
-        selectionCases.map((name) => [name, randomUUID()]),
-      ) as Record<SelectionCase, string>,
+      conversationRequestIds:
+        identities && !Array.isArray(identities)
+          ? structuredClone(identities.conversationRequestIds)
+          : (Object.fromEntries(selectionCases.map((name) => [name, randomUUID()])) as Record<
+              SelectionCase,
+              string
+            >),
       conversations: {},
       setupAttempts: [],
       phases: [],
@@ -1819,15 +1947,21 @@ export function createSelectionOwnership(
       admissions: [],
       exports: [],
       nativeClosure: "not-started",
-      roles: roleNames.map((name) => ({
-        name,
-        issuance: "not-attempted",
-        mintRequestId: randomUUID(),
-        revokeRequestId: randomUUID(),
-      })),
-      executorRevocations: ids.map((executorId) => ({
-        target: { kind: "executor", executorId, generation: 1 },
-        requestId: randomUUID(),
+      roles: roleNames.map((name) => {
+        const retained = roleIdentities?.find((role) => role.name === name);
+        return {
+          name,
+          issuance: "not-attempted" as const,
+          mintRequestId: retained?.mintRequestId ?? randomUUID(),
+          revokeRequestId: retained?.revokeRequestId ?? randomUUID(),
+        };
+      }),
+      executorRevocations: ids.map((executorId, index) => ({
+        target: { kind: "executor" as const, executorId, generation: 1 },
+        requestId:
+          identities && !Array.isArray(identities)
+            ? string(identities.executorRevocations[index])
+            : randomUUID(),
       })),
     },
   };
@@ -1936,6 +2070,200 @@ async function preparePhase(
   await state.installed.verifyUnchanged();
   return installation;
 }
+function selectionRequestIdentities(
+  ownership: SelectionOwnership,
+): SelectionOwnershipRequestIdentities {
+  return {
+    executorIds: structuredClone(ownership.body.executorIds),
+    conversationRequestIds: structuredClone(ownership.body.conversationRequestIds),
+    roles: ownership.body.roles.map((role) => ({
+      name: role.name,
+      mintRequestId: role.mintRequestId,
+      revokeRequestId: role.revokeRequestId,
+    })),
+    executorRevocations: ownership.body.executorRevocations.map((row) => row.requestId) as [
+      string,
+      string,
+    ],
+  };
+}
+function assertStagedSelectionPlan(
+  value: unknown,
+  state: Setup,
+): asserts value is StagedSelectionPlan {
+  const plan = object(value) as unknown as StagedSelectionPlan;
+  assert.equal(plan.schemaVersion, 1);
+  assert.equal(plan.sourceCommit, state.loaded.candidate.sourceCommit);
+  assert.equal(plan.candidateSha256, state.loaded.hash);
+  assert.equal(plan.identities.executorIds.length, 2);
+  assert.equal(plan.identities.executorRevocations.length, 2);
+  assert.deepEqual(
+    plan.identities.roles.map((role) => role.name),
+    [...roleNames],
+  );
+}
+function assertStagedSelectionProviderCheckpoint(
+  value: unknown,
+  state: Setup,
+  phase: StagedSelectionProviderCheckpoint["phase"],
+): asserts value is StagedSelectionProviderCheckpoint {
+  const checkpoint = object(value) as unknown as StagedSelectionProviderCheckpoint;
+  assert.equal(checkpoint.schemaVersion, 1);
+  assert.equal(checkpoint.phase, phase);
+  assert.equal(checkpoint.sourceCommit, state.loaded.candidate.sourceCommit);
+  assert.equal(checkpoint.candidateSha256, state.loaded.hash);
+  assertTarget(checkpoint.target);
+  assertDeployment(checkpoint.deployment);
+  assert.equal(checkpoint.deployment.sourceCommit, state.loaded.candidate.sourceCommit);
+  assert.equal(checkpoint.deployment.candidateSha256, state.loaded.hash);
+  assert.equal(checkpoint.deployment.accountBindingSha256, checkpoint.target.accountBindingSha256);
+}
+async function stagedSelectionPlan(state: Setup, directory: string, create: boolean) {
+  const path = resolve(directory, "provider-plan.json");
+  if (create) {
+    const plan: StagedSelectionPlan = {
+      schemaVersion: 1,
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      identities: selectionRequestIdentities(createSelectionOwnership(state)),
+    };
+    await saveJson(path, plan);
+    return plan;
+  }
+  const plan = await readJson(path);
+  assertStagedSelectionPlan(plan, state);
+  return plan;
+}
+export async function operateSelectionProvider(input: {
+  installationPath: string;
+  out: string;
+  proofsPath: string;
+  confirmation: string;
+  directory: string;
+  phase: StagedSelectionProviderCheckpoint["phase"];
+  previous?: string;
+}) {
+  assertProviderAuthorityOnly();
+  const state = await selectionSetup(input.installationPath, "initial");
+  await mkdir(input.directory, { recursive: true, mode: 0o700 });
+  const phase = input.phase;
+  const plan = await stagedSelectionPlan(
+    state,
+    input.directory,
+    phase === "a" || phase === "sole" || phase === "verify",
+  );
+  const target =
+    phase === "a" || phase === "b"
+      ? selectionTarget(
+          state.target,
+          phase === "a" ? plan.identities.executorIds : [...plan.identities.executorIds].reverse(),
+        )
+      : state.target;
+  const installationPath =
+    phase === "a" || phase === "b"
+      ? await preparePhase(state, phase, target, input.directory)
+      : input.installationPath;
+  const deploymentPath =
+    phase === "f" || phase === "sole" || phase === "verify"
+      ? input.out
+      : resolve(input.directory, `${phase}-deployment.json`);
+  await operateDeployment(
+    phase === "verify" ? "verify" : "deploy",
+    installationPath,
+    deploymentPath,
+    input.confirmation,
+    input.proofsPath,
+    input.previous,
+    { directory: input.directory, phase: phase === "sole" || phase === "verify" ? "sole" : phase },
+  );
+  if (phase === "verify" && input.previous) await cp(input.previous, `${deploymentPath}.cli.json`);
+  const deployment = await readJson(deploymentPath);
+  assertDeployment(deployment);
+  const checkpoint: StagedSelectionProviderCheckpoint = {
+    schemaVersion: 1,
+    phase,
+    sourceCommit: state.loaded.candidate.sourceCommit,
+    candidateSha256: state.loaded.hash,
+    target,
+    deployment,
+    cli: await readJson(`${deploymentPath}.cli.json`),
+  };
+  assertStagedSelectionProviderCheckpoint(checkpoint, state, phase);
+  await saveJson(resolve(input.directory, `provider-${phase}.json`), checkpoint);
+}
+async function loadStagedSelectionRuntime(state: Setup, directory: string) {
+  const plan = await stagedSelectionPlan(state, directory, false);
+  const read = async (phase: "a" | "b" | "f" | "sole" | "verify") => {
+    const value = await readJson(resolve(directory, `provider-${phase}.json`));
+    assertStagedSelectionProviderCheckpoint(value, state, phase);
+    return value;
+  };
+  return { directory, plan, read };
+}
+async function authenticateStagedSelectionPhase(
+  state: Setup,
+  checkpoint: StagedSelectionProviderCheckpoint,
+  admin: string,
+) {
+  const application = await authenticateApplicationDeployment(
+    checkpoint.deployment,
+    checkpoint.target,
+    admin,
+  );
+  assertApplicationDeploymentCheckpoint(application, checkpoint.deployment);
+  return checkpoint.deployment;
+}
+
+async function loadPostCutoverRecoveryRuntime(state: Setup) {
+  const directory = process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY;
+  assert.ok(directory, failure);
+  const intent = (await readJson(
+    resolve(directory, "recovery-intent.json"),
+  )) as PostCutoverRecoveryIntent;
+  const historicalCutover = await readJson(resolve(directory, "historical-cutover-receipt.json"));
+  assertCutoverReceipt(historicalCutover);
+  const preDeployCustody = (await readJson(
+    resolve(directory, "pre-deploy-custody.json"),
+  )) as PostCutoverRecoveryDraft["preDeployCustody"];
+  const phaseA = (await readJson(
+    resolve(directory, "phase-a-checkpoint.json"),
+  )) as RecoveryPhaseAObservation;
+  const reclaimDocument = object(await readJson(resolve(directory, "reclaim-checkpoint.json")));
+  let restoredStatus: Record<string, unknown> | undefined;
+  try {
+    restoredStatus = object(await readJson(resolve(directory, "recovery-status.json")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
+  assert.equal(intent.sourceCommit, state.loaded.candidate.sourceCommit);
+  assert.equal(intent.candidateSha256, state.loaded.hash);
+  assert.equal(intent.scope, state.loaded.candidate.scope);
+  assert.equal(phaseA.state, "phase-a-observed");
+  assert.equal(phaseA.recoveryId, intent.recoveryId);
+  assert.equal(reclaimDocument.recoveryId, intent.recoveryId);
+  assert.ok(Array.isArray(reclaimDocument.checkpoints));
+  const reclaim = reclaimDocument.reclaim as PostCutoverRecoveryDraft["reclaim"];
+  assert.equal(reclaim.authorityDigest, intent.reclaim.deployedDigest);
+  const capacity = object(reclaimDocument.capacity);
+  assert.ok(
+    capacity.after === releaseCapacityBytes.control ||
+      capacity.after === releaseCapacityBytes.control + releaseCapacityBytes.agent,
+  );
+  return {
+    directory,
+    intent,
+    historicalCutover,
+    preDeployCustody,
+    phaseA,
+    reclaim,
+    phaseADeployment: reclaimDocument.deployment as DeploymentIdentity,
+    afterReclaim: Number(capacity.after),
+    reclaimCheckpoints: reclaimDocument.checkpoints as RecoveryCheckpoint[],
+    restoredStage: restoredStatus ? string(restoredStatus.stage) : undefined,
+  };
+}
+
 export async function operateSelection(input: {
   installationPath: string;
   out: string;
@@ -1943,23 +2271,27 @@ export async function operateSelection(input: {
   confirmation: string;
   previous?: string;
   directory: string;
+  recoveryStage?: "application-effects" | "finalize";
+  stagedStage?: "application-effects" | "finalize" | "verify";
 }) {
+  const key = adminKey();
   const state = await selectionSetup(input.installationPath, "initial");
-  assert.ok(state.context.operation === "deploy" || state.context.operation === "verify");
+  assert.ok(
+    state.context.operation === "deploy" ||
+      state.context.operation === "verify" ||
+      state.context.operation === "recover",
+  );
+  const staged =
+    state.context.operation === "recover"
+      ? undefined
+      : await loadStagedSelectionRuntime(state, input.directory);
   if (state.target.backend !== "free") {
-    await operateDeployment(
-      state.context.operation,
-      input.installationPath,
-      input.out,
-      input.confirmation,
-      input.proofsPath,
-      input.previous,
-      { directory: dirname(input.out), phase: "sole" },
-    );
-    if (state.context.operation === "verify") {
-      assert.ok(input.previous);
-      await cp(input.previous, `${input.out}.cli.json`);
-    }
+    assert.notEqual(state.context.operation, "recover");
+    assert.ok(staged);
+    const checkpoint = await staged.read(state.context.operation === "verify" ? "verify" : "sole");
+    await authenticateStagedSelectionPhase(state, checkpoint, key);
+    await saveJson(input.out, checkpoint.deployment, false);
+    await saveJson(`${input.out}.cli.json`, checkpoint.cli, false);
     return;
   }
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
@@ -1967,10 +2299,612 @@ export async function operateSelection(input: {
     resolve(input.directory, "original-installation.json"),
     await readJson(input.installationPath),
   );
-  const owned = createSelectionOwnership(state),
-    declared = object(object(state.target.operator).deployment),
-    key = adminKey();
+  const recovery =
+      state.context.operation === "recover"
+        ? await loadPostCutoverRecoveryRuntime(state)
+        : undefined,
+    owned = createSelectionOwnership(
+      state,
+      recovery
+        ? {
+            executorIds: recovery.intent.requests.selection.executorIds,
+            conversationRequestIds: recovery.intent.requests.selection.conversationRequestIds,
+            roles: recovery.intent.requests.selection.roles,
+            executorRevocations: recovery.intent.requests.selection.executorRevocations,
+          }
+        : staged?.plan.identities,
+    ),
+    declared = object(object(state.target.operator).deployment);
   const roles = new RoleContext(string(declared.origin), key);
+  if (recovery)
+    assert.ok(
+      input.recoveryStage === "application-effects" || input.recoveryStage === "finalize",
+      "Recovery selection requires an explicit stage-safe command",
+    );
+  else
+    assert.ok(
+      input.stagedStage === "application-effects" ||
+        input.stagedStage === "finalize" ||
+        input.stagedStage === "verify",
+      "Selection requires an explicit authority-isolated stage",
+    );
+  const completeRecoveryPhase = async (phase: "a" | "b" | "f") => {
+    assert.ok(recovery);
+    let observation: RecoveryProviderPhaseObservation;
+    if (phase === "a") {
+      assertDeployment(recovery.phaseADeployment);
+      return recovery.phaseADeployment;
+    } else {
+      observation = (await readJson(
+        resolve(recovery.directory, `phase-${phase}-checkpoint.json`),
+      )) as RecoveryProviderPhaseObservation;
+      assert.equal(observation.phase, phase);
+      assert.equal(observation.state, `phase-${phase}-provider-observed`);
+    }
+    return completeRecoveryProviderPhase({
+      candidate: state.loaded.candidate,
+      candidateSha256: state.loaded.hash,
+      observation,
+      adminToken: key,
+    });
+  };
+  const completeStagedPhase = async (phase: "a" | "b" | "f", authenticate: boolean) => {
+    assert.ok(staged);
+    const checkpoint = await staged.read(phase);
+    if (authenticate) await authenticateStagedSelectionPhase(state, checkpoint, key);
+    return checkpoint;
+  };
+  const rebindSelectionCustody = async (
+    retainedOwnership: SelectionOwnership,
+    currentOwnership: SelectionOwnership,
+    custodyPath: string,
+  ) => {
+    const retainedDocument = object(await readJson(custodyPath));
+    assert.equal(retainedDocument.sourceCommit, retainedOwnership.sourceCommit);
+    assert.equal(retainedDocument.candidateSha256, retainedOwnership.candidateSha256);
+    assert.equal(retainedDocument.scope, retainedOwnership.scope);
+    const retainedProducer = retainedDocument.producer;
+    assertProducer(retainedProducer);
+    assert.deepEqual(retainedProducer, retainedOwnership.producer);
+    assert.equal(retainedDocument.jobId, retainedOwnership.jobId);
+    const retainedRoles = object(object(retainedDocument.body).roles) as Record<
+      string,
+      LiveDeviceCustodyEnvelope
+    >;
+    const currentRoles: Record<string, LiveDeviceCustodyEnvelope> = {};
+    const custodyFrame = (role: SelectionOwnedRole, producer: Producer): LiveDeviceCustodyFrame => {
+      assert.ok(role.credential && role.mint?.expiresAt);
+      const deployment = currentOwnership.body.issuanceDeployment;
+      assert.ok(deployment);
+      return {
+        sourceCommit: currentOwnership.sourceCommit,
+        candidateSha256: currentOwnership.candidateSha256,
+        repositoryId: REPOSITORY_ID,
+        runId: producer.runId,
+        runAttempt: producer.runAttempt,
+        targetIdentitySha256: deviceTargetIdentitySha256(deployment),
+        credentialRef: role.credential,
+        createdAt: currentOwnership.body.createdAt,
+        expiresAt: role.mint.expiresAt,
+      };
+    };
+    for (const role of currentOwnership.body.roles) {
+      if (!role.custodySha256) continue;
+      const envelope = retainedRoles[role.name];
+      assert.ok(envelope && sha256(canonicalJson(envelope)) === role.custodySha256);
+      const credential = openLiveDeviceRole({
+        key,
+        envelope,
+        expectedFrame: custodyFrame(role, retainedProducer),
+        now: Date.now(),
+      });
+      const resealed = sealLiveDeviceRole({
+        key,
+        role: credential,
+        frame: custodyFrame(role, currentOwnership.producer),
+        now: Date.now(),
+      });
+      currentRoles[role.name] = resealed;
+      role.custodySha256 = sha256(canonicalJson(resealed));
+    }
+    return {
+      ...retainedDocument,
+      producer: currentOwnership.producer,
+      jobId: currentOwnership.jobId,
+      checkedAt: currentOwnership.checkedAt,
+      body: { roles: currentRoles },
+    };
+  };
+  if (staged && input.stagedStage === "finalize") {
+    const retainedOwnership = (await readJson(
+      resolve(input.directory, "ownership/selection-ownership.json"),
+    )) as SelectionOwnership;
+    assertSelectionOwnership(retainedOwnership);
+    assert.equal(retainedOwnership.sourceCommit, state.loaded.candidate.sourceCommit);
+    assert.equal(retainedOwnership.candidateSha256, state.loaded.hash);
+    const partial = (await readJson(
+      resolve(input.directory, "selection-staged-partial.json"),
+    )) as StagedSelectionPartial;
+    assert.equal(partial.schemaVersion, 1);
+    assert.ok(Array.isArray(partial.cases) && partial.cases.length === selectionCases.length);
+    assert.equal(partial.cleanup.state, "complete");
+    const [phaseA, phaseB, phaseF] = await Promise.all([
+      completeStagedPhase("a", false),
+      completeStagedPhase("b", false),
+      completeStagedPhase("f", true),
+    ]);
+    assert.deepEqual(partial.phaseB, phaseB.deployment);
+    const cutover = (await readJson(
+      resolve(input.directory, "cutover-receipt.json"),
+    )) as CutoverReceipt;
+    assertCutoverReceipt(cutover, {
+      sourceCommit: state.loaded.candidate.sourceCommit,
+      candidateSha256: state.loaded.hash,
+      scope: state.loaded.candidate.scope,
+      workerName: phaseF.deployment.workerName,
+      backend: phaseF.deployment.backend,
+    });
+    const evidence: SelectionEvidence = {
+      schemaVersion: 1,
+      mode: "performed",
+      sourceCommit: retainedOwnership.sourceCommit,
+      candidateSha256: retainedOwnership.candidateSha256,
+      reviewedTarget: state.target,
+      executorIds: retainedOwnership.body.executorIds,
+      phases: [
+        { phase: "a", target: phaseA.target, deployment: phaseA.deployment },
+        { phase: "b", target: phaseB.target, deployment: phaseB.deployment },
+        { phase: "f", target: phaseF.target, deployment: phaseF.deployment },
+      ],
+      cases: partial.cases,
+      cleanup: partial.cleanup,
+      cutover,
+      providerCheckpoints: true,
+      resources: partial.resources,
+    };
+    const observation = await verifyExistingSelectionReadOnly(roles, phaseF.deployment, evidence);
+    assertSelectionEvidence(evidence, phaseF.deployment);
+    await saveJson(input.out, phaseF.deployment, false);
+    await saveJson(`${input.out}.cli.json`, phaseF.cli, false);
+    await saveJson(
+      resolve(input.directory, "selection.json"),
+      { history: evidence, observation },
+      false,
+    );
+    const completedOwnership: SelectionOwnership = {
+      ...retainedOwnership,
+      producer: owned.producer,
+      jobId: owned.jobId,
+      checkedAt: new Date().toISOString(),
+      body: {
+        ...retainedOwnership.body,
+        phases: evidence.phases.map((phase) => ({
+          phase: phase.phase,
+          target: phase.target,
+          intentAt: new Date().toISOString(),
+          deployment: phase.deployment,
+        })),
+        setupStage: "complete",
+        setupCase: null,
+        setupStep: null,
+      },
+    };
+    assertSelectionOwnership(completedOwnership);
+    await saveJson(
+      resolve(input.directory, "ownership/selection-ownership.json"),
+      completedOwnership,
+      false,
+    );
+    return;
+  }
+  if (recovery && input.recoveryStage === "finalize") {
+    const retainedOwnershipPath = await (async () => {
+      for (const path of [
+        resolve(input.directory, "ownership/selection-ownership.json"),
+        resolve(recovery.directory, "resume-selection-ownership.json"),
+      ]) {
+        try {
+          await regularBytes(path, 1_048_576);
+          return path;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      throw new Error(failure);
+    })();
+    const retainedCustodyPath =
+      retainedOwnershipPath === resolve(input.directory, "ownership/selection-ownership.json")
+        ? resolve(input.directory, "custody/selection-custody.json")
+        : resolve(recovery.directory, "resume-selection-custody.json");
+    const retainedOwnership = (await readJson(retainedOwnershipPath)) as SelectionOwnership;
+    assertSelectionOwnership(retainedOwnership);
+    assert.equal(retainedOwnership.sourceCommit, state.loaded.candidate.sourceCommit);
+    assert.equal(retainedOwnership.candidateSha256, state.loaded.hash);
+    const partial = (await readJson(
+      resolve(recovery.directory, "selection-partial.json"),
+    )) as RecoverySelectionPartial;
+    assert.equal(partial.schemaVersion, 1);
+    assert.equal(partial.recoveryId, recovery.intent.recoveryId);
+    assert.ok(Array.isArray(partial.cases) && partial.cases.length === selectionCases.length);
+    assert.ok(partial.resources);
+    assert.equal(partial.cleanup.state, "complete");
+    const phaseA = await completeRecoveryPhase("a");
+    const phaseB = partial.phaseB;
+    assertDeployment(phaseB);
+    const phaseF = await completeRecoveryPhase("f");
+    const phaseBProvider = (await readJson(
+      resolve(recovery.directory, "phase-b-checkpoint.json"),
+    )) as RecoveryProviderPhaseObservation;
+    const phaseFProvider = (await readJson(
+      resolve(recovery.directory, "phase-f-checkpoint.json"),
+    )) as RecoveryProviderPhaseObservation;
+    const phases = { a: phaseA, b: phaseB, f: phaseF };
+    const capacity = {
+      afterReclaim: recovery.afterReclaim,
+      stableAgent: releaseCapacityBytes.control + releaseCapacityBytes.agent,
+      selection:
+        releaseCapacityBytes.control +
+        releaseCapacityBytes.agent +
+        releaseCapacityBytes.selectionWorkspace,
+    };
+    const checkpoint = (
+      checkpointState: RecoveryCheckpoint["state"],
+      recordedAt: string,
+      deployment?: DeploymentIdentity,
+      provider?: { providerConfigSha256: string; providerVersionSha256: string },
+    ): RecoveryCheckpoint => ({
+      state: checkpointState,
+      recordedAt,
+      evidenceSha256: recoveryCheckpointEvidenceSha256(checkpointState, {
+        intent: recovery.intent as unknown as Record<string, unknown>,
+        phases,
+        reclaim: recovery.reclaim as unknown as Record<string, unknown>,
+        capacity,
+        ...(provider
+          ? {
+              provider: {
+                configSha256: provider.providerConfigSha256,
+                versionSha256: provider.providerVersionSha256,
+              },
+            }
+          : {}),
+      }),
+      ...(deployment ? { deployment } : {}),
+      ...(provider ?? {}),
+    });
+    const checkpoints: RecoveryCheckpoint[] = [
+      checkpoint("intent-uploaded", recovery.intent.recordedAt),
+      checkpoint("phase-a-observed", recovery.phaseA.recordedAt, phaseA, recovery.phaseA),
+      checkpoint("reclaim-intent-persisted", string(recovery.reclaimCheckpoints[0]?.recordedAt)),
+      ...(recovery.reclaim.workspaceTombstoneId
+        ? [
+            checkpoint(
+              "workspace-tombstoned",
+              string(
+                recovery.reclaimCheckpoints.find((row) => row.state === "workspace-tombstoned")
+                  ?.recordedAt,
+              ),
+            ),
+          ]
+        : []),
+      checkpoint(
+        "control-released",
+        string(
+          recovery.reclaimCheckpoints.find((row) => row.state === "control-released")?.recordedAt,
+        ),
+      ),
+      checkpoint("phase-b-observed", phaseBProvider.recordedAt, phaseB, phaseBProvider),
+      checkpoint("phase-f-observed", phaseFProvider.recordedAt, phaseF, phaseFProvider),
+    ];
+    const draft: PostCutoverRecoveryDraft = {
+      schemaVersion: 2,
+      kind: "post-cutover-deploy-recovery-draft",
+      producer: owned.producer,
+      producerJobId: owned.jobId,
+      intent: recovery.intent,
+      historicalCutover: recovery.historicalCutover,
+      preDeployCustody: recovery.preDeployCustody,
+      phases,
+      reclaim: recovery.reclaim,
+      capacity,
+      checkpoints,
+    };
+    const evidence: SelectionEvidence = {
+      schemaVersion: 1,
+      mode: "performed",
+      sourceCommit: retainedOwnership.sourceCommit,
+      candidateSha256: retainedOwnership.candidateSha256,
+      reviewedTarget: state.target,
+      executorIds: retainedOwnership.body.executorIds,
+      phases: [
+        { phase: "a", target: recovery.phaseA.target, deployment: phaseA },
+        { phase: "b", target: phaseBProvider.target, deployment: phaseB },
+        { phase: "f", target: phaseFProvider.target, deployment: phaseF },
+      ],
+      cases: partial.cases,
+      cleanup: partial.cleanup,
+      recovery: draft,
+      resources: partial.resources,
+    };
+    const observation = await verifyExistingSelectionReadOnly(roles, phaseF, evidence);
+    assertSelectionEvidence(evidence, phaseF);
+    await saveJson(input.out, phaseF, false);
+    await saveJson(`${input.out}.cli.json`, phaseFProvider.cli, false);
+    await saveJson(resolve(recovery.directory, "post-cutover-recovery-draft.json"), draft, false);
+    await saveJson(
+      resolve(input.directory, "selection.json"),
+      { history: evidence, observation },
+      false,
+    );
+    const completedOwnership: SelectionOwnership = {
+      ...retainedOwnership,
+      producer: owned.producer,
+      jobId: owned.jobId,
+      checkedAt: new Date().toISOString(),
+      body: {
+        ...retainedOwnership.body,
+        phases: evidence.phases.map((phase) => ({
+          phase: phase.phase,
+          target: phase.target,
+          intentAt:
+            phase.phase === "a"
+              ? recovery.phaseA.recordedAt
+              : phase.phase === "b"
+                ? phaseBProvider.recordedAt
+                : phaseFProvider.recordedAt,
+          deployment: phase.deployment,
+        })),
+        setupStage: "complete",
+        setupCase: null,
+        setupStep: null,
+      },
+    };
+    const currentCustody = await rebindSelectionCustody(
+      retainedOwnership,
+      completedOwnership,
+      retainedCustodyPath,
+    );
+    assertSelectionOwnership(completedOwnership);
+    await saveJson(
+      resolve(input.directory, "ownership/selection-ownership.json"),
+      completedOwnership,
+      false,
+    );
+    await saveJson(
+      resolve(input.directory, "custody/selection-custody.json"),
+      currentCustody,
+      false,
+    );
+    await saveJson(
+      resolve(recovery.directory, "selection-complete.json"),
+      {
+        schemaVersion: 1,
+        recoveryId: recovery.intent.recoveryId,
+        draftSha256: sha256(canonicalJson(draft)),
+        deploymentSha256: sha256(canonicalJson(phaseF)),
+      },
+      false,
+    );
+    return;
+  }
+  let restoredOwnership: unknown;
+  if (recovery) {
+    const restoredOwnershipPath = resolve(recovery.directory, "resume-selection-ownership.json");
+    try {
+      restoredOwnership = await readJson(restoredOwnershipPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    let restoredDraft: PostCutoverRecoveryDraft | undefined;
+    try {
+      restoredDraft = (await readJson(
+        resolve(recovery.directory, "post-cutover-recovery-draft.json"),
+      )) as PostCutoverRecoveryDraft;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (
+      restoredOwnership !== undefined &&
+      restoredDraft === undefined &&
+      recovery.restoredStage === "application-selection-complete" &&
+      input.recoveryStage === "application-effects"
+    ) {
+      assertSelectionOwnership(restoredOwnership);
+      assert.equal(restoredOwnership.sourceCommit, state.loaded.candidate.sourceCommit);
+      assert.equal(restoredOwnership.candidateSha256, state.loaded.hash);
+      assert.equal(restoredOwnership.scope, state.loaded.candidate.scope);
+      assert.equal(restoredOwnership.body.setupStage, "phase-f-rollout");
+      const partial = (await readJson(
+        resolve(recovery.directory, "selection-partial.json"),
+      )) as RecoverySelectionPartial;
+      assert.equal(partial.schemaVersion, 1);
+      assert.equal(partial.recoveryId, recovery.intent.recoveryId);
+      assert.equal(partial.cleanup.state, "complete");
+      const currentOwnership: SelectionOwnership = {
+        ...restoredOwnership,
+        producer: owned.producer,
+        jobId: owned.jobId,
+        checkedAt: new Date().toISOString(),
+        body: structuredClone(restoredOwnership.body),
+      };
+      const currentCustody = await rebindSelectionCustody(
+        restoredOwnership,
+        currentOwnership,
+        resolve(recovery.directory, "resume-selection-custody.json"),
+      );
+      assertSelectionOwnership(currentOwnership);
+      await saveJson(
+        resolve(input.directory, "ownership/selection-ownership.json"),
+        currentOwnership,
+        false,
+      );
+      await saveJson(
+        resolve(input.directory, "custody/selection-custody.json"),
+        currentCustody,
+        false,
+      );
+      return;
+    }
+    if (
+      restoredOwnership !== undefined &&
+      restoredDraft !== undefined &&
+      (recovery.restoredStage === "selection-complete" || recovery.restoredStage === "terminal")
+    ) {
+      assertSelectionOwnership(restoredOwnership);
+      const retainedOwnership = restoredOwnership;
+      assert.equal(retainedOwnership.sourceCommit, state.loaded.candidate.sourceCommit);
+      assert.equal(retainedOwnership.candidateSha256, state.loaded.hash);
+      assert.equal(retainedOwnership.scope, state.loaded.candidate.scope);
+      const restoredCustody = object(
+        await readJson(resolve(recovery.directory, "resume-selection-custody.json")),
+      );
+      assert.equal(restoredCustody.sourceCommit, state.loaded.candidate.sourceCommit);
+      assert.equal(restoredCustody.candidateSha256, state.loaded.hash);
+      assert.equal(restoredCustody.scope, state.loaded.candidate.scope);
+      const custodyBody = object(restoredCustody.body);
+      const retainedCustody = object(custodyBody.roles) as Record<
+        string,
+        LiveDeviceCustodyEnvelope
+      >;
+      const current = await readJson(input.out);
+      assertDeployment(current);
+      const selectionDocument = object(await readJson(resolve(input.directory, "selection.json")));
+      const evidence = selectionDocument.history as SelectionEvidence;
+      assertSelectionEvidence(evidence, current);
+      const draft = restoredDraft;
+      assertRecoveryControlEvidence(draft, current);
+      const completion = object(
+        await readJson(resolve(recovery.directory, "selection-complete.json")),
+      );
+      assert.deepEqual(Object.keys(completion).sort(), [
+        "deploymentSha256",
+        "draftSha256",
+        "recoveryId",
+        "schemaVersion",
+      ]);
+      assert.equal(completion.schemaVersion, 1);
+      assert.equal(completion.recoveryId, recovery.intent.recoveryId);
+      assert.equal(completion.draftSha256, sha256(canonicalJson(draft)));
+      assert.equal(completion.deploymentSha256, sha256(canonicalJson(current)));
+      const phaseF = await completeRecoveryPhase("f");
+      assert.deepEqual(stable(current), stable(phaseF));
+      await verifyExistingSelectionReadOnly(roles, current, evidence);
+      const currentOwnership: SelectionOwnership = {
+        ...retainedOwnership,
+        producer: owned.producer,
+        jobId: owned.jobId,
+        checkedAt: new Date().toISOString(),
+        body: structuredClone(retainedOwnership.body),
+      };
+      const deployment = currentOwnership.body.issuanceDeployment;
+      assert.ok(deployment);
+      const currentCustody: Record<string, LiveDeviceCustodyEnvelope> = {};
+      const frame = (role: SelectionOwnedRole, producer: Producer): LiveDeviceCustodyFrame => {
+        assert.ok(role.credential && role.mint?.expiresAt);
+        return {
+          sourceCommit: currentOwnership.sourceCommit,
+          candidateSha256: currentOwnership.candidateSha256,
+          repositoryId: REPOSITORY_ID,
+          runId: producer.runId,
+          runAttempt: producer.runAttempt,
+          targetIdentitySha256: deviceTargetIdentitySha256(deployment),
+          credentialRef: role.credential,
+          createdAt: currentOwnership.body.createdAt,
+          expiresAt: role.mint.expiresAt,
+        };
+      };
+      for (const role of currentOwnership.body.roles) {
+        if (!role.custodySha256) continue;
+        const envelope = retainedCustody[role.name];
+        assert.ok(envelope && sha256(canonicalJson(envelope)) === role.custodySha256);
+        const credential = openLiveDeviceRole({
+          key,
+          envelope,
+          expectedFrame: frame(role, retainedOwnership.producer),
+          now: Date.now(),
+        });
+        const resealed = sealLiveDeviceRole({
+          key,
+          role: credential,
+          frame: frame(role, currentOwnership.producer),
+          now: Date.now(),
+        });
+        currentCustody[role.name] = resealed;
+        role.custodySha256 = sha256(canonicalJson(resealed));
+      }
+      assertSelectionOwnership(currentOwnership);
+      const currentDraft = rebindRestoredRecoveryDraft({
+        restored: draft,
+        intent: recovery.intent,
+        producer: owned.producer,
+        producerJobId: owned.jobId,
+      });
+      const currentEvidence: SelectionEvidence = { ...evidence, recovery: currentDraft };
+      assertRecoveryControlEvidence(currentDraft, current);
+      assertSelectionEvidence(currentEvidence, current);
+      await saveJson(
+        resolve(input.directory, "ownership/selection-ownership.json"),
+        currentOwnership,
+        false,
+      );
+      await saveJson(
+        resolve(input.directory, "custody/selection-custody.json"),
+        {
+          ...restoredCustody,
+          producer: owned.producer,
+          jobId: owned.jobId,
+          checkedAt: currentOwnership.checkedAt,
+          body: { roles: currentCustody },
+        },
+        false,
+      );
+      await saveJson(
+        resolve(input.directory, "selection.json"),
+        { ...selectionDocument, history: currentEvidence },
+        false,
+      );
+      await saveJson(
+        resolve(recovery.directory, "post-cutover-recovery-draft.json"),
+        currentDraft,
+        false,
+      );
+      await saveJson(
+        resolve(recovery.directory, "selection-complete.json"),
+        {
+          schemaVersion: 1,
+          recoveryId: recovery.intent.recoveryId,
+          draftSha256: sha256(canonicalJson(currentDraft)),
+          deploymentSha256: sha256(canonicalJson(current)),
+        },
+        false,
+      );
+      return;
+    }
+  }
+  let resumedCustody: Record<string, LiveDeviceCustodyEnvelope> | undefined;
+  if (recovery && restoredOwnership !== undefined) {
+    assertSelectionOwnership(restoredOwnership);
+    assert.equal(restoredOwnership.sourceCommit, state.loaded.candidate.sourceCommit);
+    assert.equal(restoredOwnership.candidateSha256, state.loaded.hash);
+    assert.equal(restoredOwnership.scope, state.loaded.candidate.scope);
+    const currentOwnership: SelectionOwnership = {
+      ...restoredOwnership,
+      producer: owned.producer,
+      jobId: owned.jobId,
+      checkedAt: new Date().toISOString(),
+      body: structuredClone(restoredOwnership.body),
+    };
+    const currentCustody = await rebindSelectionCustody(
+      restoredOwnership,
+      currentOwnership,
+      resolve(recovery.directory, "resume-selection-custody.json"),
+    );
+    Object.assign(owned, currentOwnership);
+    resumedCustody = object(object(currentCustody.body).roles) as Record<
+      string,
+      LiveDeviceCustodyEnvelope
+    >;
+  }
   const journal = new SelectionJournal(
     owned,
     roles,
@@ -2028,6 +2962,22 @@ export async function operateSelection(input: {
       );
     },
   );
+  if (resumedCustody) {
+    Object.assign(journal.custody, resumedCustody);
+    for (const role of owned.body.roles) {
+      if (role.issuance !== "known") continue;
+      const envelope: LiveDeviceCustodyEnvelope | undefined = resumedCustody[role.name];
+      assert.ok(envelope && role.custodySha256 === sha256(canonicalJson(envelope)));
+      const issued = openLiveDeviceRole({
+        key,
+        envelope,
+        expectedFrame: journal.frame(role),
+        now: Date.now(),
+      });
+      journal.tokens.push(issued.token);
+      journal.issued.set(role.name, issued);
+    }
+  }
   // Both empty custody and ownership survive a failure before the first rollout.
   await journal.save();
   function markSetupProgress(
@@ -2046,18 +2996,12 @@ export async function operateSelection(input: {
   if (state.context.operation === "verify") {
     owned.body.mode = "verify-existing";
     await journal.save();
-    await operateDeployment(
-      "verify",
-      input.installationPath,
-      input.out,
-      input.confirmation,
-      input.proofsPath,
-      input.previous,
-    );
-    assert.ok(input.previous);
-    await cp(input.previous, `${input.out}.cli.json`);
-    const current = await readJson(input.out);
-    assertDeployment(current);
+    assert.ok(staged && input.stagedStage === "verify");
+    const verified = await staged.read("verify");
+    await authenticateStagedSelectionPhase(state, verified, key);
+    const current = verified.deployment;
+    await saveJson(input.out, current, false);
+    await saveJson(`${input.out}.cli.json`, verified.cli, false);
     const history = await originalSelection(state.loaded, input.proofsPath, current);
     owned.body.issuanceDeployment = current;
     owned.body.executorIds = history.executorIds;
@@ -2173,51 +3117,68 @@ export async function operateSelection(input: {
     retainedRevisions: SelectionWorkspaceLedger["revisions"] = [];
   let observation: unknown;
   let resourceEvidence: NonNullable<SelectionEvidence["resources"]> | undefined;
-  async function rollout(phase: "a" | "b" | "f") {
-    const target =
-      phase === "f"
-        ? state.target
-        : selectionTarget(
-            state.target,
-            phase === "a" ? owned.body.executorIds : [...owned.body.executorIds].reverse(),
-          );
-    const installationPath =
-      phase === "f"
-        ? input.installationPath
-        : await preparePhase(state, phase, target, input.directory);
-    const record: SelectionOwnership["body"]["phases"][number] = {
-      phase,
-      target,
-      intentAt: new Date().toISOString(),
-    };
-    owned.body.phases.push(record);
-    await journal.save();
-    const out = phase === "f" ? input.out : resolve(input.directory, `${phase}-deployment.json`);
-    await operateDeployment(
-      "deploy",
-      installationPath,
-      out,
-      input.confirmation,
-      input.proofsPath,
-      undefined,
-      { directory: input.directory, phase },
-    );
-    const deployment = await readJson(out);
-    assertDeployment(deployment);
-    record.deployment = deployment;
-    await journal.save();
-    const configuration = await phaseConfiguration(state, deployment, roles);
-    if (phase !== "f")
-      assert.deepEqual(configuration.routing, {
-        kind: "prefer-local",
-        targetIds: phase === "a" ? owned.body.executorIds : [...owned.body.executorIds].reverse(),
-      });
-    return { deployment, configuration };
-  }
   let primaryFailure: { error: unknown } | undefined;
   try {
     await setSetupStage("phase-a-rollout");
-    const a = await rollout("a");
+    const a = recovery
+      ? await (async () => {
+          assert.equal(input.recoveryStage, "application-effects");
+          const phaseA = await completeRecoveryPhase("a");
+          const phaseB = await completeRecoveryPhase("b");
+          const phaseBProvider = (await readJson(
+            resolve(recovery.directory, "phase-b-checkpoint.json"),
+          )) as RecoveryProviderPhaseObservation;
+          owned.body.phases = owned.body.phases.filter(
+            (phase) => phase.phase !== "a" && phase.phase !== "b",
+          );
+          owned.body.phases.push(
+            {
+              phase: "a",
+              target: recovery.phaseA.target,
+              intentAt: recovery.phaseA.recordedAt,
+              deployment: phaseA,
+            },
+            {
+              phase: "b",
+              target: phaseBProvider.target,
+              intentAt: phaseBProvider.recordedAt,
+              deployment: phaseB,
+            },
+          );
+          await journal.save();
+          return {
+            deployment: phaseB,
+            configuration: await phaseConfiguration(state, phaseB, roles),
+          };
+        })()
+      : staged
+        ? await (async () => {
+            assert.equal(input.stagedStage, "application-effects");
+            const phaseA = await completeStagedPhase("a", false);
+            const phaseB = await completeStagedPhase("b", true);
+            owned.body.phases.push(
+              {
+                phase: "a",
+                target: phaseA.target,
+                intentAt: phaseA.deployment.checkedAt,
+                deployment: phaseA.deployment,
+              },
+              {
+                phase: "b",
+                target: phaseB.target,
+                intentAt: phaseB.deployment.checkedAt,
+                deployment: phaseB.deployment,
+              },
+            );
+            await journal.save();
+            return {
+              deployment: phaseB.deployment,
+              configuration: await phaseConfiguration(state, phaseB.deployment, roles),
+            };
+          })()
+        : (() => {
+            throw new Error("Selection provider checkpoint unavailable");
+          })();
     owned.body.issuanceDeployment = a.deployment;
     await journal.save();
     const config = a.configuration;
@@ -2258,6 +3219,16 @@ export async function operateSelection(input: {
     assert.ok(model, failure);
     const reviewed = { providerId: model.providerId, modelId: model.modelId };
     assert.deepEqual(releaseAgentCreateBody(reviewed).model, reviewed);
+    const assertReservedCapacity = async (expected: number) => {
+      const usage = await roles.call({
+        operationId: "getUsage",
+        path: {},
+        query: {},
+        body: undefined,
+      });
+      assert.equal(usage.reservedBytes, expected);
+      return usage.reservedBytes;
+    };
     const prepared = await runSelectionResourceSetup({
       candidateSha256: state.loaded.hash,
       model: reviewed,
@@ -2267,6 +3238,15 @@ export async function operateSelection(input: {
         if (stage === "create-agent") owned.body.reviewedModel = reviewed;
         await setSetupStage(stage);
       },
+      ...(recovery
+        ? {
+            onAgentAuthenticated: async () => {
+              await assertReservedCapacity(
+                releaseCapacityBytes.control + releaseCapacityBytes.agent,
+              );
+            },
+          }
+        : {}),
       persist: async (snapshot) => {
         owned.body.agentId = snapshot.agentId;
         owned.body.workspaceId = snapshot.workspaceId;
@@ -2274,6 +3254,12 @@ export async function operateSelection(input: {
         await journal.save();
       },
     });
+    if (recovery)
+      await assertReservedCapacity(
+        releaseCapacityBytes.control +
+          releaseCapacityBytes.agent +
+          releaseCapacityBytes.selectionWorkspace,
+      );
     const agent = { agentId: prepared.agentId };
     wire("WorkspaceBinding", prepared.created);
     const createdBinding = prepared.created as WorkspaceBinding;
@@ -2393,7 +3379,11 @@ export async function operateSelection(input: {
     }
     const pair = peers as [NativePeer, NativePeer];
     await setSetupStage("exercise-routing");
-    async function perform(name: SelectionCase, configuration: Configuration) {
+    async function perform(
+      name: SelectionCase,
+      configuration: Configuration,
+      forceExplicit = false,
+    ) {
       const proof = await runCase({
         journal,
         installed: state.installed,
@@ -2403,6 +3393,7 @@ export async function operateSelection(input: {
         configuration,
         writer,
         progress: (step) => markSetupProgress("exercise-routing", name, step),
+        forceExplicit,
       });
       cases.push(proof);
       workspace = proof.after;
@@ -2428,14 +3419,13 @@ export async function operateSelection(input: {
         );
       }
     }
-    await perform("preferred-a", a.configuration);
+    await perform("preferred-a", a.configuration, Boolean(recovery || staged));
     markSetupProgress("exercise-routing", "preferred-a", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     markSetupProgress("exercise-routing", "preferred-a", "snapshot-peers");
     const beforeRollout = await Promise.all(peers.map((p) => p.snapshot()));
-    await setSetupStage("phase-b-rollout");
-    const b = await rollout("b");
-    markSetupProgress("phase-b-rollout", null, "verify-phase-transition");
+    const b = a;
+    assert.ok(recovery || staged);
     assert.deepEqual(await Promise.all(peers.map((p) => p.snapshot())), beforeRollout);
     await setSetupStage("exercise-routing");
     await perform("preferred-b", b.configuration);
@@ -2462,15 +3452,7 @@ export async function operateSelection(input: {
     markSetupProgress("exercise-routing", "stale-executor", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     await setSetupStage("phase-f-rollout");
-    const f = await rollout("f");
-    await setSetupStage("verify-selection");
-    observation = await verifyExistingSelection(
-      state.installed,
-      journal,
-      f.deployment,
-      { cases, resources: resourceEvidence },
-      (name, step) => markSetupProgress("verify-selection", name, step),
-    );
+    assert.ok(recovery || staged);
   } catch (error) {
     primaryFailure = { error };
     owned.body.setupFailure = selectionSetupFailure(
@@ -2540,18 +3522,157 @@ export async function operateSelection(input: {
     }
   }
   if (primaryFailure) throw primaryFailure.error;
+  if (recovery && input.recoveryStage === "application-effects") {
+    assert.ok(resourceEvidence);
+    assert.ok(owned.body.cleanup && owned.body.cleanup.state === "complete");
+    assert.equal(owned.body.setupStage, "phase-f-rollout");
+    const phaseB = owned.body.phases.find((phase) => phase.phase === "b")?.deployment;
+    assertDeployment(phaseB);
+    const partial: RecoverySelectionPartial = {
+      schemaVersion: 1,
+      recoveryId: recovery.intent.recoveryId,
+      cases,
+      resources: resourceEvidence,
+      cleanup: owned.body.cleanup,
+      phaseB,
+    };
+    await saveJson(resolve(recovery.directory, "selection-partial.json"), partial, false);
+    await state.installed.verifyUnchanged();
+    return;
+  }
+  if (staged && input.stagedStage === "application-effects") {
+    assert.ok(resourceEvidence);
+    assert.ok(owned.body.cleanup && owned.body.cleanup.state === "complete");
+    assert.equal(owned.body.setupStage, "phase-f-rollout");
+    const phaseB = owned.body.phases.find((phase) => phase.phase === "b")?.deployment;
+    assertDeployment(phaseB);
+    const partial: StagedSelectionPartial = {
+      schemaVersion: 1,
+      cases,
+      resources: resourceEvidence,
+      cleanup: owned.body.cleanup,
+      phaseB,
+    };
+    await saveJson(resolve(input.directory, "selection-staged-partial.json"), partial, false);
+    await state.installed.verifyUnchanged();
+    return;
+  }
   try {
     await setSetupStage("finalize");
     const current = owned.body.phases[2]?.deployment;
     assert.ok(current);
-    const cutover = await readJson(resolve(input.directory, "cutover-receipt.json"));
+    const recoveryControl = recovery
+      ? await (async () => {
+          const phaseB = object(
+            await readJson(resolve(recovery.directory, "phase-b-checkpoint.json")),
+          );
+          const phaseF = object(
+            await readJson(resolve(recovery.directory, "phase-f-checkpoint.json")),
+          );
+          const phaseADeployment = owned.body.phases[0]?.deployment;
+          const phaseBDeployment = owned.body.phases[1]?.deployment;
+          const phaseFDeployment = owned.body.phases[2]?.deployment;
+          assert.ok(phaseADeployment && phaseBDeployment && phaseFDeployment);
+          const phases = {
+            a: phaseADeployment,
+            b: phaseBDeployment,
+            f: phaseFDeployment,
+          };
+          const capacity = {
+            afterReclaim: recovery.afterReclaim,
+            stableAgent: releaseCapacityBytes.control + releaseCapacityBytes.agent,
+            selection:
+              releaseCapacityBytes.control +
+              releaseCapacityBytes.agent +
+              releaseCapacityBytes.selectionWorkspace,
+          };
+          const checkpoint = (
+            state: RecoveryCheckpoint["state"],
+            recordedAt: string,
+            deployment?: DeploymentIdentity,
+            provider?: Record<string, unknown>,
+          ): RecoveryCheckpoint => ({
+            state,
+            recordedAt,
+            evidenceSha256: recoveryCheckpointEvidenceSha256(state, {
+              intent: recovery.intent as unknown as Record<string, unknown>,
+              phases,
+              reclaim: recovery.reclaim as unknown as Record<string, unknown>,
+              capacity,
+              ...(provider
+                ? {
+                    provider: {
+                      configSha256: string(provider.providerConfigSha256),
+                      versionSha256: string(provider.providerVersionSha256),
+                    },
+                  }
+                : {}),
+            }),
+            ...(deployment ? { deployment } : {}),
+            ...(provider
+              ? {
+                  providerConfigSha256: string(provider.providerConfigSha256),
+                  providerVersionSha256: string(provider.providerVersionSha256),
+                }
+              : {}),
+          });
+          const checkpoints: RecoveryCheckpoint[] = [
+            checkpoint("intent-uploaded", recovery.intent.recordedAt),
+            checkpoint("phase-a-observed", recovery.phaseA.recordedAt, phaseADeployment, {
+              providerConfigSha256: recovery.phaseA.providerConfigSha256,
+              providerVersionSha256: recovery.phaseA.providerVersionSha256,
+            }),
+            checkpoint(
+              "reclaim-intent-persisted",
+              string(recovery.reclaimCheckpoints[0]?.recordedAt),
+            ),
+            ...(recovery.reclaim.workspaceTombstoneId
+              ? [
+                  checkpoint(
+                    "workspace-tombstoned",
+                    string(
+                      recovery.reclaimCheckpoints.find(
+                        (row) => row.state === "workspace-tombstoned",
+                      )?.recordedAt,
+                    ),
+                  ),
+                ]
+              : []),
+            checkpoint(
+              "control-released",
+              string(
+                recovery.reclaimCheckpoints.find((row) => row.state === "control-released")
+                  ?.recordedAt,
+              ),
+            ),
+            checkpoint("phase-b-observed", string(phaseB.recordedAt), phaseBDeployment, phaseB),
+            checkpoint("phase-f-observed", string(phaseF.recordedAt), phaseFDeployment, phaseF),
+          ];
+          const draft: PostCutoverRecoveryDraft = {
+            schemaVersion: 2,
+            kind: "post-cutover-deploy-recovery-draft",
+            producer: owned.producer,
+            producerJobId: owned.jobId,
+            intent: recovery.intent,
+            historicalCutover: recovery.historicalCutover,
+            preDeployCustody: recovery.preDeployCustody,
+            phases,
+            reclaim: recovery.reclaim,
+            capacity,
+            checkpoints,
+          };
+          await saveJson(resolve(recovery.directory, "post-cutover-recovery-draft.json"), draft);
+          return draft;
+        })()
+      : undefined;
+    const cutover = recovery
+      ? recovery.historicalCutover
+      : ((await readJson(resolve(input.directory, "cutover-receipt.json"))) as CutoverReceipt);
     assertCutoverReceipt(cutover, {
-      sourceCommit: owned.sourceCommit,
-      candidateSha256: owned.candidateSha256,
-      scope: owned.scope,
       workerName: current.workerName,
       backend: current.backend,
     });
+    if (recoveryControl) assertRecoveryControlEvidence(recoveryControl, current);
     const reviewedModel = owned.body.reviewedModel;
     const agentId = owned.body.agentId;
     const workspaceId = owned.body.workspaceId;
@@ -2570,7 +3691,7 @@ export async function operateSelection(input: {
       }),
       cases,
       cleanup: owned.body.cleanup!,
-      cutover,
+      ...(recoveryControl ? { recovery: recoveryControl } : { cutover }),
       resources: resourceEvidence,
     };
     assertSelectionEvidence(evidence, current);
@@ -2948,10 +4069,23 @@ async function originalSelection(
 }
 
 export async function cleanupLiveSelection(input: { installationPath: string; out: string }) {
+  const key = adminKey();
   const state = await selectionSetup(input.installationPath, "cleanup");
   if (state.target.backend !== "free") return;
-  const ownership = await findReference("selection-ownership", state.loaded, state.context),
-    custody = await findReference("selection-custody", state.loaded, state.context);
+  const ownership = await findReference(
+      "selection-ownership",
+      state.loaded,
+      state.context,
+      undefined,
+      true,
+    ),
+    custody = await findReference(
+      "selection-custody",
+      state.loaded,
+      state.context,
+      undefined,
+      true,
+    );
   const authenticated = await readSelectionOwnershipArtifacts(
     { loaded: state.loaded, context: state.context, ownership, custody },
     githubRequest(process.env.GITHUB_TOKEN),
@@ -2991,8 +4125,7 @@ export async function cleanupLiveSelection(input: { installationPath: string; ou
   }
   // No successful initial metadata or device allocation was needed above.
   // Only after authenticating both archives do protected keys enter custody.
-  const key = adminKey(),
-    roles = new RoleContext(string(declared.origin), key);
+  const roles = new RoleContext(string(declared.origin), key);
   const journal = new SelectionJournal(saved, roles, key, async () => {});
   Object.assign(journal.custody, envelopes);
   const result = await cleanupSelectionResources({
@@ -3022,14 +4155,20 @@ export async function authenticateSelectionEvidence(input: {
   const context = currentDeviceJobContext();
   assert.equal(context.job, "operate");
   if (input.deployment.backend !== "free") return undefined;
-  const started = await initial(input.loaded, context);
+  const started = await initial(input.loaded, context, true);
   const document = rawObject(
     started.artifact.payloads["selection.json"]?.data,
     ["history"],
     ["observation"],
   );
   assertSelectionEvidence(document.history, input.deployment);
-  const reference = await findReference("selection-cleanup", input.loaded, context);
+  const reference = await findReference(
+    "selection-cleanup",
+    input.loaded,
+    context,
+    undefined,
+    true,
+  );
   const cleanup = await readSelectionCleanupArtifact(
     { loaded: input.loaded, context, reference },
     githubRequest(process.env.GITHUB_TOKEN),
@@ -3047,7 +4186,7 @@ export async function authenticateSelectionEvidence(input: {
   );
   assertSelectionOwnership(ownership.ownership.value);
   const owned = ownership.ownership.value;
-  assert.equal(owned.body.mode, context.operation === "deploy" ? "perform" : "verify-existing");
+  assert.equal(owned.body.mode, context.operation === "verify" ? "verify-existing" : "perform");
   assert.deepEqual(owned.body.reviewedTarget, document.history.reviewedTarget);
   assert.equal(result.roles.length, owned.body.roles.length);
   for (const [index, row] of result.roles.entries()) {
@@ -3064,7 +4203,7 @@ export async function authenticateSelectionEvidence(input: {
       assert.deepEqual(object(row.receipt).pendingRecipients, []);
     }
   }
-  assert.equal(result.executors.length, context.operation === "deploy" ? 2 : 0);
+  assert.equal(result.executors.length, context.operation === "verify" ? 0 : 2);
   assert.equal(result.admissions.length, owned.body.admissions.length);
   for (const [index, row] of result.admissions.entries()) {
     const saved = owned.body.admissions[index];
@@ -3087,7 +4226,7 @@ export async function authenticateSelectionEvidence(input: {
       .map(object)
       .find((c) => c.name === original.name);
     assert.ok(fresh);
-    if (context.operation === "deploy") {
+    if (context.operation !== "verify") {
       assert.deepEqual(
         fresh.credential,
         result.roles.find((row) => row.name === `${original.name}-client`)?.credential,
@@ -3108,7 +4247,7 @@ export async function authenticateSelectionEvidence(input: {
       result.jobs.every((row) => row.state === "complete"),
     // Admission closure is separately bound to saved original task identity.
   );
-  if (context.operation === "deploy") assert.deepEqual(result, document.history.cleanup);
+  if (context.operation !== "verify") assert.deepEqual(result, document.history.cleanup);
   else assert.ok(document.observation);
   const data = {
     history: document.history,
@@ -3220,6 +4359,54 @@ export async function settleOwnedStage(
   stage.released = true;
 }
 
+function assertRecoveryControlEvidence(
+  value: unknown,
+  current: DeploymentIdentity,
+): asserts value is PostCutoverRecoveryDraft | PostCutoverRecoveryReceipt {
+  const recovery = object(value) as unknown as
+    | PostCutoverRecoveryDraft
+    | PostCutoverRecoveryReceipt;
+  assert.ok(
+    recovery.kind === "post-cutover-deploy-recovery-draft" ||
+      recovery.kind === "post-cutover-deploy-recovery-receipt",
+  );
+  assertPostCutoverRecoveryControl(recovery, {
+    sourceCommit: current.sourceCommit,
+    candidateSha256: current.candidateSha256,
+    scope: recovery.intent.scope,
+    workerName: current.workerName,
+    backend: current.backend,
+    terminal: recovery.kind === "post-cutover-deploy-recovery-receipt",
+  });
+  assert.equal(recovery.intent.sourceCommit, current.sourceCommit);
+  assert.equal(recovery.intent.candidateSha256, current.candidateSha256);
+  assert.equal(recovery.intent.workerName, current.workerName);
+  assertCutoverReceipt(recovery.historicalCutover);
+  assert.equal(
+    recovery.historicalCutover.candidateSha256,
+    recovery.intent.historical.candidate.candidateSha256,
+  );
+  assert.equal(recovery.preDeployCustody.migrationTag, "v5-v0.1-release-control");
+  const phaseACheckpoint = recovery.checkpoints.find((row) => row.state === "phase-a-observed");
+  assert.ok(phaseACheckpoint?.deployment);
+  assert.equal(recovery.phases.a.workerVersionId, phaseACheckpoint.deployment.workerVersionId);
+  assert.equal(recovery.phases.a.sourceCommit, current.sourceCommit);
+  assert.equal(recovery.phases.b.sourceCommit, current.sourceCommit);
+  assert.equal(recovery.phases.f.sourceCommit, current.sourceCommit);
+  assert.equal(
+    recovery.capacity.stableAgent,
+    releaseCapacityBytes.control + releaseCapacityBytes.agent,
+  );
+  assert.equal(
+    recovery.capacity.selection,
+    releaseCapacityBytes.control +
+      releaseCapacityBytes.agent +
+      releaseCapacityBytes.selectionWorkspace,
+  );
+  if (recovery.kind === "post-cutover-deploy-recovery-receipt")
+    assert.equal(recovery.capacity.device, releaseCapacityBytes.admission);
+}
+
 export function assertSelectionEvidence(
   value: unknown,
   current: DeploymentIdentity,
@@ -3237,9 +4424,8 @@ export function assertSelectionEvidence(
       "phases",
       "cases",
       "cleanup",
-      "cutover",
     ],
-    ["original", "resources"],
+    ["original", "resources", "cutover", "recovery", "providerCheckpoints"],
   );
   assert.equal(v.schemaVersion, 1);
   assert.equal(v.mode, "performed");
@@ -3305,25 +4491,28 @@ export function assertSelectionEvidence(
   }
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.workerVersionId)).size, 3);
   assert.equal(new Set(evidence.phases.map((p) => p.deployment.deploymentId)).size, 3);
-  assertCutoverReceipt(evidence.cutover, {
-    sourceCommit: current.sourceCommit,
-    candidateSha256: current.candidateSha256,
-    workerName: current.workerName,
-    backend: current.backend,
-  });
-  assert.equal(
-    evidence.cutover.after.workerVersionId,
-    evidence.phases[0]?.deployment.workerVersionId,
-  );
-  assert.equal(evidence.cutover.after.deploymentId, evidence.phases[0]?.deployment.deploymentId);
-  assert.notEqual(
-    evidence.cutover.after.workerVersionId,
-    evidence.phases[1]?.deployment.workerVersionId,
-  );
-  assert.notEqual(
-    evidence.cutover.after.workerVersionId,
-    evidence.phases[2]?.deployment.workerVersionId,
-  );
+  assert.notEqual(Boolean(evidence.cutover), Boolean(evidence.recovery));
+  if (evidence.recovery) {
+    assertRecoveryControlEvidence(evidence.recovery, current);
+    assert.equal(evidence.cutover, undefined);
+    assert.deepEqual(evidence.recovery.phases, {
+      a: evidence.phases[0]?.deployment,
+      b: evidence.phases[1]?.deployment,
+      f: evidence.phases[2]?.deployment,
+    });
+  } else {
+    assertCutoverReceipt(evidence.cutover, {
+      sourceCommit: current.sourceCommit,
+      candidateSha256: current.candidateSha256,
+      workerName: current.workerName,
+      backend: current.backend,
+    });
+    assert.equal(
+      evidence.cutover.after.workerVersionId,
+      evidence.phases[0]?.deployment.workerVersionId,
+    );
+    assert.equal(evidence.cutover.after.deploymentId, evidence.phases[0]?.deployment.deploymentId);
+  }
   const final = evidence.phases[2]!.deployment;
   for (const key of ["configSha256", "runtimeConfigSha256"] as const)
     assert.equal(final[key], current[key]);
@@ -3361,11 +4550,16 @@ export function assertSelectionEvidence(
     assert.deepEqual(proof.expected.selected, proof.selected);
     assert.equal(
       proof.expected.mode,
-      proof.name === "preferred-a" || proof.name === "preferred-b" ? "omitted" : "explicit",
+      proof.name === "preferred-b" ||
+        (proof.name === "preferred-a" && !evidence.recovery && !evidence.providerCheckpoints)
+        ? "omitted"
+        : "explicit",
     );
     assert.deepEqual(
       proof.expected.ranked,
-      proof.name === "preferred-a" ? evidence.executorIds : [...evidence.executorIds].reverse(),
+      proof.name === "preferred-a" && !evidence.recovery && !evidence.providerCheckpoints
+        ? evidence.executorIds
+        : [...evidence.executorIds].reverse(),
     );
     const positive = ["preferred-a", "preferred-b", "override-a"].includes(proof.name);
     const closedDispatch = evidence.cleanup.admissions.find(
@@ -3697,6 +4891,8 @@ async function scopedRole(
   executorId?: string,
   grants?: CredentialMint["grants"],
 ) {
+  const existing = journal.issued.get(name);
+  if (existing) return existing;
   const shared = {
     expiresAt: journal.ownership.body.createdAt + 55 * 60000,
     grants: grants ?? [{ grantId: randomUUID(), version: 1, resources }],
@@ -3733,13 +4929,7 @@ async function exported(journal: SelectionJournal, client: FortiPiClient, name: 
     client,
     body.agentId!,
     row.conversationId,
-    [
-      journal.key,
-      ...journal.tokens,
-      ...[process.env.GITHUB_TOKEN, process.env.CLOUDFLARE_API_TOKEN].filter(
-        (s): s is string => !!s,
-      ),
-    ],
+    [journal.key, ...journal.tokens, ...[process.env.GITHUB_TOKEN].filter((s): s is string => !!s)],
     requestId,
   );
   body.exports[body.exports.length - 1]!.operationId = selected.operationId;
@@ -3825,8 +5015,19 @@ async function runCase(input: {
   configuration: Configuration;
   writer: FortiPiClient;
   progress: (step: SelectionSetupStep) => void;
+  forceExplicit?: boolean;
 }): Promise<SelectionCaseProof> {
-  const { journal, installed, name, workspace, peers, configuration, writer, progress } = input,
+  const {
+      journal,
+      installed,
+      name,
+      workspace,
+      peers,
+      configuration,
+      writer,
+      progress,
+      forceExplicit = false,
+    } = input,
     body = journal.ownership.body;
   const { client, exporter, expiry, role } = await caseClient(journal, installed, name, progress);
   const request = deviceReadRequests(),
@@ -4021,7 +5222,7 @@ async function runCase(input: {
         capabilities: ["shell"],
         workspaceId: before.binding.workspaceId,
         baseRevision: before.binding.revision,
-        ...(stale || name === "override-a" ? { target: selected } : {}),
+        ...(stale || name === "override-a" || forceExplicit ? { target: selected } : {}),
         arguments: { command: selectionCaseCommand(name) },
       },
       dispatchPrompt = selectionDispatchPrompt(name, dispatchArguments);
@@ -4209,7 +5410,7 @@ async function runCase(input: {
       targets: peers.map((p) => p.target),
       ranked: configuration.routing.targetIds,
       selected,
-      mode: stale || name === "override-a" ? "explicit" : "omitted",
+      mode: stale || name === "override-a" || forceExplicit ? "explicit" : "omitted",
       ...(stale
         ? {
             refusal:
@@ -4300,13 +5501,45 @@ if (import.meta.main) {
     const args = cliArgs(),
       installationPath = resolve(string(args.installation)),
       out = resolve(string(args.out));
-    if (process.argv[2] === "operate")
+    if (process.argv[2] === "provider") {
+      assert.ok(
+        args.phase === "a" ||
+          args.phase === "b" ||
+          args.phase === "f" ||
+          args.phase === "sole" ||
+          args.phase === "verify",
+      );
+      await operateSelectionProvider({
+        installationPath,
+        out,
+        directory: resolve(string(args.directory)),
+        proofsPath: resolve(string(args.proofs)),
+        confirmation: string(args.confirm),
+        phase: args.phase,
+        ...(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT
+          ? { previous: resolve(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT) }
+          : {}),
+      });
+    } else if (
+      process.argv[2] === "application" ||
+      process.argv[2] === "recovery-application" ||
+      process.argv[2] === "recovery-finalize"
+    )
       await operateSelection({
         installationPath,
         out,
         directory: resolve(string(args.directory)),
         proofsPath: resolve(string(args.proofs)),
         confirmation: string(args.confirm),
+        ...(process.argv[2] === "recovery-application"
+          ? { recoveryStage: "application-effects" as const }
+          : process.argv[2] === "recovery-finalize"
+            ? { recoveryStage: "finalize" as const }
+            : args.stage === "application-effects" ||
+                args.stage === "finalize" ||
+                args.stage === "verify"
+              ? { stagedStage: args.stage }
+              : {}),
         ...(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT
           ? { previous: resolve(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT) }
           : {}),

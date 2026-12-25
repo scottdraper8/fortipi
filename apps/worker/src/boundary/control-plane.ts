@@ -39,6 +39,7 @@ export interface ControlPlaneRpc extends InfrastructureReservations {
   createAgent: D.ApiMethod<"createAgent">;
   describeAgent: D.ApiMethod<"describeAgent">;
   configureAgent: D.ApiMethod<"configureAgent">;
+  reclaimFailedWorkspaceInitialization: D.ApiMethod<"reclaimFailedWorkspaceInitialization">;
   acquireWorkspaceLease: D.ApiMethod<"acquireWorkspaceLease">;
   renewWorkspaceLease: D.ApiMethod<"renewWorkspaceLease">;
   releaseWorkspaceLease: D.ApiMethod<"releaseWorkspaceLease">;

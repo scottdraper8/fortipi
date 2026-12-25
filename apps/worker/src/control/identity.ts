@@ -48,7 +48,8 @@ export class Identities {
       } satisfies CredentialRecord);
     });
   }
-  current(ctx: D.AuthContext, allowExpiredTreeProof = false): CredentialRecord {
+  /** Stored credential match only. An elapsed RPC deadline is not a credential failure and does not authorize an effect. */
+  credential(ctx: D.AuthContext, allowExpiredTreeProof = false): CredentialRecord {
     const c = this.store.get<CredentialRecord>("credential", ctx.credentialId);
     const expected =
       c && ctx.treeProofId ? treeProofGrants(this.store, c, ctx, allowExpiredTreeProof) : c?.grants;
@@ -70,12 +71,35 @@ export class Identities {
       "unauthenticated",
       "Credential expired",
     );
+    return c;
+  }
+  current(ctx: D.AuthContext, allowExpiredTreeProof = false): CredentialRecord {
+    const c = this.credential(ctx, allowExpiredTreeProof);
     check(
       Date.now() < ctx.deadline && ctx.deadline <= Date.now() + 30000,
       "unauthenticated",
       "RPC deadline expired or invalid",
     );
     return c;
+  }
+  bootstrapAdministrator(ctx: D.AuthContext): CredentialRecord {
+    const credential = this.current(ctx);
+    const bootstrapId = `bootstrap_${credential.verifier.slice(0, 32)}`;
+    check(
+      credential.credentialId === bootstrapId &&
+        credential.principalId === bootstrapId &&
+        credential.role === "admin" &&
+        credential.status === "active" &&
+        credential.generation === 1 &&
+        credential.grantVersion === 1 &&
+        credential.expiresAt === null &&
+        credential.grants.length === 1 &&
+        credential.grants[0]?.grantId === "bootstrap" &&
+        credential.grants[0]?.version === 1,
+      "unauthorized",
+      "Current bootstrap administrator credential required",
+    );
+    return credential;
   }
   async authenticate(input: D.CredentialProof): Promise<D.AuthContext> {
     check(

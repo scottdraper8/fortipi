@@ -487,6 +487,7 @@ export class WorkspaceExports {
     } catch (error) {
       await owner.mutex.run(() => {
         const saved = this.row(row.request.exportId);
+        this.authorize(ctx, saved);
         if (saved.state === "copying") {
           owner.state.storage.sql.exec(
             "DELETE FROM fp_ws_export_chunk WHERE export_id=?",

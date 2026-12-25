@@ -4,6 +4,11 @@ import { dirname, resolve, sep } from "node:path";
 import { validateRecoveryRetention } from "./application-recovery-retention.ts";
 import { repository } from "./build-workspaces.ts";
 import {
+  assertApplicationAuthorityOnly,
+  assertProviderAuthorityOnly,
+  assertTokenFreeAuthority,
+} from "./credential-authority.ts";
+import {
   collectDeploymentCliErrorCode,
   type DeploymentPhase,
   deploymentFailureLine,
@@ -12,14 +17,23 @@ import {
 import {
   assertCutoverIntent,
   assertCutoverReceipt,
+  assertPreparedCutoverMigrations,
   assertReceiptMatchesCustody,
   authorizeCutoverBeforeEffects,
+  authorizePostCutoverDeploymentBeforeEffects,
   type CutoverDeployPhase,
+  type CutoverReceipt,
   cutoverReceiptFromCustody,
   readControlCutoverCustody,
   releaseOperationConfirmation,
 } from "./live-infrastructure-identity.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
+import {
+  assertPostCutoverRecoveryControl,
+  authenticateRecoveryProviderVersion,
+  configureRecoveryProviderVersion,
+  recoveryProviderBinding,
+} from "./post-cutover-recovery-evidence.ts";
 import {
   childEnvironment,
   execute,
@@ -62,6 +76,18 @@ export type CloudflareRead = (path: string) => Promise<unknown>;
 export interface ConfigurationObservationOptions {
   attempts?: number;
   intervalMs?: number;
+}
+export interface ApplicationDeploymentCheckpoint {
+  schemaVersion: 1;
+  candidateSha256: string;
+  sourceCommit: string;
+  workerName: string;
+  workerVersionId: string;
+  deploymentId: string;
+  deploymentSha256: string;
+  runtimeConfigSha256: string;
+  publicConfigurationVersion: number;
+  checkedAt: string;
 }
 async function observePublicConfiguration(
   origin: string,
@@ -170,7 +196,7 @@ export function cloudflareRequest(
     return value.result;
   };
 }
-/** Read the active rollout, selected version metadata and public configuration; retain no raw API bodies. */
+/** Read active provider rollout and version metadata; retain no raw API bodies. */
 export async function observeDeployment(
   candidate: CandidateManifest,
   candidateHash: string,
@@ -179,9 +205,7 @@ export async function observeDeployment(
   cliReceipt: unknown,
   request: CloudflareRead,
   transport: typeof fetch = fetch,
-  adminToken?: string,
   checkpoint: (value: ProviderObservationCheckpoint) => void = () => {},
-  configurationObservation: ConfigurationObservationOptions = {},
 ): Promise<DeploymentIdentity> {
   checkpoint("receipt");
   assertTarget(target);
@@ -438,14 +462,8 @@ export async function observeDeployment(
   assert.equal(publicHealth.status, "ok");
   assert.equal(publicHealth.protocolVersion, "1.0");
   checkpoint("configuration");
-  assert.ok(adminToken, "Application admin role required for redacted configuration version");
-  const publicConfig = await observePublicConfiguration(
-    string(deployment.origin),
-    config,
-    adminToken,
-    transport,
-    configurationObservation,
-  );
+  const publicConfigurationVersion = Number(config.version);
+  assert.ok(Number.isSafeInteger(publicConfigurationVersion) && publicConfigurationVersion >= 0);
   const planProvenance =
     target.backend === "free" ? operatorConfirmedFreePlan(target.accountBindingSha256) : undefined;
   checkpoint("identity");
@@ -463,7 +481,7 @@ export async function observeDeployment(
     configSha256: sha256(await regularBytes(resolve(preparedDirectory, "wrangler.json"))),
     runtimeConfigSha256: sha256(canonicalJson(config)),
     assetManifestSha256: candidate.assetManifestSha256,
-    publicConfigurationVersion: Number(publicConfig.version),
+    publicConfigurationVersion,
     ...(planProvenance ? { planProvenance } : {}),
     capabilities: {
       plan: target.backend === "free" ? (planProvenance ? "free" : "unknown") : "paid",
@@ -476,6 +494,74 @@ export async function observeDeployment(
   };
   assertDeployment(result);
   return result;
+}
+
+export async function authenticateApplicationDeployment(
+  deployment: DeploymentIdentity,
+  target: TargetDescriptor,
+  adminToken: string,
+  transport: typeof fetch = fetch,
+  options: ConfigurationObservationOptions = {},
+): Promise<ApplicationDeploymentCheckpoint> {
+  assertDeployment(deployment);
+  assertTarget(target);
+  assert.equal(deployment.accountBindingSha256, target.accountBindingSha256);
+  assert.equal(deployment.backend, target.backend);
+  assert.equal(deployment.slot, target.slot ?? "production");
+  const declared = object(object(target.operator).deployment);
+  assert.equal(deployment.workerName, declared.name);
+  assert.equal(deployment.origin, declared.origin);
+  const config = object(object(target.operator).runtime);
+  const observed = await observePublicConfiguration(
+    deployment.origin,
+    config,
+    adminToken,
+    transport,
+    options,
+  );
+  assert.equal(sha256(canonicalJson(observed)), deployment.runtimeConfigSha256);
+  assert.equal(Number(observed.version), deployment.publicConfigurationVersion);
+  return {
+    schemaVersion: 1,
+    candidateSha256: deployment.candidateSha256,
+    sourceCommit: deployment.sourceCommit,
+    workerName: deployment.workerName,
+    workerVersionId: deployment.workerVersionId,
+    deploymentId: deployment.deploymentId,
+    deploymentSha256: sha256(canonicalJson(deployment)),
+    runtimeConfigSha256: deployment.runtimeConfigSha256,
+    publicConfigurationVersion: deployment.publicConfigurationVersion,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export function assertApplicationDeploymentCheckpoint(
+  value: unknown,
+  deployment: DeploymentIdentity,
+): asserts value is ApplicationDeploymentCheckpoint {
+  const checkpoint = object(value);
+  assert.deepEqual(Object.keys(checkpoint).sort(), [
+    "candidateSha256",
+    "checkedAt",
+    "deploymentId",
+    "deploymentSha256",
+    "publicConfigurationVersion",
+    "runtimeConfigSha256",
+    "schemaVersion",
+    "sourceCommit",
+    "workerName",
+    "workerVersionId",
+  ]);
+  assert.equal(checkpoint.schemaVersion, 1);
+  assert.equal(checkpoint.candidateSha256, deployment.candidateSha256);
+  assert.equal(checkpoint.sourceCommit, deployment.sourceCommit);
+  assert.equal(checkpoint.workerName, deployment.workerName);
+  assert.equal(checkpoint.workerVersionId, deployment.workerVersionId);
+  assert.equal(checkpoint.deploymentId, deployment.deploymentId);
+  assert.equal(checkpoint.deploymentSha256, sha256(canonicalJson(deployment)));
+  assert.equal(checkpoint.runtimeConfigSha256, deployment.runtimeConfigSha256);
+  assert.equal(checkpoint.publicConfigurationVersion, deployment.publicConfigurationVersion);
+  freshness(string(checkpoint.checkedAt), 0.25);
 }
 export async function installDeployment(
   candidatePath: string,
@@ -527,7 +613,7 @@ export async function installDeployment(
 const cutoverIntentFile = "cutover-intent.json";
 const cutoverReceiptFile = "cutover-receipt.json";
 export async function operateDeployment(
-  operation: "deploy" | "verify",
+  operation: "deploy" | "verify" | "recover",
   installationPath: string,
   out: string,
   confirmation: string,
@@ -537,7 +623,19 @@ export async function operateDeployment(
     directory: dirname(out),
     phase: "sole",
   },
+  postCutover?: {
+    historicalReceipt: CutoverReceipt;
+    intent?: {
+      recoveryId: string;
+      sourceCommit: string;
+      candidateSha256: string;
+      targetSha256: string;
+      historicalAuthorityDigest: string;
+      reclaim: { deployedDigest: string };
+    };
+  },
 ): Promise<void> {
+  const providerAuthority = assertProviderAuthorityOnly();
   let phase: DeploymentPhase = "load";
   let processResult: unknown = null;
   let cliErrorCode: string | null = null;
@@ -584,6 +682,13 @@ export async function operateDeployment(
         candidate.tag,
         candidate.sourceCommit,
         candidate.scope,
+        operation === "recover"
+          ? {
+              runId: postCutover?.historicalReceipt.runId ?? 0,
+              runAttempt: postCutover?.historicalReceipt.runAttempt ?? 0,
+              failedCandidateSha256: postCutover?.historicalReceipt.candidateSha256 ?? "",
+            }
+          : undefined,
       ),
     );
     const cutoverBinding = {
@@ -596,85 +701,180 @@ export async function operateDeployment(
       backend: target.backend,
       workerName: string(declared.name),
     };
-    const preparedWrangler = object(
-      await readJson(resolve(string(installed.prepared), "wrangler.json")),
-    );
+    const preparedWranglerPath = resolve(string(installed.prepared), "wrangler.json");
+    const preparedWrangler = object(await readJson(preparedWranglerPath));
+    let recoveryProvider:
+      | {
+          binding: string;
+          configSha256: string;
+          beforeVersionId: string;
+          read: CloudflareRead;
+          phase: "b" | "f";
+          recoveryId: string;
+          directory: string;
+        }
+      | undefined;
+    if (operation === "recover") {
+      assert.ok(postCutover?.intent);
+      assert.ok(cutover.phase === "b" || cutover.phase === "f");
+      const provider = configureRecoveryProviderVersion(
+        preparedWrangler,
+        postCutover.intent,
+        cutover.phase,
+      );
+      await writeFile(preparedWranglerPath, `${canonicalJson(preparedWrangler)}\n`, {
+        mode: 0o600,
+      });
+      const recoveryDirectory = string(process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY);
+      const beforeCheckpoint = object(
+        await readJson(
+          resolve(
+            recoveryDirectory,
+            cutover.phase === "b" ? "phase-a-checkpoint.json" : "phase-b-checkpoint.json",
+          ),
+        ),
+      );
+      const beforeDeployment =
+        cutover.phase === "b" ? beforeCheckpoint : object(beforeCheckpoint.deployment);
+      recoveryProvider = {
+        ...provider,
+        phase: cutover.phase,
+        recoveryId: postCutover.intent.recoveryId,
+        directory: recoveryDirectory,
+        beforeVersionId: string(beforeDeployment.workerVersionId),
+        read: cloudflareRequest(
+          providerAuthority.account,
+          target.accountBindingSha256,
+          providerAuthority.token,
+        ),
+      };
+    }
     const cutoverMode =
       operation === "verify"
         ? "verify"
-        : cutover.phase === "b" || cutover.phase === "f"
+        : operation === "recover" || cutover.phase === "b" || cutover.phase === "f"
           ? "forbid"
           : "perform";
-    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-    assert.ok(
-      typeof account === "string" && sha256(account) === target.accountBindingSha256,
+    const account = providerAuthority.account;
+    assert.equal(
+      sha256(account),
+      target.accountBindingSha256,
       "Production account hash binding mismatch",
     );
     assert.ok(!(await realpath(string(installed.consumer))).startsWith(`${repository}${sep}`));
     let cli: unknown;
     let verifiedCutoverReceipt: unknown;
-    if (operation === "deploy") {
+    if (operation === "deploy" || operation === "recover") {
       await trustedMain(candidate, githubRequest(process.env.GITHUB_TOKEN));
-      await authorizeCutoverBeforeEffects({
-        mode: cutoverMode,
-        binding: cutoverBinding,
-        read: cloudflareRequest(
-          account,
-          target.accountBindingSha256,
-          string(process.env.CLOUDFLARE_API_TOKEN),
-        ),
-        migrations: preparedWrangler.migrations,
-        recordedAt: new Date().toISOString(),
-        ...(cutoverMode === "perform"
-          ? {
-              persistIntent: async (intent) => {
-                await saveJson(resolve(cutover.directory, cutoverIntentFile), intent);
-              },
-            }
-          : {
-              loadReceipt: async () => readJson(resolve(cutover.directory, cutoverReceiptFile)),
-            }),
-      });
+      if (operation === "recover") {
+        assert.ok(postCutover);
+        await authorizePostCutoverDeploymentBeforeEffects({
+          binding: cutoverBinding,
+          historicalReceipt: postCutover.historicalReceipt,
+          read: cloudflareRequest(account, target.accountBindingSha256, providerAuthority.token),
+          migrations: preparedWrangler.migrations,
+        });
+      } else
+        await authorizeCutoverBeforeEffects({
+          mode: cutoverMode,
+          binding: cutoverBinding,
+          read: cloudflareRequest(account, target.accountBindingSha256, providerAuthority.token),
+          migrations: preparedWrangler.migrations,
+          recordedAt: new Date().toISOString(),
+          ...(cutoverMode === "perform"
+            ? {
+                persistIntent: async (intent) => {
+                  await saveJson(resolve(cutover.directory, cutoverIntentFile), intent);
+                },
+              }
+            : {
+                loadReceipt: async () => readJson(resolve(cutover.directory, cutoverReceiptFile)),
+              }),
+        });
       phase = "cli";
+      let reconciledVersionId: string | undefined;
+      if (recoveryProvider) {
+        const current = await readControlCutoverCustody(
+          cutoverBinding.workerName,
+          recoveryProvider.read,
+        );
+        if (current.workerVersionId !== recoveryProvider.beforeVersionId) {
+          await authenticateRecoveryProviderVersion(
+            cutoverBinding.workerName,
+            current.workerVersionId,
+            recoveryProvider.binding,
+            recoveryProvider.read,
+            recoveryProvider.configSha256,
+          );
+          reconciledVersionId = current.workerVersionId;
+        }
+      }
       let stderr: ReturnType<typeof collectDeploymentCliErrorCode> | undefined;
       try {
         stderr = collectDeploymentCliErrorCode();
       } catch {}
-      const result = await execute(
-        process.execPath,
-        [
-          string(installed.cliBin),
-          "deploy",
-          "--directory",
-          string(installed.prepared),
-          "--bootstrap",
-          "existing",
-          "--non-interactive",
-          "--json",
-        ],
-        string(installed.consumer),
-        childEnvironment({
-          CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
-          CLOUDFLARE_ACCOUNT_ID: account,
-          FORTIPI_ADMIN_TOKEN: process.env.FORTIPI_ADMIN_TOKEN,
-        }),
-        180000,
-        false,
-        undefined,
-        stderr?.observe,
-      );
+      const result = reconciledVersionId
+        ? undefined
+        : await execute(
+            process.execPath,
+            [
+              string(installed.cliBin),
+              "deploy",
+              "--directory",
+              string(installed.prepared),
+              "--bootstrap",
+              "existing",
+              "--non-interactive",
+              "--json",
+            ],
+            string(installed.consumer),
+            childEnvironment({
+              CLOUDFLARE_API_TOKEN: providerAuthority.token,
+              CLOUDFLARE_ACCOUNT_ID: account,
+            }),
+            180000,
+            false,
+            undefined,
+            stderr?.observe,
+          );
       try {
         const observation = stderr?.finishObservation();
         cliErrorCode = observation?.code ?? null;
         wranglerFailure = observation?.wrangler ?? null;
       } catch {}
-      processResult = result;
-      assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
+      processResult = result ?? null;
+      if (recoveryProvider && result?.code !== 0) {
+        const current = await readControlCutoverCustody(
+          cutoverBinding.workerName,
+          recoveryProvider.read,
+        );
+        assert.notEqual(current.workerVersionId, recoveryProvider.beforeVersionId);
+        await authenticateRecoveryProviderVersion(
+          cutoverBinding.workerName,
+          current.workerVersionId,
+          recoveryProvider.binding,
+          recoveryProvider.read,
+          recoveryProvider.configSha256,
+        );
+        reconciledVersionId = current.workerVersionId;
+      } else if (result)
+        assert.equal(result.code, 0, "Installed deployment failed/uncertain; no rollback inferred");
       phase = "cli-receipt";
       processResult = null;
       cliErrorCode = null;
       wranglerFailure = null;
-      cli = JSON.parse(result.stdout);
+      cli = reconciledVersionId
+        ? {
+            workerName: string(declared.name),
+            origin: string(declared.origin),
+            targets: [string(declared.origin)],
+            workerVersionId: reconciledVersionId,
+            sourceCommit: candidate.sourceCommit,
+            packageVersion: candidate.version,
+            assetManifestSha256: candidate.assetManifestSha256,
+            configSha256: sha256(canonicalJson(object(target.operator).runtime)),
+          }
+        : JSON.parse(string(result?.stdout));
       assert.deepEqual(
         Object.keys(object(cli)).sort(),
         [
@@ -727,8 +927,14 @@ export async function operateDeployment(
           sha256(await regularBytes(resolve(directory, "gate.json"))),
         );
         await verifyPayload(directory, receipt.files, ["gate.json"]);
+        const recoveryRecord = receipt.files.find(
+          (file) => file.path === "post-cutover-recovery-receipt.json",
+        );
+        const controlFile = recoveryRecord
+          ? "post-cutover-recovery-receipt.json"
+          : cutoverReceiptFile;
         const loaded = JSON.parse(
-          (await regularBytes(resolve(directory, cutoverReceiptFile), 1_048_576)).toString("utf8"),
+          (await regularBytes(resolve(directory, controlFile), 1_048_576)).toString("utf8"),
         );
         if (verifiedCutoverReceipt === undefined) verifiedCutoverReceipt = loaded;
         else assert.deepEqual(loaded, verifiedCutoverReceipt);
@@ -737,36 +943,112 @@ export async function operateDeployment(
       assert.ok(matched, "Prior version receipt is not retained in a trusted live producer");
       assert.ok(verifiedCutoverReceipt, "Trusted live cutover receipt required");
     }
-    if (operation === "verify")
-      await authorizeCutoverBeforeEffects({
-        mode: "verify",
-        binding: cutoverBinding,
-        read: cloudflareRequest(
+    if (operation === "verify") {
+      const retained = object(verifiedCutoverReceipt);
+      if (retained.kind === "final-v0.1-control-cutover-receipt")
+        await authorizeCutoverBeforeEffects({
+          mode: "verify",
+          binding: cutoverBinding,
+          read: cloudflareRequest(account, target.accountBindingSha256, providerAuthority.token),
+          migrations: preparedWrangler.migrations,
+          recordedAt: new Date().toISOString(),
+          loadReceipt: async () => verifiedCutoverReceipt,
+        });
+      else {
+        assertPostCutoverRecoveryControl(retained, {
+          sourceCommit: candidate.sourceCommit,
+          candidateSha256: hash,
+          scope: candidate.scope,
+          workerName: cutoverBinding.workerName,
+          backend: cutoverBinding.backend,
+          terminal: true,
+        });
+        const recoveryModule = await import("./post-cutover-deploy-recovery.ts");
+        await recoveryModule.authenticatePostCutoverRecoveryArtifacts({
+          receipt: retained as never,
+          request: githubRequest(process.env.GITHUB_TOKEN),
+        });
+        const historical = retained.historicalCutover;
+        assertCutoverReceipt(historical, {
+          workerName: cutoverBinding.workerName,
+          backend: cutoverBinding.backend,
+        });
+        const providerRead = cloudflareRequest(
           account,
           target.accountBindingSha256,
-          string(process.env.CLOUDFLARE_API_TOKEN),
+          providerAuthority.token,
+        );
+        const custody = await readControlCutoverCustody(cutoverBinding.workerName, providerRead);
+        assert.deepEqual(
+          {
+            migrationTag: custody.migrationTag,
+            activeControlPlaneId: custody.activeControlPlaneId,
+            retiredControlPlaneId: custody.retiredControlPlaneId,
+            retiredPreviewId: custody.retiredPreviewId,
+          },
+          {
+            migrationTag: historical.after.migrationTag,
+            activeControlPlaneId: historical.after.activeControlPlaneId,
+            retiredControlPlaneId: historical.after.retiredControlPlaneId,
+            retiredPreviewId: historical.after.retiredPreviewId,
+          },
+        );
+        assertPreparedCutoverMigrations(
+          preparedWrangler.migrations,
+          custody.migrationTag,
+          "forbid",
+        );
+        const phases = object(retained.phases);
+        const checkpoints = new Map(
+          (retained.checkpoints as unknown[]).map((value) => {
+            const checkpoint = object(value);
+            return [string(checkpoint.state), checkpoint] as const;
+          }),
+        );
+        for (const phase of ["a", "b", "f"] as const) {
+          const deployment = object(phases[phase]);
+          const checkpoint = object(checkpoints.get(`phase-${phase}-observed`));
+          assert.equal(
+            await authenticateRecoveryProviderVersion(
+              cutoverBinding.workerName,
+              string(deployment.workerVersionId),
+              recoveryProviderBinding(object(retained.intent) as never, phase),
+              providerRead,
+              string(checkpoint.providerConfigSha256),
+            ),
+            checkpoint.providerVersionSha256,
+          );
+        }
+        const final = object(phases.f);
+        assert.equal(custody.workerVersionId, final.workerVersionId);
+        assert.equal(custody.deploymentId, final.deploymentId);
+      }
+    }
+    if (operation === "verify") {
+      const retained = object(verifiedCutoverReceipt);
+      await saveJson(
+        resolve(
+          dirname(out),
+          retained.kind === "post-cutover-deploy-recovery-receipt"
+            ? "post-cutover-recovery-receipt.json"
+            : cutoverReceiptFile,
         ),
-        migrations: preparedWrangler.migrations,
-        recordedAt: new Date().toISOString(),
-        loadReceipt: async () => verifiedCutoverReceipt,
-      });
-    if (operation === "verify")
-      await saveJson(resolve(dirname(out), cutoverReceiptFile), verifiedCutoverReceipt);
+        verifiedCutoverReceipt,
+      );
+    }
     phase = "provider-observation";
     processResult = null;
     cliErrorCode = null;
     wranglerFailure = null;
-    const token = process.env.CLOUDFLARE_API_TOKEN;
-    assert.ok(token);
+    const token = providerAuthority.token;
     const identity = await observeDeployment(
       candidate,
       hash,
       target,
       string(installed.prepared),
       cli,
-      cloudflareRequest(process.env.CLOUDFLARE_ACCOUNT_ID, target.accountBindingSha256, token),
+      cloudflareRequest(account, target.accountBindingSha256, token),
       fetch,
-      process.env.FORTIPI_ADMIN_TOKEN,
       (value) => {
         providerObservationCheckpoint = value;
       },
@@ -776,6 +1058,33 @@ export async function operateDeployment(
     cliErrorCode = null;
     wranglerFailure = null;
     await saveJson(out, identity);
+    if (recoveryProvider) {
+      const providerCustody = await readControlCutoverCustody(
+        identity.workerName,
+        recoveryProvider.read,
+      );
+      assert.equal(providerCustody.workerVersionId, identity.workerVersionId);
+      assert.equal(providerCustody.deploymentId, identity.deploymentId);
+      const providerVersionSha256 = await authenticateRecoveryProviderVersion(
+        identity.workerName,
+        identity.workerVersionId,
+        recoveryProvider.binding,
+        recoveryProvider.read,
+        recoveryProvider.configSha256,
+      );
+      await saveJson(
+        resolve(recoveryProvider.directory, `phase-${recoveryProvider.phase}-checkpoint.json`),
+        {
+          schemaVersion: 1,
+          recoveryId: recoveryProvider.recoveryId,
+          state: `phase-${recoveryProvider.phase}-observed`,
+          deployment: identity,
+          providerConfigSha256: recoveryProvider.configSha256,
+          providerVersionSha256,
+          recordedAt: new Date().toISOString(),
+        },
+      );
+    }
     if (operation === "deploy") {
       const read = cloudflareRequest(account, target.accountBindingSha256, token);
       const custody = await readControlCutoverCustody(cutoverBinding.workerName, read);
@@ -913,24 +1222,41 @@ export async function retainEvidence(
   }
   if (devices)
     await devices.helpers.retainDevicePhaseBytes(resolve(out, "device-phases"), devices.result);
-  const carried = devices
-    ? devices.result.phases.find((phase) => phase.metadata.phase === "initial")?.metadata.cutover
-    : await readJson(resolve(dirname(deploymentPath), "cutover-receipt.json"));
-  assertCutoverReceipt(carried, {
-    sourceCommit: loaded.candidate.sourceCommit,
-    candidateSha256: loaded.hash,
-    scope: loaded.candidate.scope,
-    workerName: deployment.workerName,
-    backend: deployment.backend,
-  });
-  if (deployment.backend === "free" && devices) {
-    const initial = devices.result.phases.find((phase) => phase.metadata.phase === "initial");
-    assert.deepEqual(
-      object(object(initial?.payloads["selection.json"]?.data).history).cutover,
-      carried,
-    );
+  const initialPhase = devices?.result.phases.find((phase) => phase.metadata.phase === "initial");
+  const carriedCutover = initialPhase?.metadata.cutover;
+  const carriedRecovery = initialPhase?.metadata.recovery;
+  if (carriedRecovery !== undefined) {
+    assertPostCutoverRecoveryControl(carriedRecovery, {
+      sourceCommit: loaded.candidate.sourceCommit,
+      candidateSha256: loaded.hash,
+      scope: loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+      terminal: true,
+    });
+    assert.equal(carriedCutover, undefined);
+    assert.ok(initialPhase);
+    const selectionHistory = object(object(initialPhase.payloads["selection.json"]?.data).history);
+    assert.equal(selectionHistory.cutover, undefined);
+    assert.deepEqual(selectionHistory.recovery, carriedRecovery);
+    await saveJson(resolve(out, "post-cutover-recovery-receipt.json"), carriedRecovery);
+  } else {
+    const retainedCutover =
+      carriedCutover ?? (await readJson(resolve(dirname(deploymentPath), "cutover-receipt.json")));
+    assertCutoverReceipt(retainedCutover, {
+      sourceCommit: loaded.candidate.sourceCommit,
+      candidateSha256: loaded.hash,
+      scope: loaded.candidate.scope,
+      workerName: deployment.workerName,
+      backend: deployment.backend,
+    });
+    if (deployment.backend === "free" && initialPhase)
+      assert.deepEqual(
+        object(object(initialPhase.payloads["selection.json"]?.data).history).cutover,
+        retainedCutover,
+      );
+    await saveJson(resolve(out, "cutover-receipt.json"), retainedCutover);
   }
-  await saveJson(resolve(out, "cutover-receipt.json"), carried);
   const sourceProducer = await producer(repository, true, "deploy.yml");
   const result: GateReceipt = {
     ...child,
@@ -1087,25 +1413,34 @@ if (import.meta.main) {
         await cp(process.env.FORTIPI_PREVIOUS_CLI_RECEIPT, `${string(a.out)}.cli.json`);
       }
     } else if (operation === "observe-installed") {
+      const provider = assertProviderAuthorityOnly();
       const installed = object(await readJson(string(a.installation)));
       const loaded = await loadWorkflowCandidate(string(installed.candidatePath));
       await privilegedCheckout(loaded.candidate);
       await trustedMain(loaded.candidate, githubRequest(process.env.GITHUB_TOKEN));
       const target = installed.target;
       assertTarget(target);
-      const token = process.env.CLOUDFLARE_API_TOKEN;
-      assert.ok(token);
       const observation = await observeDeployment(
         loaded.candidate,
         loaded.hash,
         target,
         string(installed.prepared),
         await readJson(string(a.cli)),
-        cloudflareRequest(process.env.CLOUDFLARE_ACCOUNT_ID, target.accountBindingSha256, token),
-        fetch,
-        process.env.FORTIPI_ADMIN_TOKEN,
+        cloudflareRequest(provider.account, target.accountBindingSha256, provider.token),
       );
       await saveJson(string(a.out), observation, false);
+    } else if (operation === "authenticate-installed") {
+      const application = assertApplicationAuthorityOnly();
+      const installed = object(await readJson(string(a.installation)));
+      const target = installed.target;
+      assertTarget(target);
+      const deployment = await readJson(string(a.deployment));
+      assertDeployment(deployment);
+      await saveJson(
+        string(a.out),
+        await authenticateApplicationDeployment(deployment, target, application.admin),
+        false,
+      );
     } else if (operation === "install")
       await installDeployment(
         string(a.candidate),
@@ -1123,6 +1458,7 @@ if (import.meta.main) {
         a.previous,
       );
     else if (operation === "evidence") {
+      assertApplicationAuthorityOnly();
       assert.ok(a.devices, "Actual device phase evidence is required");
       const { runLiveRecoveryEvidence } = await import("./live-recovery-evidence.ts");
       await runLiveRecoveryEvidence({
@@ -1132,18 +1468,29 @@ if (import.meta.main) {
         out: resolve(string(a.out)),
         deploymentPath: resolve(string(a.deployment)),
         proofsPath: resolve(string(a.proofs)),
+        providerDirectory: resolve(string(a.provider)),
         ...(a.devices ? { devicesPath: resolve(string(a.devices)) } : {}),
       });
     } else if (operation === "retain" || operation === "retain-operation") {
+      assertTokenFreeAuthority();
       if (operation === "retain-operation")
         assert.ok(a.devices, "Actual device phase evidence is required");
+      const retainedOperation = process.env.OPERATION;
       const kind =
         operation === "retain-operation"
-          ? process.env.OPERATION === "deploy"
-            ? "live"
-            : "independent"
+          ? retainedOperation === "verify"
+            ? "independent"
+            : "live"
           : a.kind;
       assert.ok(kind === "live" || kind === "independent");
+      if (operation === "retain-operation") {
+        assert.ok(
+          retainedOperation === "deploy" ||
+            retainedOperation === "recover" ||
+            retainedOperation === "verify",
+        );
+        assert.equal(a.kind, kind, "Retained artifact name kind must match receipt kind");
+      }
       await retainEvidence(
         string(a.candidate),
         string(a.claims),

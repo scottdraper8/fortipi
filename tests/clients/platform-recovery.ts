@@ -74,6 +74,11 @@ export interface ApplicationRecoveryAfter {
  * installation, verifies these exact files, and owns provider writes/lineage.
  * operation-confirmed is not a qualified recovery before after-checkpoint proof. */
 export interface ApplicationRecoveryBridge {
+  prepared?(): Promise<{
+    before: ApplicationRecoveryBefore;
+    canary: PublicRecoveryCanary;
+    client: FortiPiClient;
+  }>;
   perform(
     before: FileRecord,
   ): Promise<ConfirmedPlatformRecovery | { status: "unavailable"; reason: string }>;
@@ -644,6 +649,7 @@ export async function runApplicationRecovery(input: {
   client: FortiPiClient;
   out: string;
   bridge: ApplicationRecoveryBridge;
+  before?: ApplicationRecoveryBefore;
 }) {
   const { deployment, canary, client, bridge } = input;
   assertDeployment(deployment);
@@ -652,7 +658,7 @@ export async function runApplicationRecovery(input: {
     "Insufficient original approval lifetime for a genuine rollout",
   );
   await assertRecoveryCanaryRetained(client, canary);
-  const before: ApplicationRecoveryBefore = {
+  const before: ApplicationRecoveryBefore = input.before ?? {
     ...canary,
     schemaVersion: 1,
     candidateSha256: deployment.candidateSha256,
@@ -661,6 +667,30 @@ export async function runApplicationRecovery(input: {
     workerVersionId: deployment.workerVersionId,
     capturedAt: new Date().toISOString(),
   };
+  assert.deepEqual(
+    {
+      ...before,
+      schemaVersion: undefined,
+      candidateSha256: undefined,
+      sourceCommit: undefined,
+      deploymentId: undefined,
+      workerVersionId: undefined,
+      capturedAt: undefined,
+    },
+    {
+      ...canary,
+      schemaVersion: undefined,
+      candidateSha256: undefined,
+      sourceCommit: undefined,
+      deploymentId: undefined,
+      workerVersionId: undefined,
+      capturedAt: undefined,
+    },
+  );
+  assert.equal(before.candidateSha256, deployment.candidateSha256);
+  assert.equal(before.sourceCommit, deployment.sourceCommit);
+  assert.equal(before.deploymentId, deployment.deploymentId);
+  assert.equal(before.workerVersionId, deployment.workerVersionId);
   const beforeFile = await checkpoint(resolve(input.out, "application-before.json"), before);
   const operation = await bridge.perform(beforeFile);
   assert.equal(

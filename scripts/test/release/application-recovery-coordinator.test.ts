@@ -234,7 +234,6 @@ async function fixture(fault = "") {
     },
     read,
     server.transport,
-    admin,
   );
   const checkpointDirectory = resolve(evidenceRoot, "application-recovery");
   const beforePath = resolve(checkpointDirectory, "application-before.json");
@@ -322,8 +321,7 @@ async function fixture(fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
-    applicationTransport: server.transport,
-    applicationAdminToken: admin,
+    publicTransport: server.transport,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.

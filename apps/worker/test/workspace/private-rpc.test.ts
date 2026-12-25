@@ -13,7 +13,7 @@ test("WorkspaceObject helpers are unreachable through actual Durable Object RPC"
     /^ {2}private\s/m,
     "TypeScript-only private member remains on WorkspaceObject",
   );
-  assert.equal([...source.matchAll(/^ {2}(?:async )?#\w+\s*(?:<|\()/gm)].length, 22);
+  assert.equal([...source.matchAll(/^ {2}(?:async )?#\w+\s*(?:<|\()/gm)].length, 23);
   for (const name of ["exports", "child", "deleted"])
     assert.match(source, new RegExp(`^  (?:readonly )?#${name}\\b`, "m"));
   const server = harness();

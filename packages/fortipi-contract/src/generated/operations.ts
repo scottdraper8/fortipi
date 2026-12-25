@@ -1220,6 +1220,28 @@ export interface OperationMap {
       | { status: 503; body: OperationError<"unavailable"> }
       | { status: 503; body: OperationError<"quota_paused"> };
   };
+  reclaimFailedWorkspaceInitialization: {
+    request: {
+      operationId: "reclaimFailedWorkspaceInitialization";
+      path: T.Empty;
+      query: T.Empty;
+      body: T.FailedWorkspaceReclaimInput;
+    };
+    response:
+      | { status: 200; body: T.FailedWorkspaceReclaimReceipt }
+      | { status: 400; body: OperationError<"invalid_request"> }
+      | { status: 401; body: OperationError<"unauthenticated"> }
+      | { status: 403; body: OperationError<"unauthorized"> }
+      | { status: 404; body: OperationError<"not_found"> }
+      | { status: 429; body: OperationError<"rate_limited"> }
+      | { status: 429; body: OperationError<"quota_exceeded"> }
+      | { status: 500; body: OperationError<"internal"> }
+      | { status: 503; body: OperationError<"unavailable"> }
+      | { status: 503; body: OperationError<"quota_paused"> }
+      | { status: 409; body: OperationError<"conflict"> }
+      | { status: 413; body: OperationError<"payload_too_large"> }
+      | { status: 501; body: OperationError<"unsupported"> };
+  };
   mintCredential: {
     request: {
       operationId: "mintCredential";

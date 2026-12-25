@@ -709,6 +709,18 @@ export class Capacity {
     );
     return registration;
   }
+  private assertSampleActive(registration: D.AuthorityRegistration): void {
+    if (registration.recipient.kind !== "workspace") return;
+    const fenced = this.store.storage.sql
+      .exec<{ present: number }>(
+        `SELECT 1 present FROM cp_records
+         WHERE kind IN ('workspace_reclaim_intent','workspace_reclaim_tombstone')
+           AND json_extract(value,'$.workspaceId')=? LIMIT 1`,
+        registration.recipient.id,
+      )
+      .toArray()[0];
+    check(!fenced, "conflict", "Workspace sample is fenced by failed-initialization recovery");
+  }
   /** A private registered service observation; it grants no new business authority. */
   sample(ctx: D.AuthContext, input: StorageSampleInput): StorageSampleReceipt {
     const registration = this.sampleAuthority(ctx);
@@ -720,6 +732,7 @@ export class Capacity {
     const key = this.directory.budget.key(input.coverage.kind, registration.recipient.id);
     return this.store.tx(() => {
       this.identities.current(ctx);
+      this.assertSampleActive(registration);
       return this.directory.budget.sample(key, input, () => {
         for (const reservationId of input.coveredReservationIds) {
           const row = this.store.get<Reservation>("capacity_reservation", reservationId);

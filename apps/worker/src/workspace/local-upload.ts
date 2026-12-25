@@ -590,9 +590,11 @@ export class LocalUploads {
         }),
       );
       await this.owner.mutex.run(() => {
-        if (row.status.state === "open" || row.status.state === "validated") this.close(row);
-        row.status.state = "committed";
-        this.owner.state.put(`local-upload:${input.path.uploadId}`, row);
+        const current = this.get(ctx, input.path.workspaceId, input.path.uploadId, false);
+        if (current.status.state === "open" || current.status.state === "validated")
+          this.close(current);
+        current.status.state = "committed";
+        this.owner.state.put(`local-upload:${input.path.uploadId}`, current);
       });
       unwrap(
         await this.owner.control().requestLocalWorkspace(ctx, {

@@ -11,6 +11,7 @@ import {
   readInfrastructureNamespaces,
   releaseOperationConfirmation,
 } from "../../live-infrastructure-identity.ts";
+import { postCutoverRecoveryConfirmation } from "../../release-operation-confirmation.ts";
 import { canonicalJson, type DeploymentIdentity } from "../../verify-release-gates.ts";
 import { httpFixture } from "./fixtures.ts";
 
@@ -295,12 +296,22 @@ function readOf(data: ReturnType<typeof provider>, seen: string[] = []) {
   };
 }
 
-test("deploy confirmation carries the cutover suffix and verify does not", () => {
+test("deploy, recover, and verify confirmations are exact and non-interchangeable", () => {
   assert.equal(confirmation, `deploy v0.1.0 ${source} ${scope} final-v0.1-control-cutover`);
   assert.equal(
     releaseOperationConfirmation("verify", "v0.1.0", source, scope),
     `verify v0.1.0 ${source} ${scope}`,
   );
+  const recovery = `recover deploy v0.1.0 ${source} ${scope} from 51269222042 1 5ea96b8034aeb44c344f8aaf7dc2b4d331ccfef007f3159fdcfe97a4136035b0`;
+  assert.equal(
+    postCutoverRecoveryConfirmation("v0.1.0", source, scope, {
+      runId: 51_269_222_042,
+      runAttempt: 1,
+      failedCandidateSha256: "5ea96b8034aeb44c344f8aaf7dc2b4d331ccfef007f3159fdcfe97a4136035b0",
+    }),
+    recovery,
+  );
+  assert.notEqual(`${recovery} `, recovery);
 });
 
 test("phase A persists a token-free intent before effects and receipt proves namespace custody", async () => {

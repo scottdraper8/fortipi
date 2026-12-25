@@ -351,6 +351,141 @@ export const administrationSchema = {
       required: ["artifactId", "sha256", "size", "endpoint", "scope"],
       additionalProperties: false,
     },
+    FailedWorkspaceReclaimInput: {
+      title: "FailedWorkspaceReclaimInput",
+      type: "object",
+      properties: {
+        reclaimRequestId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        historicalAuthorityDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        failedCandidateSha256: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        recoveryCandidateSha256: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        recoverySourceSha: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        failedRunId: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+        failedRunAttempt: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+        controlPlaneDeploymentId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        createRequest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/workspaces.schema.json#/$defs/WorkspaceBindingCreate",
+        },
+      },
+      required: [
+        "reclaimRequestId",
+        "historicalAuthorityDigest",
+        "failedRunId",
+        "failedRunAttempt",
+        "failedCandidateSha256",
+        "recoveryCandidateSha256",
+        "recoverySourceSha",
+        "controlPlaneDeploymentId",
+        "createRequest",
+      ],
+      additionalProperties: false,
+      description:
+        "One incident-pinned failed-release Workspace initialization recovery. The caller supplies immutable historical run, candidate, deployment, and create-request lineage but no principal, request-key, or Workspace authority coordinates.",
+    },
+    FailedWorkspaceReclaimAuthority: {
+      title: "FailedWorkspaceReclaimAuthority",
+      type: "object",
+      properties: {
+        kind: { const: "failed-workspace-reclaim" },
+        authorityDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        deploymentId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        reclaimRequestId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        principalId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        workspaceId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        requestKey: {
+          type: "string",
+          minLength: 10,
+          maxLength: 271,
+          pattern: "^create:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$",
+        },
+        createRequestDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        applicationDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        deadline: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Timestamp" },
+        authorizationMac: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+      },
+      required: [
+        "kind",
+        "authorityDigest",
+        "deploymentId",
+        "reclaimRequestId",
+        "principalId",
+        "workspaceId",
+        "requestKey",
+        "createRequestDigest",
+        "applicationDigest",
+        "deadline",
+        "authorizationMac",
+      ],
+      additionalProperties: false,
+      description:
+        "Internal Workspace RPC authority authenticated by a domain-separated HMAC over every exact reclaim field. authorityDigest remains the deployed recovery-input digest.",
+    },
+    FailedWorkspaceReclaimReceipt: {
+      title: "FailedWorkspaceReclaimReceipt",
+      type: "object",
+      properties: {
+        reclaimRequestId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        authorityDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        createRequestDigest: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Sha256",
+        },
+        historicalPrincipalId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        requestKey: {
+          type: "string",
+          minLength: 10,
+          maxLength: 271,
+          pattern: "^create:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$",
+        },
+        workspaceId: { $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id" },
+        observation: { enum: ["absent", "pending-absent", "pending-applied", "published-empty"] },
+        state: { enum: ["absent", "reclaimed"] },
+        workspaceTombstoneId: {
+          $ref: "https://fortipi.dev/schemas/1.0.0/common.schema.json#/$defs/Id",
+        },
+        releasedBytes: { type: "integer", minimum: 0, maximum: 67108864 },
+        persisted: { const: true },
+      },
+      required: [
+        "reclaimRequestId",
+        "authorityDigest",
+        "createRequestDigest",
+        "historicalPrincipalId",
+        "requestKey",
+        "observation",
+        "state",
+        "releasedBytes",
+        "persisted",
+      ],
+      additionalProperties: false,
+    },
     AdminOperation: {
       title: "AdminOperation",
       type: "object",
@@ -7990,6 +8125,12 @@ export const schemaRefs = {
     "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/ProviderAuthReceipt",
   AdminArtifactReference:
     "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/AdminArtifactReference",
+  FailedWorkspaceReclaimInput:
+    "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/FailedWorkspaceReclaimInput",
+  FailedWorkspaceReclaimAuthority:
+    "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/FailedWorkspaceReclaimAuthority",
+  FailedWorkspaceReclaimReceipt:
+    "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/FailedWorkspaceReclaimReceipt",
   AdminOperation:
     "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/AdminOperation",
   ExportInput: "https://fortipi.dev/schemas/1.0.0/administration.schema.json#/$defs/ExportInput",

@@ -659,8 +659,34 @@ async function controlled(which: string) {
       },
     },
   });
+  mock.module(new URL("../../credential-authority.ts", import.meta.url), {
+    exports: {
+      assertProviderAuthorityOnly() {
+        return { account, token: providerToken };
+      },
+      assertApplicationAuthorityOnly() {
+        return { admin };
+      },
+      assertTokenFreeAuthority() {},
+    },
+  });
   mock.module(new URL("../../deploy-smoke.ts", import.meta.url), {
     exports: {
+      assertApplicationDeploymentCheckpoint() {},
+      async authenticateApplicationDeployment(deployment: gates.DeploymentIdentity) {
+        return {
+          schemaVersion: 1,
+          candidateSha256: deployment.candidateSha256,
+          sourceCommit: deployment.sourceCommit,
+          workerName: deployment.workerName,
+          workerVersionId: deployment.workerVersionId,
+          deploymentId: deployment.deploymentId,
+          deploymentSha256: hash(gates.canonicalJson(deployment)),
+          runtimeConfigSha256: deployment.runtimeConfigSha256,
+          publicConfigurationVersion: deployment.publicConfigurationVersion,
+          checkedAt: new Date().toISOString(),
+        };
+      },
       cloudflareRequest(actualAccount: string, actualHash: string, token: string) {
         assert.ok(
           actualAccount === account && actualHash === hash(account) && token === providerToken,

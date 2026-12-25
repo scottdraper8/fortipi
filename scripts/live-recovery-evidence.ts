@@ -9,22 +9,34 @@ import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
 } from "../tests/clients/device-observer.ts";
-import type { ApplicationRecoveryBridge } from "../tests/clients/platform-recovery.ts";
+import {
+  type ApplicationRecoveryBefore,
+  type ApplicationRecoveryBridge,
+  openRecoveryCanary,
+  type PublicRecoveryCanary,
+} from "../tests/clients/platform-recovery.ts";
+import { RoleContext } from "../tests/clients/roles.ts";
 import { validateApplicationRecoveryCheckpoints } from "./application-recovery-checkpoints.ts";
 import {
   type ApplicationRecoveryProof,
   applicationRecoveryProofFile,
-  createApplicationRecoveryCoordinator,
 } from "./application-recovery-coordinator.ts";
 import { createExistingApplicationRecoveryCoordinator } from "./application-recovery-existing.ts";
 import { repository } from "./build-workspaces.ts";
-import { assertTarget, cloudflareRequest, observeDeployment } from "./deploy-smoke.ts";
-import { readInfrastructureNamespaces } from "./live-infrastructure-identity.ts";
+import {
+  assertApplicationAuthorityOnly,
+  assertProviderAuthorityOnly,
+} from "./credential-authority.ts";
+import {
+  assertApplicationDeploymentCheckpoint,
+  assertTarget,
+  authenticateApplicationDeployment,
+  cloudflareRequest,
+} from "./deploy-smoke.ts";
+import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
 import { readLocalInfrastructureProof } from "./live-infrastructure-local.ts";
-import { createInfrastructureObserver } from "./live-infrastructure-observer.ts";
-import { createInfrastructureAnalyticsReader } from "./live-infrastructure-provider.ts";
 import { authenticateSelectionEvidence } from "./live-selection-evidence.ts";
-import type { ProviderPhaseResult } from "./platform-recovery.ts";
+import { type ProviderPhaseResult, recoverProvider } from "./platform-recovery.ts";
 import { evidenceProducer, loadWorkflowCandidate, runEvidence } from "./prepare-release.ts";
 import type { AuthenticatedLiveClaim } from "./release-resource-identities.ts";
 import {
@@ -34,6 +46,7 @@ import {
   canonicalJson,
   type DeploymentIdentity,
   dispatchEnvironment,
+  type FileRecord,
   freshness,
   type GateReceipt,
   type GitHubRequest,
@@ -60,6 +73,7 @@ export interface LiveRecoveryEvidenceInput {
   out: string;
   deploymentPath: string;
   proofsPath: string;
+  providerDirectory?: string;
   devicesPath?: string;
 }
 export interface LiveRecoveryEvidenceResult {
@@ -269,7 +283,14 @@ export async function retainedReleaseLedger(
 }
 const maximum = 1_048_576;
 function snapshot<T>(value: T): T {
-  return JSON.parse(canonicalJson(value));
+  const copy: T = JSON.parse(canonicalJson(value));
+  const freeze = (item: unknown): void => {
+    if (!item || typeof item !== "object" || Object.isFrozen(item)) return;
+    Object.values(item).forEach(freeze);
+    Object.freeze(item);
+  };
+  freeze(copy);
+  return copy;
 }
 function within(root: string, path: string) {
   const local = relative(root, path);
@@ -337,7 +358,11 @@ async function installedWrangler(
 async function authorize(candidate: CandidateManifest, request: GitHubRequest) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   await dispatchEnvironment();
-  assert.ok(process.env.OPERATION === "deploy" || process.env.OPERATION === "verify");
+  assert.ok(
+    process.env.OPERATION === "deploy" ||
+      process.env.OPERATION === "recover" ||
+      process.env.OPERATION === "verify",
+  );
   assert.equal(process.env.SOURCE_SHA, candidate.sourceCommit);
   assert.equal(process.env.RELEASE_VERSION, candidate.version);
   assert.equal(process.env.RELEASE_SCOPE, candidate.scope);
@@ -398,8 +423,206 @@ async function authorize(candidate: CandidateManifest, request: GitHubRequest) {
   freshness(string(job.started_at), 6);
 }
 
-/** Trusted outer process only. Ordinary evidence children receive the existing
- * filtered environment and private IPC bridge, never provider capabilities. */
+interface PreparedRecoveryContext {
+  schemaVersion: 1;
+  operationId: string;
+  deployment: DeploymentIdentity;
+  canary: ApplicationRecoveryBefore;
+  before: FileRecord;
+}
+interface LiveRecoveryProviderCheckpoint {
+  schemaVersion: 1;
+  mode: "perform" | "verify-existing";
+  original: DeploymentIdentity;
+  current: DeploymentIdentity;
+  currentReceipt: unknown;
+  perform?: ProviderPhaseResult;
+  verifyExisting?: {
+    operation: unknown;
+    evidence: unknown;
+    before: FileRecord;
+    after: FileRecord;
+  };
+}
+async function fileRecord(path: string): Promise<FileRecord> {
+  const bytes = await regularBytes(path, maximum);
+  return {
+    path,
+    size: bytes.length,
+    mode: (await lstat(path)).mode & 0o777,
+    sha256: sha256(bytes),
+  };
+}
+export async function prepareLiveRecoveryApplication(input: {
+  installationPath: string;
+  deploymentPath: string;
+  devicesPath: string;
+  directory: string;
+}) {
+  const { admin } = assertApplicationAuthorityOnly();
+  const local = await loadLiveDeviceInstallation(input.installationPath);
+  const deployment = await readJson(input.deploymentPath);
+  assertDeployment(deployment);
+  const application = await authenticateApplicationDeployment(deployment, local.target, admin);
+  assertApplicationDeploymentCheckpoint(application, deployment);
+  const devices = (await readJson(input.devicesPath)) as DeviceEvidenceData;
+  assertDeviceEvidenceData(devices, deployment);
+  const roles = new RoleContext(deployment.origin, admin);
+  const pending = await openRecoveryCanary({
+    installed: local.installed,
+    roles,
+    agentId: devices.initial.seed.agentId,
+    workspace: devices.initial.seed.workspace,
+  });
+  const canary = await pending.seed();
+  const before: ApplicationRecoveryBefore = {
+    ...canary,
+    schemaVersion: 1,
+    candidateSha256: deployment.candidateSha256,
+    sourceCommit: deployment.sourceCommit,
+    deploymentId: deployment.deploymentId,
+    workerVersionId: deployment.workerVersionId,
+    capturedAt: new Date().toISOString(),
+  };
+  const checkpointDirectory = resolve(input.directory, "application-recovery");
+  await mkdir(checkpointDirectory, { recursive: true, mode: 0o700 });
+  const beforePath = resolve(checkpointDirectory, "application-before.json");
+  await saveJson(beforePath, before);
+  const context: PreparedRecoveryContext = {
+    schemaVersion: 1,
+    operationId: randomBytes(16).toString("hex"),
+    deployment,
+    canary: before,
+    before: await fileRecord(beforePath),
+  };
+  await saveJson(resolve(input.directory, "prepared-recovery.json"), context);
+}
+export async function observeLiveRecoveryProvider(input: {
+  candidatePath: string;
+  installationPath: string;
+  deploymentPath: string;
+  proofsPath: string;
+  directory: string;
+}) {
+  const provider = assertProviderAuthorityOnly();
+  const loaded = await loadWorkflowCandidate(input.candidatePath);
+  const local = await loadLiveDeviceInstallation(input.installationPath);
+  assert.equal(local.installed.hash, loaded.hash);
+  const deployment = await readJson(input.deploymentPath);
+  assertDeployment(deployment);
+  const read = cloudflareRequest(
+    provider.account,
+    local.target.accountBindingSha256,
+    provider.token,
+  );
+  const cli = await canonicalFile(`${input.deploymentPath}.cli.json`);
+  const factory = async () => ({
+    read,
+    publicTransport: fetch,
+    wrangler: await installedWrangler(
+      object(await readJson(input.installationPath)),
+      loaded.candidate,
+    ),
+  });
+  if (process.env.OPERATION === "verify") {
+    const bundle = await readProofBundle(input.proofsPath);
+    const matches = bundle.proofs.filter(({ receipt }) => {
+      const current = receipt.deployments[0];
+      return (
+        receipt.kind === "live" &&
+        receipt.candidateSha256 === loaded.hash &&
+        receipt.sourceCommit === loaded.candidate.sourceCommit &&
+        receipt.deployments.length === 1 &&
+        current !== undefined &&
+        canonicalJson(stable(current as DeploymentIdentity)) === canonicalJson(stable(deployment))
+      );
+    });
+    assert.equal(matches.length, 1);
+    const proof = matches[0];
+    assert.ok(proof);
+    const reader = createExistingApplicationRecoveryCoordinator(
+      {
+        candidatePath: input.candidatePath,
+        candidateSha256: loaded.hash,
+        sourceCommit: loaded.candidate.sourceCommit,
+        preparedDirectory: local.installed.prepared,
+        target: local.target,
+        current: deployment,
+        proof,
+        proofsRoot: resolve(dirname(input.proofsPath), "proofs"),
+      },
+      githubRequest(process.env.GITHUB_TOKEN),
+      factory,
+    );
+    try {
+      const result = await reader.verifyExisting();
+      assert.equal(result.status, "lineage-confirmed");
+      if (result.status !== "lineage-confirmed") throw new Error("Unavailable");
+      const checkpointDirectory = resolve(input.directory, "application-recovery");
+      await mkdir(checkpointDirectory, { recursive: true, mode: 0o700 });
+      const copied = async (record: FileRecord, name: string) => {
+        const path = resolve(checkpointDirectory, name);
+        await writeFile(path, await regularBytes(record.path, maximum), {
+          flag: "wx",
+          mode: 0o600,
+        });
+        return fileRecord(path);
+      };
+      const before = await copied(result.before, "application-before.json");
+      const after = await copied(result.after, "application-after.json");
+      const checkpoint: LiveRecoveryProviderCheckpoint = {
+        schemaVersion: 1,
+        mode: "verify-existing",
+        original: deployment,
+        current: result.current,
+        currentReceipt: { ...object(cli.value), workerVersionId: result.current.workerVersionId },
+        verifyExisting: {
+          operation: result.operation,
+          evidence: result.evidence,
+          before,
+          after,
+        },
+      };
+      await saveJson(resolve(input.directory, "provider-checkpoint.json"), checkpoint);
+    } finally {
+      await reader.dispose();
+    }
+    return;
+  }
+  const context = (await readJson(
+    resolve(input.directory, "prepared-recovery.json"),
+  )) as PreparedRecoveryContext;
+  assert.equal(context.schemaVersion, 1);
+  assert.deepEqual(context.deployment, deployment);
+  const ports = await factory();
+  const result = await recoverProvider(
+    {
+      candidatePath: input.candidatePath,
+      candidateSha256: loaded.hash,
+      sourceCommit: loaded.candidate.sourceCommit,
+      preparedDirectory: local.installed.prepared,
+      target: local.target,
+      before: deployment,
+      operationId: context.operationId,
+      journalDirectory: resolve(input.directory, "provider-recovery"),
+      checkpointDirectory: resolve(input.directory, "application-recovery"),
+      beforeCheckpoint: context.before,
+      mode: "perform",
+    },
+    ports,
+  );
+  const checkpoint: LiveRecoveryProviderCheckpoint = {
+    schemaVersion: 1,
+    mode: "perform",
+    original: deployment,
+    current: result.current,
+    currentReceipt: { ...object(cli.value), workerVersionId: result.current.workerVersionId },
+    perform: result,
+  };
+  await saveJson(resolve(input.directory, "provider-checkpoint.json"), checkpoint);
+}
+
+/** Application-only evidence consumes provider-authenticated token-free checkpoints. */
 export async function runLiveRecoveryEvidence(
   input: LiveRecoveryEvidenceInput,
   observer?: LiveRecoveryEvidenceObserver,
@@ -420,6 +643,7 @@ export async function runLiveRecoveryEvidence(
       "installationPath",
       "out",
       "proofsPath",
+      ...(bound.providerDirectory ? ["providerDirectory"] : []),
       ...(bound.devicesPath ? ["devicesPath"] : []),
     ]);
     for (const path of Object.values(bound)) assert.ok(isAbsolute(path) && resolve(path) === path);
@@ -496,7 +720,7 @@ export async function runLiveRecoveryEvidence(
     assert.equal(preparedReceipt.assetManifestSha256, loaded.candidate.assetManifestSha256);
     assert.deepEqual(preparedReceipt.operator, target.operator);
     observeStep("installed", "enter");
-    const wrangler = await installedWrangler(installed, loaded.candidate);
+    await installedWrangler(installed, loaded.candidate);
     observeStep("installed", "exit");
     const localInput = {
       candidate: loaded.candidate,
@@ -514,74 +738,29 @@ export async function runLiveRecoveryEvidence(
     await authorize(loaded.candidate, request);
     observeStep("authorize", "exit");
     assert.equal(process.env.OPERATION, operation);
-    // First CF/application credential access, after all source/installation/frame guards.
-    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-    const token = process.env.CLOUDFLARE_API_TOKEN;
-    const admin = process.env.FORTIPI_ADMIN_TOKEN;
-    assert.ok(
-      typeof account === "string" &&
-        /^[a-f0-9]{32}$/.test(account) &&
-        sha256(account) === target.accountBindingSha256,
-    );
-    assert.ok(typeof token === "string" && token.length > 0);
-    assert.ok(typeof admin === "string" && admin.length > 0);
-    const factory = async () => {
-      await authorize(loaded.candidate, request);
-      assert.equal(process.env.OPERATION, operation);
-      return {
-        read: cloudflareRequest(account, target.accountBindingSha256, token),
-        wrangler,
-        applicationTransport: fetch,
-        applicationAdminToken: admin,
-      };
-    };
-    const observe = async (receipt: unknown) =>
-      observeDeployment(
-        loaded.candidate,
-        loaded.hash,
-        target,
-        prepared,
-        receipt,
-        (await factory()).read,
-        fetch,
-        admin,
-      );
+    const { admin } = assertApplicationAuthorityOnly();
+    assert.ok(bound.providerDirectory, "Provider checkpoint directory required");
+    const providerDirectory = bound.providerDirectory;
+    const providerCheckpoint = (await readJson(
+      resolve(providerDirectory, "provider-checkpoint.json"),
+    )) as LiveRecoveryProviderCheckpoint;
+    assert.equal(providerCheckpoint.schemaVersion, 1);
+    assert.equal(providerCheckpoint.mode, operation === "verify" ? "verify-existing" : "perform");
+    assert.deepEqual(providerCheckpoint.original, before);
     observeStep("initial-observe", "enter");
-    const initial = await observe(cli.value);
+    const application = await authenticateApplicationDeployment(before, target, admin);
+    assertApplicationDeploymentCheckpoint(application, before);
     observeStep("initial-observe", "exit");
-    assert.deepEqual(stable(initial), stable(before));
-    const infrastructure = (deployment: DeploymentIdentity) => {
-      if (deployment.backend !== "free") return {};
-      assert.ok(localInfrastructure);
-      const observer = createInfrastructureObserver({
-        deployment,
-        async read(windows) {
-          // Reauthorize the current trusted attempt before acquiring a
-          // provider capability. Metadata/analytics reads do not wake the
-          // application or change the completed idle observation window.
-          const provider = await factory();
-          const namespaces = await readInfrastructureNamespaces(deployment, provider.read);
-          const reader = createInfrastructureAnalyticsReader({
-            account,
-            accountBindingSha256: target.accountBindingSha256,
-            token,
-            deployment,
-            namespaces,
-          });
-          return { namespaces, raw: await reader.read(windows) };
-        },
-      });
-      return {
-        infrastructure: {
-          async read(input: unknown) {
-            const measured = await observer.read(input);
-            return "unavailable" in measured
-              ? measured
-              : { ...measured, localInfrastructure: snapshot(localInfrastructure) };
-          },
-        },
-      };
-    };
+    const infrastructure = (deployment: DeploymentIdentity) =>
+      deployment.backend === "free"
+        ? {
+            infrastructure: {
+              async read() {
+                return { unavailable: "metrics-unavailable" as const };
+              },
+            },
+          }
+        : {};
     const checkpointDirectory = resolve(bound.out, "application-recovery");
     const journalDirectory = resolve(bound.out, "provider-recovery");
     const currentReceiptPath = `${bound.deploymentPath}.provider-version.json`;
@@ -602,41 +781,89 @@ export async function runLiveRecoveryEvidence(
         mode: 0o600,
       });
     };
-    const forbiddenValues = [account, token, admin, process.env.GITHUB_TOKEN ?? ""];
+    const forbiddenValues = [admin, process.env.GITHUB_TOKEN ?? ""];
     let current: DeploymentIdentity;
     let linked: Record<string, unknown>;
     let currentReceipt: unknown;
     let childStartupObservation = before;
-    if (operation === "deploy") {
-      const coordinator = createApplicationRecoveryCoordinator(
-        {
-          candidatePath: bound.candidatePath,
-          candidateSha256: loaded.hash,
-          sourceCommit: loaded.candidate.sourceCommit,
-          preparedDirectory: prepared,
-          target,
-          before,
-          operationId: randomBytes(16).toString("hex"),
-          journalDirectory,
-          checkpointDirectory,
-        },
-        factory,
-      );
-      let confirmed: Awaited<ReturnType<ApplicationRecoveryBridge["perform"]>> | undefined;
-      let qualified: Awaited<ReturnType<ApplicationRecoveryBridge["finish"]>> | undefined;
+    if (operation !== "verify") {
+      const preparedContext = (await readJson(
+        resolve(providerDirectory, "prepared-recovery.json"),
+      )) as PreparedRecoveryContext;
+      const provider = providerCheckpoint.perform;
+      assert.ok(provider);
+      assert.deepEqual(provider.transition.before, before);
+      const local = await loadLiveDeviceInstallation(bound.installationPath);
+      const module = (await import(
+        pathToFileURL(
+          local.installed.resolveExport(`@${local.installed.candidate.scope}/fortipi-client/node`),
+        ).href
+      )) as typeof import("../packages/fortipi-client/dist/node.js");
+      const client = new module.FortiPiClient({
+        endpoint: before.origin,
+        credentials: async () => admin,
+      });
+      let confirmed = false;
+      let qualified = false;
       const bridge: ApplicationRecoveryBridge = {
+        async prepared() {
+          return {
+            before: preparedContext.canary,
+            canary: preparedContext.canary as PublicRecoveryCanary,
+            client,
+          };
+        },
         async perform(record) {
-          assert.equal(confirmed, undefined);
+          assert.equal(confirmed, false);
+          assert.equal(record.sha256, preparedContext.before.sha256);
           await retainOriginals();
-          const result = await coordinator.perform(record);
-          confirmed = snapshot(result);
-          return result;
+          for (const name of [
+            "intent.json",
+            "upload-attempt.json",
+            "deployment-attempt.json",
+            "transition.json",
+          ])
+            await writeFile(
+              resolve(journalDirectory, name),
+              await regularBytes(resolve(providerDirectory, "provider-recovery", name), maximum),
+              { flag: "wx", mode: 0o600 },
+            );
+          confirmed = true;
+          const transition = provider.transition;
+          return {
+            status: "operation-confirmed" as const,
+            before: transition.before,
+            after: transition.after,
+            requestedStrategy: transition.requestedStrategy,
+            strategyReadBack: transition.strategyReadBack,
+            reset: transition.reset,
+            incarnation: transition.incarnation,
+            eviction: transition.eviction,
+            physicalHostLoss: transition.physicalHostLoss,
+            operationEvidenceSha256: provider.transitionSha256,
+          };
         },
         async finish(record) {
-          assert.equal(qualified, undefined);
-          const result = await coordinator.finish(record);
-          qualified = snapshot(result);
-          return result;
+          assert.equal(confirmed, true);
+          assert.equal(qualified, false);
+          const proof: ApplicationRecoveryProof = {
+            schemaVersion: 1,
+            sourceCommit: loaded.candidate.sourceCommit,
+            candidateSha256: loaded.hash,
+            operationId: provider.transition.operationId,
+            transitionSha256: provider.transitionSha256,
+            before: {
+              ...preparedContext.before,
+              path: "application-recovery/application-before.json",
+            },
+            after: { ...record, path: "application-recovery/application-after.json" },
+          };
+          await saveJson(resolve(journalDirectory, applicationRecoveryProofFile), proof);
+          qualified = true;
+          return {
+            status: "qualified" as const,
+            operationEvidenceSha256: provider.transitionSha256,
+          };
         },
       };
       await runEvidence(
@@ -654,27 +881,20 @@ export async function runLiveRecoveryEvidence(
         devices,
         selection,
       );
-      assert.ok(confirmed?.status === "operation-confirmed" && qualified?.status === "qualified");
+      assert.ok(confirmed && qualified);
       const proofFile = await canonicalFile(
         resolve(journalDirectory, applicationRecoveryProofFile),
       );
       const proof = proofFile.value as ApplicationRecoveryProof;
-      const transitionFile = await canonicalFile(resolve(journalDirectory, "transition.json"));
-      const transition = transitionFile.value as ProviderPhaseResult["transition"];
-      assert.equal(proof.transitionSha256, qualified.operationEvidenceSha256);
-      assert.equal(proof.transitionSha256, confirmed.operationEvidenceSha256);
-      assert.equal(proof.transitionSha256, sha256(transitionFile.bytes));
-      assert.deepEqual(transition.before, before);
-      assert.deepEqual(transition.after, confirmed.after);
-      currentReceipt = { ...object(cli.value), workerVersionId: confirmed.after.workerVersionId };
-      current = await observe(currentReceipt);
+      current = providerCheckpoint.current;
+      currentReceipt = providerCheckpoint.currentReceipt;
       await validateApplicationRecoveryCheckpoints({
         checkpointDirectory,
         candidateSha256: loaded.hash,
         sourceCommit: loaded.candidate.sourceCommit,
         before: { ...proof.before, path: resolve(bound.out, proof.before.path) },
         after: { ...proof.after, path: resolve(bound.out, proof.after.path) },
-        provider: { transition, transitionSha256: proof.transitionSha256, current },
+        provider: { ...provider, current },
       });
       linked = {
         mode: "perform",
@@ -683,142 +903,91 @@ export async function runLiveRecoveryEvidence(
         proofSha256: sha256(proofFile.bytes),
         before: proof.before,
         after: proof.after,
-        transitionBefore: transition.before,
-        transitionAfter: transition.after,
+        transitionBefore: provider.transition.before,
+        transitionAfter: provider.transition.after,
       };
     } else {
+      const verified = providerCheckpoint.verifyExisting;
+      assert.ok(verified);
+      current = providerCheckpoint.current;
+      childStartupObservation = current;
+      currentReceipt = providerCheckpoint.currentReceipt;
+      await saveJson(activeObservationPath, current);
       const bundle = await readProofBundle(bound.proofsPath);
-      const matches = bundle.proofs.filter(({ receipt }) => {
-        const deployment = receipt.deployments[0];
-        return (
-          Boolean(deployment) &&
-          receipt.kind === "live" &&
-          receipt.candidateSha256 === loaded.hash &&
-          receipt.sourceCommit === loaded.candidate.sourceCommit &&
-          receipt.deployments.length === 1 &&
-          canonicalJson(stable(deployment as DeploymentIdentity)) === canonicalJson(stable(initial))
-        );
-      });
+      const matches = bundle.proofs.filter(
+        ({ artifact }) => canonicalJson(artifact) === canonicalJson(verified.evidence),
+      );
       assert.equal(matches.length, 1);
       const proof = matches[0];
       assert.ok(proof);
-      const reader = createExistingApplicationRecoveryCoordinator(
-        {
-          candidatePath: bound.candidatePath,
-          candidateSha256: loaded.hash,
-          sourceCommit: loaded.candidate.sourceCommit,
-          preparedDirectory: prepared,
-          target,
-          current: initial,
-          proof,
-          proofsRoot: resolve(dirname(bound.proofsPath), "proofs"),
-        },
-        request,
-        factory,
+      const originalProof = await canonicalFile(
+        resolve(proof.directory, "claims/provider-recovery", applicationRecoveryProofFile),
       );
-      try {
-        const result = await reader.verifyExisting(); // Exactly once, before the child.
-        assert.equal(result.status, "lineage-confirmed");
-        if (result.status !== "lineage-confirmed") throw Error("Unavailable");
-        current = result.current;
-        childStartupObservation = current;
-        const checkpointCopies = await Promise.all(
-          [result.before, result.after].map(async (record, index) => {
-            const bytes = await regularBytes(record.path, maximum);
-            assert.equal(bytes.length, record.size);
-            assert.equal(sha256(bytes), record.sha256);
-            assert.equal((await lstat(record.path)).mode & 0o777, 0o600);
-            return {
-              bytes,
-              record: {
-                ...record,
-                path: resolve(
-                  checkpointDirectory,
-                  index === 0 ? "application-before.json" : "application-after.json",
-                ),
-              },
-            };
-          }),
-        );
-        const beforeCopy = checkpointCopies[0]?.record;
-        const afterCopy = checkpointCopies[1]?.record;
-        assert.ok(beforeCopy && afterCopy);
-        const cachedReply = Object.freeze({
-          ...result,
-          before: Object.freeze(beforeCopy),
-          after: Object.freeze(afterCopy),
-        });
-        const originalProof = await canonicalFile(
-          resolve(proof.directory, "claims/provider-recovery", applicationRecoveryProofFile),
-        );
-        const proofRecord = proof.receipt.files.find(
-          (file) => file.path === `claims/provider-recovery/${applicationRecoveryProofFile}`,
-        );
-        assert.ok(proofRecord);
-        assert.equal(proofRecord.sha256, sha256(originalProof.bytes));
-        assert.equal(proofRecord.size, originalProof.bytes.length);
-        await saveJson(activeObservationPath, current);
-        let delivered = false;
-        const originalLiveClaims = await authenticatedLiveClaims(
-          proof.directory,
-          proof.receipt.claims,
-        );
-        await runEvidence(
-          "live",
-          bound.candidatePath,
-          bound.fixture,
-          bound.out,
-          activeObservationPath,
-          {
-            checkpointDirectory,
-            coordinator: {
-              mode: "verify-existing",
-              bridge: {
-                verifyExisting: async () => {
-                  assert.equal(delivered, false);
-                  delivered = true;
-                  await retainOriginals();
-                  await mkdir(checkpointDirectory, { recursive: true, mode: 0o700 });
-                  assert.equal(await realpath(checkpointDirectory), checkpointDirectory);
-                  assert.equal((await lstat(checkpointDirectory)).mode & 0o777, 0o700);
-                  for (const { bytes, record } of checkpointCopies) {
-                    await writeFile(record.path, bytes, { flag: "wx", mode: 0o600 });
-                    assert.equal((await lstat(record.path)).mode & 0o777, record.mode);
-                    assert.deepEqual(await regularBytes(record.path, maximum), bytes);
-                  }
-                  return cachedReply;
-                },
+      const originalLiveClaims = await authenticatedLiveClaims(
+        proof.directory,
+        proof.receipt.claims,
+      );
+      let delivered = false;
+      await runEvidence(
+        "live",
+        bound.candidatePath,
+        bound.fixture,
+        bound.out,
+        activeObservationPath,
+        {
+          checkpointDirectory,
+          coordinator: {
+            mode: "verify-existing",
+            bridge: {
+              verifyExisting: async () => {
+                assert.equal(delivered, false);
+                delivered = true;
+                await retainOriginals();
+                await mkdir(checkpointDirectory, { recursive: true, mode: 0o700 });
+                const copy = async (record: FileRecord, name: string) => {
+                  const path = resolve(checkpointDirectory, name);
+                  await writeFile(path, await regularBytes(record.path, maximum), {
+                    flag: "wx",
+                    mode: 0o600,
+                  });
+                  return { ...record, path };
+                };
+                return snapshot({
+                  status: "lineage-confirmed" as const,
+                  operation: verified.operation as never,
+                  evidence: verified.evidence as never,
+                  current,
+                  before: await copy(verified.before, "application-before.json"),
+                  after: await copy(verified.after, "application-after.json"),
+                });
               },
             },
-            forbiddenValues,
-            ...infrastructure(current),
           },
-          devices,
-          selection
-            ? {
-                ...selection,
-                originalLiveClaims,
-                ...(await retainedReleaseLedger(proof.directory, proof.receipt.claims, devices)),
-              }
-            : selection,
-        );
-        assert.ok(delivered);
-        const originalRecord = originalProof.value as ApplicationRecoveryProof;
-        linked = {
-          mode: "verify-existing",
-          evidence: result.evidence,
-          operationId: originalRecord.operationId,
-          transitionSha256: result.operation.operationEvidenceSha256,
-          proofSha256: sha256(originalProof.bytes),
-          before: originalRecord.before,
-          after: originalRecord.after,
-          transitionBefore: result.operation.before,
-          transitionAfter: result.operation.after,
-        };
-        currentReceipt = { ...object(cli.value), workerVersionId: current.workerVersionId };
-      } finally {
-        await reader.dispose();
-      }
+          forbiddenValues,
+          ...infrastructure(current),
+        },
+        devices,
+        selection
+          ? {
+              ...selection,
+              originalLiveClaims,
+              ...(await retainedReleaseLedger(proof.directory, proof.receipt.claims, devices)),
+            }
+          : selection,
+      );
+      assert.ok(delivered);
+      const originalRecord = originalProof.value as ApplicationRecoveryProof;
+      linked = {
+        mode: "verify-existing",
+        evidence: verified.evidence,
+        operationId: originalRecord.operationId,
+        transitionSha256: object(verified.operation).operationEvidenceSha256,
+        proofSha256: sha256(originalProof.bytes),
+        before: originalRecord.before,
+        after: originalRecord.after,
+        transitionBefore: object(verified.operation).before,
+        transitionAfter: object(verified.operation).after,
+      };
     }
     if (localInfrastructure) {
       await authorize(loaded.candidate, request);
@@ -838,7 +1007,7 @@ export async function runLiveRecoveryEvidence(
     assert.deepEqual(childGate.value.deployments, [childStartupObservation]);
     await verifyPayload(bound.out, childGate.value.files, ["gate.json"]);
     await saveJson(currentReceiptPath, currentReceipt);
-    if (operation === "deploy") await saveJson(activeObservationPath, current);
+    if (operation !== "verify") await saveJson(activeObservationPath, current);
     await saveJson(recoveryFactsPath, {
       schemaVersion: 1,
       sourceCommit: loaded.candidate.sourceCommit,
@@ -858,5 +1027,30 @@ export async function runLiveRecoveryEvidence(
     throw new Error(
       "Live application recovery evidence unavailable or inconsistent; no claim qualified",
     );
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const args = (await import("./verify-release-gates.ts")).cliArgs();
+    if (process.argv[2] === "prepare")
+      await prepareLiveRecoveryApplication({
+        installationPath: resolve(string(args.installation)),
+        deploymentPath: resolve(string(args.deployment)),
+        devicesPath: resolve(string(args.devices)),
+        directory: resolve(string(args.directory)),
+      });
+    else if (process.argv[2] === "provider")
+      await observeLiveRecoveryProvider({
+        candidatePath: resolve(string(args.candidate)),
+        installationPath: resolve(string(args.installation)),
+        deploymentPath: resolve(string(args.deployment)),
+        proofsPath: resolve(string(args.proofs)),
+        directory: resolve(string(args.directory)),
+      });
+    else throw new Error("Unknown live recovery evidence operation");
+  } catch {
+    process.stderr.write("Live recovery authority checkpoint unavailable or inconsistent.\n");
+    process.exitCode = 1;
   }
 }

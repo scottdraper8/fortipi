@@ -600,12 +600,15 @@ export async function liveContext(
       assert.equal(await realpath(out), out);
       if (input.mode === "perform") {
         assert.ok(workspaceCanary, "Actual independently verified Computer canary is required");
-        const pending = await openRecoveryCanary({
-          installed,
-          roles,
-          agentId: agent.agentId,
-          workspace: workspaceCanary,
-        });
+        const prepared = input.bridge.prepared ? await input.bridge.prepared() : undefined;
+        const pending = prepared
+          ? { client: prepared.client, seed: async () => prepared.canary }
+          : await openRecoveryCanary({
+              installed,
+              roles,
+              agentId: agent.agentId,
+              workspace: workspaceCanary,
+            });
         const canary = await pending.seed();
         return {
           mode: input.mode,
@@ -615,6 +618,7 @@ export async function liveContext(
             client: pending.client,
             out,
             bridge: input.bridge,
+            ...(prepared ? { before: prepared.before } : {}),
           })),
         };
       }

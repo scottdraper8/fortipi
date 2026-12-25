@@ -2,17 +2,30 @@ import type { DurableObject } from "cloudflare:workers";
 import type { ControlPlaneRpc } from "../../../src/boundary/control-plane.js";
 import type * as D from "../../../src/boundary/dto.js";
 import type { Env } from "../../../src/boundary/env.js";
+import type { StorageSampleInput } from "../../../src/boundary/infrastructure.js";
 import { ControlPlane } from "../../../src/control/control-plane.js";
 import { Executors } from "../../../src/control/executors.js";
 import { EncryptedCredentialStore } from "../../../src/control/provider-auth-store.js";
-import { check, hash, id, outcome } from "../../../src/control/store.js";
+import { check, hash, id, json, outcome, ref } from "../../../src/control/store.js";
 import type { TestRecipient } from "./recipients.js";
 
 export { TestRecipient } from "./recipients.js";
 
 export class TestControlPlane extends ControlPlane {
+  private staleBinding:
+    | { application: D.WorkspaceBindingApplication; ctx: D.ResourceAuthContext }
+    | undefined;
+  private lateWorkspaceSample:
+    | {
+        release: () => void;
+        response: Promise<Response>;
+      }
+    | undefined;
   async capacityUsage(): Promise<string> {
     return JSON.stringify(this.capacity.usage());
+  }
+  async storageUsage(): Promise<string> {
+    return JSON.stringify(this.directory.budget.usage());
   }
   async capacitySettlement(reservationId: string): Promise<string | undefined> {
     const row = this.store.get<{ settlement?: { disposition: string; observedBytes?: number } }>(
@@ -161,6 +174,374 @@ export class TestControlPlane extends ControlPlane {
   }
   async drainTest(): Promise<void> {
     await this.alarm();
+  }
+  async setBindingFault(mode: "none" | "reject-before-effect" | "drop-ack"): Promise<void> {
+    check(
+      mode === "none" || mode === "reject-before-effect" || mode === "drop-ack",
+      "invalid_request",
+      "Invalid binding fault",
+    );
+    if (mode === "none") this.store.remove("fixture_binding_fault", "control");
+    else this.store.put("fixture_binding_fault", "control", { mode });
+  }
+  async bindingFault(): Promise<"none" | "reject-before-effect" | "drop-ack"> {
+    return (
+      this.store.get<{ mode: "reject-before-effect" | "drop-ack" }>(
+        "fixture_binding_fault",
+        "control",
+      )?.mode ?? "none"
+    );
+  }
+  async expireBindingDeadlines(): Promise<number> {
+    const rows = this.store.page<{
+      ctx: { deadline: number };
+      ack?: unknown;
+      application: { binding: { workspaceId: string } };
+    }>("binding_request", 0, 100);
+    let expired = 0;
+    for (const row of rows) {
+      if (row.value.ack) continue;
+      const expiredRequest = {
+        ...row.value,
+        ctx: { ...row.value.ctx, deadline: Date.now() - 1 },
+      };
+      this.store.put(
+        "binding_request",
+        row.key,
+        expiredRequest,
+        row.subject,
+        row.recipient,
+        row.due,
+      );
+      const workspaceId = row.value.application.binding.workspaceId;
+      const pending = this.store.get("binding_pending", workspaceId);
+      if (pending) this.store.put("binding_pending", workspaceId, expiredRequest);
+      expired++;
+    }
+    return expired;
+  }
+  async bindingDeadlines(): Promise<number[]> {
+    return this.store
+      .page<{ ctx: { deadline: number } }>("binding_request", 0, 100)
+      .map((row) => row.value.ctx.deadline);
+  }
+  async pendingWorkspaceIds(): Promise<string[]> {
+    return this.store
+      .page<{ application: { binding: { workspaceId: string } } }>("binding_pending", 0, 100)
+      .map((row) => row.value.application.binding.workspaceId);
+  }
+  async seedFailedWorkspace(
+    state: "pending-absent" | "pending-applied" | "published-empty",
+    ctx: D.AuthContext,
+    workspaceId: string,
+    body: D.WorkspaceBindingCreate,
+  ): Promise<void> {
+    check(body.config.kind === "computer", "invalid_request", "Computer binding required");
+    const key = `create:${ctx.principalId}:${body.requestId}`;
+    const digest = await hash(json(body));
+    const application: D.WorkspaceBindingApplication = {
+      requestId: body.requestId,
+      binding: { workspaceId, bindingVersion: 1, config: body.config },
+      expectedVersion: null,
+    };
+    this.store.tx(() => {
+      this.directory.budget.allocate("workspace", workspaceId);
+      const resources = {
+        agentIds: [],
+        conversationIds: [],
+        workspaceIds: [workspaceId],
+        executorIds: [],
+        backendIds: [],
+        tools: [],
+        actions: ["workspaces.create", "workspace.read"],
+      };
+      const registration = this.tickets.register(ctx, {
+        credential: ref(ctx),
+        recipient: { kind: "workspace", id: workspaceId },
+        resources,
+      });
+      const request = {
+        key,
+        digest,
+        application,
+        ctx: { ...ctx, registrationId: registration.registrationId },
+        attempts: 0,
+      };
+      this.store.put("binding_request", key, request, workspaceId, "", Date.now());
+      this.store.put("binding_pending", workspaceId, request);
+    });
+    if (state === "pending-absent") return;
+    const request = this.store.get<{
+      key: string;
+      digest: string;
+      application: D.WorkspaceBindingApplication;
+      ctx: D.ResourceAuthContext;
+      attempts: number;
+    }>("binding_request", key);
+    check(request, "internal", "Seeded binding request missing");
+    const applied = await this.env.WORKSPACES.getByName(workspaceId).applyBinding(
+      request.ctx,
+      request.application,
+    );
+    check(applied.ok, "internal", "Seeded Workspace binding failed");
+    if (state === "published-empty")
+      this.store.tx(() => {
+        this.store.put("binding", workspaceId, applied.value);
+        this.store.put("binding_request", key, { ...request, ack: applied.value });
+        this.store.remove("binding_pending", workspaceId);
+      });
+  }
+  async sampleFailedWorkspace(workspaceId: string, input: StorageSampleInput): Promise<string> {
+    const request = this.store.get<{ ctx: D.ResourceAuthContext }>("binding_pending", workspaceId);
+    check(request, "not_found", "Pending binding missing");
+    return JSON.stringify(this.capacity.sample(request.ctx, input));
+  }
+  async startLateWorkspaceSample(workspaceId: string, input: StorageSampleInput): Promise<void> {
+    check(!this.lateWorkspaceSample, "conflict", "Late Workspace sample already active");
+    const request = this.store.get<{ ctx: D.ResourceAuthContext }>("binding_pending", workspaceId);
+    check(request, "not_found", "Pending binding missing");
+    const bytes = new TextEncoder().encode(JSON.stringify(input));
+    check(bytes.byteLength > 1, "invalid_request", "Workspace sample body is too short");
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(output) {
+        if (offset === 0) {
+          output.enqueue(bytes.slice(0, 1));
+          offset = 1;
+          return;
+        }
+        entered.resolve();
+        await gate.promise;
+        output.enqueue(bytes.slice(offset));
+        output.close();
+      },
+    });
+    const response = this.fetch(
+      new Request("https://control.internal/internal/storage-sample", {
+        method: "POST",
+        headers: { "X-Fortipi-Context": JSON.stringify(request.ctx) },
+        body: stream,
+      }),
+    );
+    this.lateWorkspaceSample = { release: gate.resolve, response };
+    await entered.promise;
+  }
+  async finishLateWorkspaceSample(): Promise<number> {
+    const pending = this.lateWorkspaceSample;
+    check(pending, "not_found", "Late Workspace sample is not active");
+    pending.release();
+    try {
+      return (await pending.response).status;
+    } finally {
+      this.lateWorkspaceSample = undefined;
+    }
+  }
+  async workspaceAllocation(workspaceId: string): Promise<string | undefined> {
+    const row = this.store.get("storage_allocation", `workspace:${workspaceId}`);
+    return row === undefined ? undefined : JSON.stringify(row);
+  }
+  async workspaceSampleRows(workspaceId: string): Promise<string> {
+    return JSON.stringify(
+      this.ctx.storage.sql
+        .exec<{ key: string; value: string }>(
+          "SELECT key,value FROM cp_records WHERE kind='storage_sample' AND key>=? AND key<? ORDER BY key",
+          `workspace:${workspaceId}:`,
+          `workspace:${workspaceId}:\uffff`,
+        )
+        .toArray(),
+    );
+  }
+  async workspaceSampleCount(workspaceId: string): Promise<number> {
+    return (
+      JSON.parse(await this.workspaceSampleRows(workspaceId)) as { key: string; value: string }[]
+    ).length;
+  }
+  async captureSeededBinding(workspaceId: string): Promise<void> {
+    const request = this.store.get<{
+      application: D.WorkspaceBindingApplication;
+      ctx: D.ResourceAuthContext;
+    }>("binding_pending", workspaceId);
+    check(request, "not_found", "Pending binding missing");
+    this.staleBinding = request;
+  }
+  async applyCapturedBinding(): Promise<D.Outcome<D.WorkspaceBinding>> {
+    const request = this.staleBinding;
+    check(request, "not_found", "Captured binding missing");
+    return this.env.WORKSPACES.getByName(request.application.binding.workspaceId).applyBinding(
+      request.ctx,
+      request.application,
+    );
+  }
+  async seedWorkspaceSecondary(workspaceId: string, kind: string): Promise<void> {
+    this.store.put(kind, `secondary:${workspaceId}`, { workspaceId });
+  }
+  async deleteReclaimBindingRequest(requestKey: string): Promise<void> {
+    this.store.remove("binding_request", requestKey);
+  }
+  async mutateReclaimControlState(
+    requestKey: string,
+    workspaceId: string,
+    fault:
+      | "change-request"
+      | "delete-request"
+      | "change-pending"
+      | "delete-pending"
+      | "add-binding"
+      | "change-binding"
+      | "delete-binding"
+      | "add-pending",
+  ): Promise<void> {
+    const request = this.store.get<{
+      attempts: number;
+      ack?: D.WorkspaceBinding;
+      application: D.WorkspaceBindingApplication;
+    }>("binding_request", requestKey);
+    check(request, "not_found", "Fixture binding request missing");
+    if (fault === "delete-request") {
+      this.store.remove("binding_request", requestKey);
+      return;
+    }
+    if (fault === "change-request") {
+      this.store.put("binding_request", requestKey, { ...request, attempts: request.attempts + 1 });
+      return;
+    }
+    if (fault === "delete-pending") {
+      this.store.remove("binding_pending", workspaceId);
+      return;
+    }
+    if (fault === "change-pending") {
+      const pending = this.store.get<{ attempts: number }>("binding_pending", workspaceId);
+      check(pending, "not_found", "Fixture pending binding missing");
+      this.store.put("binding_pending", workspaceId, {
+        ...pending,
+        attempts: pending.attempts + 1,
+      });
+      return;
+    }
+    if (fault === "add-binding") {
+      this.store.put("binding", workspaceId, {
+        ...request.application.binding,
+        revision: "fixture-unpublished",
+        manifestHash: "0".repeat(64),
+        availability: "available",
+      });
+      return;
+    }
+    if (fault === "delete-binding") {
+      this.store.remove("binding", workspaceId);
+      return;
+    }
+    if (fault === "change-binding") {
+      const binding = this.store.get<D.WorkspaceBinding>("binding", workspaceId);
+      check(binding, "not_found", "Fixture published binding missing");
+      this.store.put("binding", workspaceId, { ...binding, revision: "fixture-changed" });
+      return;
+    }
+    this.store.put("binding_pending", workspaceId, request);
+  }
+  async mutateWorkspaceAllocation(
+    workspaceId: string,
+    mode: "missing" | "pending" | "malformed",
+  ): Promise<void> {
+    const key = this.directory.budget.key("workspace", workspaceId);
+    if (mode === "missing") {
+      this.store.remove("storage_allocation", key);
+      return;
+    }
+    const row = this.store.get<Record<string, unknown>>("storage_allocation", key);
+    check(row, "not_found", "Workspace allocation missing");
+    this.store.put(
+      "storage_allocation",
+      key,
+      mode === "pending" ? { ...row, pending: 1 } : { ...row, unexpected: true },
+      `workspace:${workspaceId}`,
+    );
+  }
+  async seedReclaimRequestRow(requestKey: string, mode: "repair-hold" | "unknown"): Promise<void> {
+    if (mode === "repair-hold") {
+      this.store.put("repair_hold", json(["binding_request", requestKey]), {
+        kind: "binding_request",
+        key: requestKey,
+        reason: "storage",
+        retryAfterMs: 0,
+        pressure: {
+          resource: "storage",
+          scope: { kind: "object", id: "wrong_workspace" },
+          source: "policy",
+          measurement: "unknown",
+          reason: "malformed fixture hold",
+          action: "retry-later",
+        },
+        unexpected: true,
+      });
+      return;
+    }
+    this.store.put("fixture_request_row", `related:${requestKey}`, { unrelated: true });
+  }
+  async bindingReclaimRaceState(requestKey: string): Promise<string> {
+    const row = this.ctx.storage.sql
+      .exec<{ value: string; due: number | null }>(
+        "SELECT value,due FROM cp_records WHERE kind='binding_request' AND key=?",
+        requestKey,
+      )
+      .toArray()[0];
+    return JSON.stringify({
+      request: row ? JSON.parse(row.value) : null,
+      due: row?.due ?? null,
+      hold: this.store.get("repair_hold", json(["binding_request", requestKey])) ?? null,
+      bindings: this.store.page("binding", 0, 100).length,
+      pending: this.store.page("binding_pending", 0, 100).length,
+      repairs: this.store.page("repair_hold", 0, 100).length,
+      intent: this.store.get("workspace_reclaim_intent", requestKey) !== undefined,
+      tombstone: this.store.get("workspace_reclaim_tombstone", requestKey) !== undefined,
+    });
+  }
+  async reclaimRowCounts(): Promise<Record<string, number>> {
+    return Object.fromEntries(
+      [
+        "binding",
+        "binding_pending",
+        "binding_request",
+        "recipient",
+        "registration_key",
+        "storage_allocation",
+        "workspace_reclaim_intent",
+        "workspace_reclaim_tombstone",
+        "workspace_reclaim_receipt",
+      ].map((kind) => [kind, this.store.page(kind, 0, 100).length]),
+    );
+  }
+  async bumpGrantVersion(credentialId: string): Promise<void> {
+    const row = this.store.get<{ grantVersion: number }>("credential", credentialId);
+    check(row, "not_found", "Credential missing");
+    this.store.put("credential", credentialId, { ...row, grantVersion: row.grantVersion + 1 });
+  }
+  async expireCredential(credentialId: string): Promise<void> {
+    const row = this.store.get<Record<string, unknown>>("credential", credentialId);
+    check(row, "not_found", "Credential missing");
+    this.store.put("credential", credentialId, { ...row, expiresAt: Date.now() - 1 });
+  }
+  async restoreCredentialExpiry(credentialId: string): Promise<void> {
+    const row = this.store.get<Record<string, unknown>>("credential", credentialId);
+    check(row, "not_found", "Credential missing");
+    this.store.put("credential", credentialId, { ...row, expiresAt: null });
+  }
+  async rewriteBindingDeployment(deploymentId: string): Promise<void> {
+    const rows = this.store.page<{
+      ctx: { deploymentId: string };
+      application: { binding: { workspaceId: string } };
+    }>("binding_request", 0, 100);
+    for (const row of rows)
+      this.store.put(
+        "binding_request",
+        row.key,
+        { ...row.value, ctx: { ...row.value.ctx, deploymentId } },
+        row.subject,
+        row.recipient,
+        row.due,
+      );
   }
   async canary(value?: string): Promise<string | undefined> {
     if (value) await this.ctx.storage.put("canary", value);
@@ -336,7 +717,7 @@ export class TestControlPlane extends ControlPlane {
   ): Promise<D.TargetReservation | undefined> {
     return this.store.get("reservation", `${principalId}:${operationId}`);
   }
-  async refuseWrites(kind: "capacity" | "issuance" | "ticket" | null): Promise<void> {
+  async refuseWrites(kind: "capacity" | "issuance" | "ticket" | "reclaim" | null): Promise<void> {
     this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS test_refuse_write");
     const allowed =
       kind === "capacity"
@@ -345,7 +726,9 @@ export class TestControlPlane extends ControlPlane {
           ? "issuance"
           : kind === "ticket"
             ? "ticket"
-            : undefined;
+            : kind === "reclaim"
+              ? "workspace_reclaim_tombstone"
+              : undefined;
     if (allowed)
       this.ctx.storage.sql.exec(
         `CREATE TRIGGER test_refuse_write BEFORE INSERT ON cp_records WHEN NEW.kind='${allowed}' BEGIN SELECT RAISE(ABORT,'synthetic storage refusal'); END`,
@@ -494,6 +877,7 @@ export type FixtureControl = DurableObject<Env> &
   Pick<
     TestControlPlane,
     | "capacityUsage"
+    | "storageUsage"
     | "capacitySettlement"
     | "capacityProvenance"
     | "deployment"
@@ -502,6 +886,31 @@ export type FixtureControl = DurableObject<Env> &
     | "clientStreamTicketExpiry"
     | "recoveredPresence"
     | "drainTest"
+    | "setBindingFault"
+    | "bindingFault"
+    | "expireBindingDeadlines"
+    | "bindingDeadlines"
+    | "pendingWorkspaceIds"
+    | "seedFailedWorkspace"
+    | "sampleFailedWorkspace"
+    | "startLateWorkspaceSample"
+    | "finishLateWorkspaceSample"
+    | "workspaceAllocation"
+    | "workspaceSampleRows"
+    | "workspaceSampleCount"
+    | "captureSeededBinding"
+    | "applyCapturedBinding"
+    | "seedWorkspaceSecondary"
+    | "deleteReclaimBindingRequest"
+    | "mutateReclaimControlState"
+    | "mutateWorkspaceAllocation"
+    | "seedReclaimRequestRow"
+    | "bindingReclaimRaceState"
+    | "reclaimRowCounts"
+    | "bumpGrantVersion"
+    | "expireCredential"
+    | "restoreCredentialExpiry"
+    | "rewriteBindingDeployment"
     | "canary"
     | "rowCount"
     | "repairState"

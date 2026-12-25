@@ -17,11 +17,13 @@ import type * as D from "../boundary/dto.js";
 import type { Env } from "../boundary/env.js";
 import type { WorkspaceStorageSampleInput } from "../boundary/infrastructure.js";
 import type { WorkspaceObjectRpc } from "../boundary/workspace-object.js";
+import { verifyFailedWorkspaceReclaimAuthorization } from "../reclaim-authority.js";
 import {
   type AllocationRecord,
   type AuthorityRecord,
   authorize,
   authorizeReservedAction,
+  failedInitializationTombstoneKey,
   nextFence,
   permitsResource,
   type RevisionRecord,
@@ -69,7 +71,20 @@ const credential = (ctx: D.AuthContext): D.CredentialRef => ({
   generation: ctx.generation,
   grantVersion: ctx.grantVersion,
 });
+const bindingRequestDigest = (
+  ctx: D.ResourceAuthContext,
+  input: D.WorkspaceBindingApplication,
+): Promise<string> =>
+  digestJson("operation", {
+    kind: "binding-application",
+    application: input,
+    credential: credential(ctx),
+    principalId: ctx.principalId,
+    registrationId: ctx.registrationId,
+    deploymentId: ctx.deploymentId,
+  });
 export const internalHeader = "x-fortipi-workspace-context";
+export const workspaceRefreshStorage = Symbol("workspaceRefreshStorage");
 interface InternalContext {
   auth: D.AuthContext;
   allocation: D.StoreAllocation;
@@ -100,6 +115,18 @@ interface FactRow {
   fact: D.Fact;
   acknowledgments: D.FactAck[];
 }
+interface FailedInitializationTombstone {
+  authority: D.FailedWorkspaceReclaimAuthority;
+  receipt: D.WorkspaceReclaimReceipt;
+}
+const sameReclaimAuthority = (
+  left: D.FailedWorkspaceReclaimAuthority,
+  right: D.FailedWorkspaceReclaimAuthority,
+): boolean => {
+  const { deadline: _leftDeadline, authorizationMac: _leftMac, ...leftIdentity } = left;
+  const { deadline: _rightDeadline, authorizationMac: _rightMac, ...rightIdentity } = right;
+  return same(leftIdentity, rightIdentity);
+};
 
 /** One namespace, permanent roles. Public workspace IDs resolve authorities by idFromName(workspaceId). */
 export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObjectRpc {
@@ -129,6 +156,191 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
   }
   get policy(): D.InfrastructurePolicy {
     return this.env.FORTIPI_CONFIG.infrastructure;
+  }
+  async #validateFailedInitializationAuthority(
+    authority: D.FailedWorkspaceReclaimAuthority,
+    workspaceId: string,
+  ): Promise<void> {
+    const authenticated = await verifyFailedWorkspaceReclaimAuthorization(
+      this.env.FORTIPI_ADMIN_TOKEN,
+      authority,
+    );
+    const now = Date.now();
+    requireThat(
+      authenticated &&
+        authority.kind === "failed-workspace-reclaim" &&
+        this.env.FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST === authority.authorityDigest &&
+        /^[a-f0-9]{64}$/.test(authority.authorityDigest) &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(authority.principalId) &&
+        authority.workspaceId === workspaceId &&
+        authority.requestKey.startsWith(`create:${authority.principalId}:`) &&
+        authority.reclaimRequestId.length > 0 &&
+        Number.isSafeInteger(authority.deadline) &&
+        authority.deadline > now &&
+        authority.deadline <= now + 30_000 &&
+        this.isSelf(workspaceId),
+      "unauthorized",
+      "Exact deployed failed-Workspace recovery authority required",
+    );
+  }
+  observeFailedInitializationReclaim(
+    authority: D.FailedWorkspaceReclaimAuthority,
+  ): Promise<D.Outcome<D.WorkspaceReclaimReceipt | null>> {
+    return outcome(async () => {
+      await this.#validateFailedInitializationAuthority(authority, authority.workspaceId);
+      return this.mutex.run(() => {
+        const prior = this.state.get<FailedInitializationTombstone>(
+          failedInitializationTombstoneKey,
+        );
+        if (!prior) return null;
+        requireThat(
+          sameReclaimAuthority(prior.authority, authority) &&
+            prior.receipt.authorityDigest === authority.authorityDigest,
+          "conflict",
+          "Workspace reclaim authority changed",
+        );
+        return prior.receipt;
+      });
+    }, authority.reclaimRequestId);
+  }
+  observeBinding(
+    ctx: D.ResourceAuthContext,
+    input: D.WorkspaceBindingApplication,
+  ): Promise<D.Outcome<D.WorkspaceBinding | null>> {
+    return outcome(async () => {
+      const workspaceId = input.binding.workspaceId;
+      requireThat(
+        /^[A-Za-z0-9_-]{1,128}$/.test(workspaceId) && this.isSelf(workspaceId),
+        "unauthorized",
+        "Authority binding identity required",
+      );
+      const requestDigest = await bindingRequestDigest(ctx, input);
+      const key = `binding-request:${ctx.principalId}:${input.requestId}`;
+      return this.mutex.run(() => {
+        const row = this.state.get<{ digest: string; binding: D.WorkspaceBinding }>(key);
+        if (!row) return null;
+        requireThat(row.digest === requestDigest, "conflict", "Binding request identity changed");
+        return row.binding;
+      });
+    }, ctx.requestId);
+  }
+  reclaimFailedInitialization(
+    authority: D.FailedWorkspaceReclaimAuthority,
+    bindingContext: D.ResourceAuthContext,
+    input: D.WorkspaceBindingApplication,
+  ): Promise<D.Outcome<D.WorkspaceReclaimReceipt>> {
+    return outcome(async () => {
+      const workspaceId = input.binding.workspaceId;
+      await this.#validateFailedInitializationAuthority(authority, workspaceId);
+      const applicationDigest = await bindingRequestDigest(bindingContext, input);
+      const controlRequestKey = `create:${bindingContext.principalId}:${input.requestId}`;
+      const emptyManifest: D.Manifest = { version: 1, entries: [] };
+      const emptyManifestHash = await manifestDigest(emptyManifest);
+      requireThat(
+        authority.deploymentId === bindingContext.deploymentId &&
+          authority.principalId === bindingContext.principalId &&
+          authority.requestKey === controlRequestKey &&
+          authority.applicationDigest === applicationDigest &&
+          input.expectedVersion === null &&
+          input.import === undefined &&
+          input.executor === undefined &&
+          input.binding.bindingVersion === 1 &&
+          input.binding.config.kind === "computer",
+        "unauthorized",
+        "Exact historical Workspace recovery request required",
+      );
+      return this.mutex.run(() =>
+        this.state.transaction(() => {
+          const prior = this.state.get<FailedInitializationTombstone>(
+            failedInitializationTombstoneKey,
+          );
+          if (prior) {
+            requireThat(
+              sameReclaimAuthority(prior.authority, authority) &&
+                prior.receipt.authorityDigest === authority.authorityDigest,
+              "conflict",
+              "Workspace reclaim authority changed",
+            );
+            return prior.receipt;
+          }
+          const rows = this.state.entries<unknown>();
+          const exportChunks = this.state.storage.sql
+            .exec<{ n: number }>("SELECT COUNT(*) n FROM fp_ws_export_chunk")
+            .one().n;
+          requireThat(exportChunks === 0, "conflict", "Workspace contains retained export bytes");
+          let priorState: D.WorkspaceReclaimReceipt["priorState"] = "absent";
+          const bindingRequestKey = `binding-request:${bindingContext.principalId}:${input.requestId}`;
+          if (rows.length > 0) {
+            const authorityRow = this.state.get<AuthorityRecord>("authority");
+            const retained = this.state.get<{ versions: number; unique: Record<string, number> }>(
+              "retained",
+            );
+            const request = this.state.get<{ digest: string; binding: D.WorkspaceBinding }>(
+              bindingRequestKey,
+            );
+            requireThat(
+              authorityRow && retained && request,
+              "conflict",
+              "Workspace is not an exact initialized empty authority",
+            );
+            const revisionKey = `revision:${authorityRow.binding.revision}`;
+            const revision = this.state.get<RevisionRecord>(revisionKey);
+            const allowed = new Set(["authority", "retained", bindingRequestKey, revisionKey]);
+            requireThat(
+              rows.length === allowed.size && rows.every((row) => allowed.has(row.key)),
+              "conflict",
+              "Workspace contains non-initial or unknown state",
+            );
+            const expectedBinding: D.WorkspaceBinding = {
+              ...input.binding,
+              revision: authorityRow.binding.revision,
+              manifestHash: emptyManifestHash,
+              availability: "available",
+            };
+            requireThat(
+              same(authorityRow, {
+                workspaceId,
+                deploymentId: authority.deploymentId,
+                fence: "0",
+                binding: expectedBinding,
+              } satisfies AuthorityRecord) &&
+                same(request, { digest: applicationDigest, binding: expectedBinding }) &&
+                same(revision, {
+                  revision: expectedBinding.revision,
+                  manifestHash: emptyManifestHash,
+                  manifest: emptyManifest,
+                } satisfies RevisionRecord) &&
+                same(retained, { versions: 1, unique: {} }),
+              "conflict",
+              "Workspace initial state changed",
+            );
+            priorState = "applied-empty";
+          }
+          const receipt: D.WorkspaceReclaimReceipt = {
+            authorityDigest: authority.authorityDigest,
+            reclaimRequestId: authority.reclaimRequestId,
+            principalId: authority.principalId,
+            workspaceId,
+            requestKey: authority.requestKey,
+            createRequestDigest: authority.createRequestDigest,
+            applicationDigest,
+            priorState,
+            tombstoneId: crypto.randomUUID().replaceAll("-", ""),
+            persisted: true,
+          };
+          this.state.put(failedInitializationTombstoneKey, { authority, receipt });
+          if (priorState === "applied-empty") {
+            const revision = this.state.get<AuthorityRecord>("authority")?.binding.revision;
+            requireThat(revision, "conflict", "Workspace revision disappeared");
+            this.state.delete("authority");
+            this.state.delete("retained");
+            this.state.delete(bindingRequestKey);
+            this.state.delete(`revision:${revision}`);
+          }
+          return receipt;
+        }),
+      );
+    }, authority.reclaimRequestId);
   }
   applyBinding(
     ctx: D.ResourceAuthContext,
@@ -179,16 +391,14 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
             { reason: "stale_generation" },
           );
       };
-      const requestDigest = await digestJson("operation", {
-        kind: "binding-application",
-        application: input,
-        credential: credential(ctx),
-        principalId: ctx.principalId,
-        registrationId: ctx.registrationId,
-        deploymentId: ctx.deploymentId,
-      });
+      const requestDigest = await bindingRequestDigest(ctx, input);
       const key = `binding-request:${ctx.principalId}:${input.requestId}`;
       const prior = await this.mutex.run(() => {
+        requireThat(
+          !this.state.get(failedInitializationTombstoneKey),
+          "conflict",
+          "Workspace initialization was permanently reclaimed",
+        );
         authorizeBinding();
         const row = this.state.get<{ digest: string; binding: D.WorkspaceBinding }>(key);
         if (row)
@@ -270,6 +480,11 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
       }
       return this.mutex.run(() =>
         this.state.transaction(() => {
+          requireThat(
+            !this.state.get(failedInitializationTombstoneKey),
+            "conflict",
+            "Workspace initialization was permanently reclaimed",
+          );
           authorizeBinding();
           const repeated = this.state.get<{ digest: string; binding: D.WorkspaceBinding }>(key);
           if (repeated) {
@@ -360,25 +575,23 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
     action = "workspace.read",
   ): Promise<AuthorityRecord> {
     const record = await this.mutex.run(() => {
-      authorize(this.state, ctx, workspaceId, action);
+      const current = authorize(this.state, ctx, workspaceId, action);
       requireThat(
         !this.state.get("child") && this.env.WORKSPACES.idFromName(workspaceId).equals(this.ctx.id),
         "unauthorized",
         "Only the workspace authority accepts this operation",
       );
-      const record = this.state.get<AuthorityRecord>("authority");
-      requireThat(
-        record,
-        "not_found",
-        "Workspace binding has not been initialized by ControlPlane",
-      );
-      requireThat(record.workspaceId === workspaceId, "unauthorized", "Workspace mismatch");
-      return record;
+      return current;
     });
-    if (action === "workspace.write") await this.#maintain(ctx);
+    if (action === "workspace.write") await this.#maintain(ctx, workspaceId);
     return record;
   }
   current(): AuthorityRecord {
+    requireThat(
+      !this.state.get(failedInitializationTombstoneKey),
+      "conflict",
+      "Workspace initialization was permanently reclaimed",
+    );
     const record = this.state.get<AuthorityRecord>("authority");
     requireThat(record, "not_found", "Workspace not initialized");
     return record;
@@ -454,7 +667,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
         return existing;
       });
       if (prior) return prior;
-      await this.#storage.refresh(ctx);
+      await this[workspaceRefreshStorage](ctx);
       return this.mutex.run(() =>
         this.state.transaction(() => {
           authorize(this.state, ctx, input.ownerId, "workspace.write");
@@ -491,6 +704,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
         }),
       );
     }, ctx.requestId);
+  }
+  protected async [workspaceRefreshStorage](ctx: D.AuthContext): Promise<void> {
+    await this.#storage.refresh(ctx);
   }
   settleCapacity(
     ctx: D.AuthContext,
@@ -1072,6 +1288,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
         );
         await this.mutex.run(() =>
           this.state.transaction(() => {
+            authorize(this.state, ctx, input.workspaceId, "workspace.write");
             const current = this.state.get<AllocationRecord>(`allocation:${input.allocationId}`);
             requireThat(
               current?.state.tombstoneId === input.tombstoneId && !current.referenced,
@@ -1416,7 +1633,8 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
       if (authority.binding.config.kind === "local") {
         const response = await this.localUploads.begin(ctx, input);
         if (response.status === 201) {
-          await this.mutex.run(() =>
+          await this.mutex.run(() => {
+            authorize(this.state, ctx, input.path.workspaceId, "workspace.write");
             this.state.put(
               dueKey(response.body.expiresAt + 60_000, "local-upload", response.body.uploadId),
               {
@@ -1424,8 +1642,8 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
                 at: response.body.expiresAt + 60_000,
                 id: response.body.uploadId,
               } satisfies DueRecord,
-            ),
-          );
+            );
+          });
           await this.#armDue(response.body.expiresAt + 60_000);
         }
         return response;
@@ -1505,9 +1723,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
           admissionSlots: 0,
         }),
       );
-      await this.mutex.run(() =>
-        this.state.put(`install-capacity:${capacity.reservationId}`, installCapacity.reservationId),
-      );
+      await this.mutex.run(() => {
+        authorize(this.state, ctx, input.path.workspaceId, "workspace.write");
+        this.state.put(`install-capacity:${capacity.reservationId}`, installCapacity.reservationId);
+      });
       const targetReservation = this.state.get<D.TargetReservation>(
         `reservation:${input.body.lease.leaseId}`,
       );
@@ -2546,7 +2765,11 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
     }
   }
   exportData(ctx: D.AuthContext, input: D.ExportRequest): Promise<D.Outcome<D.ExportDescriptor>> {
-    return outcome(() => this.#exports.create(ctx, input), ctx.requestId);
+    return outcome(async () => {
+      const workspaceId = this.current().workspaceId;
+      await this.authority(ctx, workspaceId, input.action);
+      return this.#exports.create(ctx, input);
+    }, ctx.requestId);
   }
   async captureArtifacts(
     ctx: D.AuthContext,
@@ -3177,8 +3400,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceObje
     );
     if (next !== undefined) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, next));
   }
-  async #maintain(ctx: D.AuthContext): Promise<void> {
+  async #maintain(ctx: D.AuthContext, workspaceId: string): Promise<void> {
     const candidate = await this.mutex.run(() => {
+      authorize(this.state, ctx, workspaceId, "workspace.write");
       const after = this.state.get<string>("gc-cursor") ?? "";
       const rows = this.state.page<AllocationRecord>(
         "allocation:",

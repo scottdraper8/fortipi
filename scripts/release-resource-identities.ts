@@ -364,6 +364,7 @@ export async function runSelectionResourceSetup(input: {
   roles: ReleaseCaller;
   persisted?: { agentId?: string | undefined; workspaceId?: string | undefined };
   onStage?: (stage: "create-agent" | "create-workspace") => Promise<void>;
+  onAgentAuthenticated?: (snapshot: { agentId: string; model: ReviewedModel }) => Promise<void>;
   persist: (snapshot: {
     agentId: string;
     workspaceId: string;
@@ -378,6 +379,7 @@ export async function runSelectionResourceSetup(input: {
   const agent = await replay(input.roles, "createAgent", body, "agentId", input.persisted?.agentId);
   await authenticateAgent(input.roles, agent.id, input.model);
   effects.push("authenticate-agent");
+  await input.onAgentAuthenticated?.({ agentId: agent.id, model: modelOf(input.model) });
   await input.onStage?.("create-workspace");
   const workspaceBody = releaseWorkspaceCreateBody(input.candidateSha256, "workspace");
   effects.push("create-selection-workspace", "replay-selection-workspace");

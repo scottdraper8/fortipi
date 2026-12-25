@@ -30,7 +30,10 @@ import {
   assertOperatorConfirmedFreePlan,
   type OperatorConfirmedFreePlan,
 } from "./operator-free-plan.ts";
-import { releaseOperationConfirmation } from "./release-operation-confirmation.ts";
+import {
+  postCutoverRecoveryDescriptorConfirmation,
+  releaseOperationConfirmation,
+} from "./release-operation-confirmation.ts";
 
 export { canonicalJson };
 export const REPOSITORY = "scottdraper8/fortipi";
@@ -821,8 +824,15 @@ export function githubRequest(
   transport: typeof fetch = fetch,
 ): BoundedGitHubRequest {
   let count = 0;
+  const permitted = () =>
+    assert.notEqual(
+      process.env.FORTIPI_FORBID_GITHUB_REQUESTS,
+      "true",
+      "GitHub requests are forbidden in this credential stage",
+    );
   const request: BoundedGitHubRequest = Object.assign(
     async (path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: unknown) => {
+      permitted();
       assert.ok(
         path.startsWith(`/repos/${REPOSITORY}`) && !path.includes("..") && ++count <= 256,
         "GitHub request boundary",
@@ -849,6 +859,7 @@ export function githubRequest(
         artifact: ArtifactReference,
         bounds: Readonly<Record<string, number>>,
       ) => {
+        permitted();
         const artifactId = integer(artifact.artifactId);
         const expectedDigest = artifact.artifactDigest;
         assert.match(expectedDigest, /^sha256:[a-f0-9]{64}$/);
@@ -891,6 +902,7 @@ export function githubRequest(
         }
       },
       verifyArtifact: async (artifact: ArtifactReference, member?: string) => {
+        permitted();
         integer(artifact.artifactId);
         const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
         if (token) headers.Authorization = `Bearer ${token}`;
@@ -1917,7 +1929,18 @@ export async function dispatchEnvironment(): Promise<void> {
   assert.match(string(process.env.RELEASE_VERSION), versionPattern);
   assert.match(string(process.env.RELEASE_SCOPE), /^[a-z0-9][a-z0-9._-]*$/);
   const operation = string(process.env.OPERATION);
-  assert.ok(["candidate", "publish", "deploy", "verify"].includes(operation));
+  assert.ok(["candidate", "publish", "deploy", "recover", "verify"].includes(operation));
+  let recovery: { runId: number; runAttempt: number; failedCandidateSha256: string } | undefined;
+  if (operation === "recover") {
+    const descriptor = JSON.parse(string(process.env.FORTIPI_POST_CUTOVER_RECOVERY, 60_000));
+    recovery = postCutoverRecoveryDescriptorConfirmation(descriptor);
+  } else {
+    assert.equal(
+      process.env.FORTIPI_POST_CUTOVER_RECOVERY ?? "{}",
+      "{}",
+      "Recovery authority is valid only for recover dispatch",
+    );
+  }
   assert.equal(
     process.env.CONFIRM,
     releaseOperationConfirmation(
@@ -1925,6 +1948,7 @@ export async function dispatchEnvironment(): Promise<void> {
       `v${process.env.RELEASE_VERSION}`,
       source,
       string(process.env.RELEASE_SCOPE),
+      recovery,
     ),
   );
   if (operation !== "candidate")

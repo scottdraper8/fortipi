@@ -78,6 +78,19 @@ export interface WorkspaceBindingApplication {
   /** Required iff config.kind is local, with exactly matching executorId; authority validates it. */
   executor?: { executorId: string; generation: number };
 }
+export type FailedWorkspaceReclaimAuthority = T.FailedWorkspaceReclaimAuthority;
+export interface WorkspaceReclaimReceipt {
+  authorityDigest: string;
+  reclaimRequestId: string;
+  principalId: string;
+  workspaceId: string;
+  requestKey: string;
+  createRequestDigest: string;
+  applicationDigest: string;
+  priorState: "absent" | "applied-empty";
+  tombstoneId: string;
+  persisted: true;
+}
 export interface RecoveryContext {
   kind: "control-recovery";
   deploymentId: string;

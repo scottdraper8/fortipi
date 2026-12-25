@@ -4,6 +4,11 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { repository } from "./build-workspaces.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
+import type {
+  PostCutoverRecoveryDraft,
+  PostCutoverRecoveryReceipt,
+} from "./post-cutover-deploy-recovery.ts";
+import { assertPostCutoverRecoveryControl } from "./post-cutover-recovery-evidence.ts";
 import {
   type ArtifactReference,
   assertCandidate,
@@ -82,6 +87,7 @@ export interface DevicePhaseMetadata {
   bReference?: ArtifactReference;
   custody?: { reference: ArtifactReference; record: FileRecord };
   cutover?: CutoverReceipt;
+  recovery?: PostCutoverRecoveryDraft | PostCutoverRecoveryReceipt;
 }
 export interface DevicePhaseReadInput {
   loaded: LoadedDeviceCandidate;
@@ -302,9 +308,13 @@ async function observedRun(
   state: "in_progress" | "completed",
   conclusions: readonly ("success" | "failure" | "cancelled")[] = ["success"],
   requireFresh = true,
+  includeLatestRun = true,
 ) {
   let conclusion: string | null = null;
-  for (const suffix of ["", `/attempts/${producer.runAttempt}`]) {
+  const suffixes = includeLatestRun
+    ? ["", `/attempts/${producer.runAttempt}`]
+    : [`/attempts/${producer.runAttempt}`];
+  for (const suffix of suffixes) {
     const value = object(await request(`${base}/actions/runs/${producer.runId}${suffix}`));
     assert.equal(value.id, producer.runId);
     assert.equal(value.run_attempt, producer.runAttempt, "Superseded device attempt");
@@ -456,7 +466,11 @@ export async function authorizeCurrentDeviceJob(
     assert.equal(context.workflowRef, `${REPOSITORY}/${workflowPath}@refs/heads/main`);
     assert.equal(context.runnerEnvironment, "github-hosted");
     assert.equal(context.runnerOs, "Linux");
-    assert.ok(context.operation === "deploy" || context.operation === "verify");
+    assert.ok(
+      context.operation === "deploy" ||
+        context.operation === "verify" ||
+        context.operation === "recover",
+    );
     string(context.runnerName);
     const workflow = await source(loaded, request);
     const producer: Producer = {
@@ -753,13 +767,26 @@ async function completed(
   if (bound.context.mode === "current") {
     closed(bound.context, ["mode", "current"]);
     assert.equal(bound.reference.runId, bound.context.current.runId);
-    assert.equal(bound.reference.runAttempt, bound.context.current.runAttempt);
-    producer = (
-      await authorizeCurrentDeviceJob(
-        { loaded: bound.loaded, context: bound.context.current },
+    assert.ok(bound.reference.runAttempt <= bound.context.current.runAttempt);
+    const current = await authorizeCurrentDeviceJob(
+      { loaded: bound.loaded, context: bound.context.current },
+      request,
+    );
+    producer = {
+      ...current.producer,
+      runAttempt: bound.reference.runAttempt,
+    };
+    if (producer.runAttempt !== current.producer.runAttempt)
+      await observedRun(
         request,
-      )
-    ).producer;
+        producer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
   } else {
     closed(bound.context, ["mode"]);
     assert.equal(bound.context.mode, "historical");
@@ -770,20 +797,31 @@ async function completed(
       runId: bound.reference.runId,
       runAttempt: bound.reference.runAttempt,
     };
+    await run(bound.loaded, request, producer, "completed");
   }
-  await run(
-    bound.loaded,
-    request,
-    producer,
-    bound.context.mode === "current" ? "in_progress" : "completed",
-  );
   const observed = await job(request, producer, jobs[bound.phase], "completed");
   assert.equal(observed.sourceCommit, bound.loaded.candidate.sourceCommit);
   let previousEnd = 0;
   for (const phase of priorPhases(bound)) {
     const ref = bound.expectedLinks[phase];
     assert.ok(ref);
-    const prior = await job(request, producer, jobs[phase], "completed");
+    const priorProducer: Producer = {
+      ...producer,
+      runId: ref.runId,
+      runAttempt: ref.runAttempt,
+    };
+    if (priorProducer.runAttempt !== producer.runAttempt)
+      await observedRun(
+        request,
+        priorProducer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
+    const prior = await job(request, priorProducer, jobs[phase], "completed");
     assert.equal(prior.sourceCommit, bound.loaded.candidate.sourceCommit);
     assert.ok(prior.completedAt);
     assert.ok(time(prior.startedAt) >= previousEnd);
@@ -796,7 +834,7 @@ async function completed(
       bound.loaded,
       ref,
       request,
-      { producer, job: priorJob, checkedAt: new Date().toISOString() },
+      { producer: priorProducer, job: priorJob, checkedAt: new Date().toISOString() },
       artifactPrefix[phase],
       (selectedPhaseFiles({ ...bound, phase }).length + 1) * maximum + 65_536,
     );
@@ -824,12 +862,23 @@ async function recheck(
   request: GitHubRequest,
 ) {
   await privilegedCheckout(bound.loaded.candidate);
-  await run(
-    bound.loaded,
-    request,
-    observed.producer,
-    bound.context.mode === "current" ? "in_progress" : "completed",
-  );
+  if (bound.context.mode === "current") {
+    if (observed.producer.runAttempt !== bound.context.current.runAttempt)
+      await observedRun(
+        request,
+        observed.producer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
+    await authorizeCurrentDeviceJob(
+      { loaded: bound.loaded, context: bound.context.current },
+      request,
+    );
+  } else await run(bound.loaded, request, observed.producer, "completed");
   await trustedMain(bound.loaded.candidate, request);
   assert.ok(observed.job.completedAt);
   freshness(observed.job.completedAt, 6);
@@ -891,21 +940,38 @@ function metadata(
   const links = bound.expectedLinks;
   const allowedLinks = priorPhases(bound);
   const custody = bound.phase === "initial" && value.custody !== undefined;
-  const cutover = bound.phase === "initial";
+  const control = bound.phase === "initial";
   closed(value, [
     ...common,
     ...allowedLinks.map((name) => `${name}Reference`),
     ...(custody ? ["custody"] : []),
-    ...(cutover ? ["cutover"] : []),
+    ...(control && value.recovery === undefined ? ["cutover"] : []),
+    ...(control && value.recovery !== undefined ? ["recovery"] : []),
   ]);
-  if (cutover)
-    assertCutoverReceipt(value.cutover, {
-      sourceCommit: bound.loaded.candidate.sourceCommit,
-      candidateSha256: bound.loaded.hash,
-      scope: bound.loaded.candidate.scope,
-      workerName: string(bound.deployment.workerName),
-      backend: bound.deployment.backend,
-    });
+  if (control) {
+    assert.notEqual(Boolean(value.cutover), Boolean(value.recovery));
+    if (value.recovery !== undefined) {
+      assertPostCutoverRecoveryControl(value.recovery, {
+        sourceCommit: bound.loaded.candidate.sourceCommit,
+        candidateSha256: bound.loaded.hash,
+        scope: bound.loaded.candidate.scope,
+        workerName: string(bound.deployment.workerName),
+        backend: bound.deployment.backend,
+        runId: integer(object(value.producer).runId),
+        maximumRunAttempt: integer(object(value.producer).runAttempt),
+        terminal: true,
+      });
+      assert.equal(value.cutover, undefined);
+    } else {
+      assertCutoverReceipt(value.cutover, {
+        sourceCommit: bound.loaded.candidate.sourceCommit,
+        candidateSha256: bound.loaded.hash,
+        scope: bound.loaded.candidate.scope,
+        workerName: string(bound.deployment.workerName),
+        backend: bound.deployment.backend,
+      });
+    }
+  }
   assert.equal(value.schemaVersion, 1);
   assert.equal(value.phase, bound.phase);
   assert.ok(value.mode === "perform" || value.mode === "verify-existing");
@@ -985,13 +1051,13 @@ export async function readDevicePhaseArtifact(
     for (const linked of Object.values(bound.expectedLinks)) {
       reference(linked, bound.loaded.hash);
       assert.equal(linked.runId, bound.reference.runId);
-      assert.equal(linked.runAttempt, bound.reference.runAttempt);
+      assert.ok(linked.runAttempt <= bound.reference.runAttempt);
       assert.notEqual(linked.artifactId, bound.reference.artifactId);
     }
     if (bound.context.mode === "current")
       assert.equal(
         bound.mode,
-        bound.context.current.operation === "deploy" ? "perform" : "verify-existing",
+        bound.context.current.operation === "verify" ? "verify-existing" : "perform",
       );
     assertDeployment(bound.deployment);
     assert.equal(bound.deployment.sourceCommit, bound.loaded.candidate.sourceCommit);
@@ -1119,7 +1185,8 @@ export async function readDeviceCustodyArtifact(
 }
 
 /** Failed/cancelled initial jobs can convey cleanup ownership only. A missing,
- * skipped or unfinished initial job remains unavailable. No historical mode. */
+ * skipped or unfinished initial job remains unavailable. Cleanup reruns may
+ * authenticate the latest ownership artifact from an earlier run attempt. */
 export async function readDeviceOwnershipArtifact(
   input: {
     loaded: LoadedDeviceCandidate;
@@ -1135,14 +1202,30 @@ export async function readDeviceOwnershipArtifact(
     reference(bound.reference, bound.loaded.hash);
     assert.equal(bound.context.job, "cleanup");
     assert.equal(bound.reference.runId, bound.context.runId);
-    assert.equal(bound.reference.runAttempt, bound.context.runAttempt);
+    assert.ok(bound.reference.runAttempt <= bound.context.runAttempt);
     const current = await authorizeCurrentDeviceJob(bound, request);
-    const original = await ownershipJob(request, current.producer);
+    const originalProducer: Producer = {
+      ...current.producer,
+      runId: bound.reference.runId,
+      runAttempt: bound.reference.runAttempt,
+    };
+    if (originalProducer.runAttempt !== current.producer.runAttempt)
+      await observedRun(
+        request,
+        originalProducer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
+    const original = await ownershipJob(request, originalProducer);
     assert.equal(original.sourceCommit, bound.loaded.candidate.sourceCommit);
     assert.ok(original.completedAt);
     assert.ok(time(original.completedAt) <= time(current.job.startedAt));
     const { sourceCommit: _source, conclusion, ...job } = original;
-    const observed = { producer: current.producer, job, checkedAt: new Date().toISOString() };
+    const observed = { producer: originalProducer, job, checkedAt: new Date().toISOString() };
     const saved = await savedArtifact(
       bound.loaded,
       bound.reference,
@@ -1226,13 +1309,34 @@ export async function readSelectionOwnershipArtifacts(
     closed(bound, ["loaded", "context", "ownership", "custody"]);
     loadedCandidate(bound.loaded);
     assert.ok(bound.context.job === "cleanup" || bound.context.job === "operate");
+    reference(bound.ownership, bound.loaded.hash);
+    reference(bound.custody, bound.loaded.hash);
+    assert.equal(bound.ownership.runId, bound.context.runId);
+    assert.equal(bound.custody.runId, bound.context.runId);
+    assert.equal(bound.ownership.runAttempt, bound.custody.runAttempt);
+    assert.ok(bound.ownership.runAttempt <= bound.context.runAttempt);
     const current = await authorizeCurrentDeviceJob(bound, request);
-    const original = await ownershipJob(request, current.producer);
+    const originalProducer: Producer = {
+      ...current.producer,
+      runAttempt: bound.ownership.runAttempt,
+    };
+    if (originalProducer.runAttempt !== current.producer.runAttempt)
+      await observedRun(
+        request,
+        originalProducer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
+    const original = await ownershipJob(request, originalProducer);
     assert.equal(original.sourceCommit, bound.loaded.candidate.sourceCommit);
     assert.ok(original.completedAt && time(original.completedAt) <= time(current.job.startedAt));
     const { sourceCommit: _source, conclusion, ...publicJob } = original;
     const observed = {
-      producer: current.producer,
+      producer: originalProducer,
       job: publicJob,
       checkedAt: new Date().toISOString(),
     };
@@ -1242,9 +1346,6 @@ export async function readSelectionOwnershipArtifacts(
       ["custody", "selection-custody", "selection-custody.json"],
     ] as const) {
       const ref = bound[key];
-      reference(ref, bound.loaded.hash);
-      assert.equal(ref.runId, bound.context.runId);
-      assert.equal(ref.runAttempt, bound.context.runAttempt);
       await savedArtifact(bound.loaded, ref, request, observed, prefix, maximum + 65536);
       const members = await memberSet(ref, { [member]: maximum }, member, request);
       await privilegedCheckout(bound.loaded.candidate);
@@ -1269,7 +1370,8 @@ export async function readSelectionOwnershipArtifacts(
     }
     assert.notEqual(bound.ownership.artifactId, bound.custody.artifactId);
     freshness(original.completedAt, 6);
-    return immutable({ ownership: selected.ownership!, custody: selected.custody!, conclusion });
+    assert.ok(selected.ownership && selected.custody);
+    return immutable({ ownership: selected.ownership, custody: selected.custody, conclusion });
   } catch {
     throw new Error(reason);
   }
@@ -1292,13 +1394,28 @@ export async function readSelectionCleanupArtifact(
     const current = await authorizeCurrentDeviceJob(bound, request);
     reference(bound.reference, bound.loaded.hash);
     assert.equal(bound.reference.runId, bound.context.runId);
-    assert.equal(bound.reference.runAttempt, bound.context.runAttempt);
-    const selected = await job(request, current.producer, jobs.cleanup, "completed");
+    assert.ok(bound.reference.runAttempt <= bound.context.runAttempt);
+    const cleanupProducer: Producer = {
+      ...current.producer,
+      runAttempt: bound.reference.runAttempt,
+    };
+    if (cleanupProducer.runAttempt !== current.producer.runAttempt)
+      await observedRun(
+        request,
+        cleanupProducer,
+        bound.loaded.candidate.sourceCommit,
+        workflowPath,
+        "completed",
+        ["success", "failure", "cancelled"],
+        true,
+        false,
+      );
+    const selected = await job(request, cleanupProducer, jobs.cleanup, "completed");
     const { sourceCommit: _source, ...publicJob } = selected;
     assert.equal(selected.sourceCommit, bound.loaded.candidate.sourceCommit);
     assert.ok(selected.completedAt && time(selected.completedAt) <= time(current.job.startedAt));
     const observed = {
-      producer: current.producer,
+      producer: cleanupProducer,
       job: publicJob,
       checkedAt: new Date().toISOString(),
     };
@@ -1318,6 +1435,7 @@ export async function readSelectionCleanupArtifact(
     );
     await privilegedCheckout(bound.loaded.candidate);
     await trustedMain(bound.loaded.candidate, request);
+    await run(bound.loaded, request, current.producer, "in_progress");
     await savedArtifact(
       bound.loaded,
       bound.reference,

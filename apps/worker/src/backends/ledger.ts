@@ -247,12 +247,13 @@ export class ExecutionLedger {
           admissionSlots: 0,
         }),
       );
-      await this.owner.mutex.run(() =>
+      await this.owner.mutex.run(() => {
+        authorize(this.owner.state, ctx, request.workspaceId, "workspace.write");
         this.owner.state.put(
           `install-capacity:${capacity.reservationId}`,
           installCapacity.reservationId,
-        ),
-      );
+        );
+      });
       await new WorkspaceStorage(this.owner).reserveCollection(
         ctx,
         request.identity.executionId,
@@ -1016,10 +1017,9 @@ export class ExecutionLedger {
     );
     await this.owner.mutex.run(() =>
       this.owner.state.transaction(() => {
-        const row = this.owner.state.get<RecordEntry>(`execution:${observed.identity.executionId}`);
+        const row = this.row(ctx, observed.identity);
         requireThat(
-          row &&
-            same(row.allocation, allocation) &&
+          same(row.allocation, allocation) &&
             row.observationKey === observed.proof &&
             row.prepared.request.identity.assignmentDigest === observed.identity.assignmentDigest &&
             row.state !== "prepared",
@@ -1034,7 +1034,6 @@ export class ExecutionLedger {
             "invalid_request",
             "Exact native SDK acknowledgment required",
           );
-          this.row(ctx, observed.identity);
           validateLease(this.owner.state, this.owner.current(), observed.identity.lease, ctx);
           new WorkspaceStorage(this.owner).acknowledgeHost(row.nativeContext, observed.runtimeId);
           requireThat(
