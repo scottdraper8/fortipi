@@ -1242,10 +1242,15 @@ async function controlled() {
     assert.equal(integratedDownloads, 4);
     assert.equal(copiedRecords.length, 2);
     for (const path of copiedRecords) assert.equal((await lstat(path)).mode & 0o777, 0o600);
-    assert.equal(privateRecords.length, 2);
-    for (const path of privateRecords) {
+    assert.equal(
+      privateRecords.length,
+      0,
+      "Application verification cannot invoke the provider reader",
+    );
+    for (const name of ["application-before.json", "application-after.json"]) {
+      const path = resolve(verifyCheckpointDirectory, name);
       assert.ok(!copiedRecords.includes(path));
-      await assert.rejects(lstat(path), { code: "ENOENT" });
+      assert.equal((await lstat(path)).mode & 0o777, 0o600);
     }
     assert.deepEqual(await inventory(originalDirectory), originalFiles);
     const verifiedLink = object(await readJson(verified.recoveryFactsPath));
