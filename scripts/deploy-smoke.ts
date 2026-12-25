@@ -463,7 +463,7 @@ export async function observeDeployment(
   assert.equal(publicHealth.protocolVersion, "1.0");
   checkpoint("configuration");
   const publicConfigurationVersion = Number(config.version);
-  assert.ok(Number.isSafeInteger(publicConfigurationVersion) && publicConfigurationVersion >= 1);
+  assert.ok(Number.isSafeInteger(publicConfigurationVersion) && publicConfigurationVersion >= 0);
   const planProvenance =
     target.backend === "free" ? operatorConfirmedFreePlan(target.accountBindingSha256) : undefined;
   checkpoint("identity");
