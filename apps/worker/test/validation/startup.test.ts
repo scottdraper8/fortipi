@@ -101,7 +101,7 @@ execution.compile(custom.toolContextParameters);
 compiled += 2;
 new Ajv2020({ strict: false }).compile(custom.treeParameters);
 compiled += 1;
-if (compiled !== 232) throw new Error("Invalid startup control count: " + compiled);
+if (compiled !== 235) throw new Error("Invalid startup control count: " + compiled);
 `;
   const measure = async (control: boolean): Promise<number> => {
     const script = `const start = performance.now(); await import(${JSON.stringify(
