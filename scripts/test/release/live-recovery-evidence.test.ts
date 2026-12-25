@@ -69,7 +69,7 @@ const v1 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const other = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const d0 = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 const d1 = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
-const admin = "synthetic-application-only";
+const admin = "synthetic-application-only-credential";
 let root: string;
 let prepared: string;
 let manifestPath: string;
