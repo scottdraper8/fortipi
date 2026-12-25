@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { writeSync } from "node:fs";
 import { chmod, copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { mock, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type {
@@ -62,6 +62,16 @@ import {
   httpFixture,
   temporary,
 } from "./fixtures.ts";
+
+// The outer fixture prepares local candidate bytes before it enters explicit workflow frames.
+const hostedWorkflow = process.env.GITHUB_ACTIONS;
+before(() => {
+  delete process.env.GITHUB_ACTIONS;
+});
+after(() => {
+  if (hostedWorkflow === undefined) delete process.env.GITHUB_ACTIONS;
+  else process.env.GITHUB_ACTIONS = hostedWorkflow;
+});
 
 const v0 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const v1 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
