@@ -3,22 +3,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { writeSync } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  cp,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { mock, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { extract } from "tar";
 import type {
   ApplicationRecoveryAfter,
   ApplicationRecoveryBefore,
@@ -32,7 +21,13 @@ import {
   recoverProvider,
 } from "../../platform-recovery.ts";
 import * as prepare from "../../prepare-release.ts";
-import { childEnvironment, execute, generateSbom, stageAndPack } from "../../prepare-release.ts";
+import {
+  childEnvironment,
+  execute,
+  generateSbom,
+  installCandidate,
+  stageAndPack,
+} from "../../prepare-release.ts";
 import {
   type LiveRecoveryAwait,
   type LiveRecoveryInvocation,
@@ -521,31 +516,9 @@ async function controlled() {
     const performedProvider = await recoverProvider({ ...f.input, mode: "perform" }, f.ports);
     const c = retainedCandidate;
     observePhase("consumer");
-    const consumer = resolve(root, "consumer");
-    const packageRoots = new Map<string, string>();
-    await settlePreparation(
-      c.packages.map(async (pkg) => {
-        const packageRoot = resolve(consumer, "node_modules", pkg.name);
-        packageRoots.set(pkg.sourceName, packageRoot);
-        await mkdir(packageRoot, { recursive: true });
-        await extract({
-          file: resolve(dirname(manifestPath), pkg.tarball),
-          cwd: packageRoot,
-          strip: 1,
-        });
-      }),
-    );
-    const cliRoot = packageRoots.get("fortipi-cli");
-    assert.ok(cliRoot);
-    async function protect(path: string): Promise<void> {
-      const stat = await lstat(path);
-      assert.ok(!stat.isSymbolicLink());
-      if (stat.isDirectory()) {
-        for (const name of await readdir(path)) await protect(resolve(path, name));
-        await chmod(path, 0o555);
-      } else await chmod(path, stat.mode & 0o111 ? 0o555 : 0o444);
-    }
-    await protect(resolve(consumer, "node_modules"));
+    const installedFixture = await installCandidate(manifestPath, resolve(root, "installed"));
+    const consumer = installedFixture.consumer;
+    const cliRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-cli`);
     observePhase("setup");
     const installedWranglerUrl = pathToFileURL(resolve(cliRoot, "dist/wrangler.js"));
     observePhase("setup-wrangler-import");
