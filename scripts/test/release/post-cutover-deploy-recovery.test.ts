@@ -555,6 +555,26 @@ test("release dispatch accepts exact recover authority and confirmation", async 
       "sha256:a68e30aee419d9a4ebd0d0f7c3122690b642a5c283eb3b09a7fb710161445546",
     ),
   };
+  const descriptorJson = canonicalJson(descriptor);
+  assert.ok(descriptorJson.length > 1024 && descriptorJson.length < 4096);
+  const descriptorDirectory = await mkdtemp(resolve(tmpdir(), "fortipi-recovery-descriptor-"));
+  try {
+    const descriptorPath = resolve(descriptorDirectory, "recovery.json");
+    await promisify(execFile)(
+      process.execPath,
+      ["scripts/post-cutover-deploy-recovery.ts", "descriptor", "--out", descriptorPath],
+      {
+        cwd: repository,
+        env: {
+          ...process.env,
+          FORTIPI_POST_CUTOVER_RECOVERY: descriptorJson,
+        },
+      },
+    );
+    assert.deepEqual(JSON.parse(await readFile(descriptorPath, "utf8")), descriptor);
+  } finally {
+    await rm(descriptorDirectory, { recursive: true, force: true });
+  }
   const confirmation = postCutoverRecoveryConfirmation("v0.1.0", sourceCommit, "fortipi", {
     runId: 51269222042,
     runAttempt: 1,
