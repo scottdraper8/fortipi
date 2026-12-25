@@ -511,6 +511,7 @@ export async function observeLiveRecoveryProvider(input: {
   const cli = await canonicalFile(`${input.deploymentPath}.cli.json`);
   const factory = async () => ({
     read,
+    publicTransport: fetch,
     wrangler: await installedWrangler(
       object(await readJson(input.installationPath)),
       loaded.candidate,

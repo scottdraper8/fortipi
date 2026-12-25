@@ -339,6 +339,7 @@ async function fixture(fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
+    publicTransport: server.transport,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -682,6 +683,7 @@ function readonlyFactory(stale = false) {
             };
           return historical.ports.read(path);
         },
+        publicTransport: historical.ports.publicTransport,
       };
       Object.defineProperty(ports, "wrangler", {
         get() {

@@ -273,6 +273,7 @@ export function createExistingApplicationRecoveryCoordinator(
         },
         {
           read: ports.read,
+          publicTransport: ports.publicTransport,
         },
       );
       owns();

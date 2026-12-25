@@ -265,6 +265,7 @@ async function fixture(t: TestContext, fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
+    publicTransport: server.transport,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
