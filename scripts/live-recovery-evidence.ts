@@ -283,7 +283,14 @@ export async function retainedReleaseLedger(
 }
 const maximum = 1_048_576;
 function snapshot<T>(value: T): T {
-  return JSON.parse(canonicalJson(value));
+  const copy: T = JSON.parse(canonicalJson(value));
+  const freeze = (item: unknown): void => {
+    if (!item || typeof item !== "object" || Object.isFrozen(item)) return;
+    Object.values(item).forEach(freeze);
+    Object.freeze(item);
+  };
+  freeze(copy);
+  return copy;
 }
 function within(root: string, path: string) {
   const local = relative(root, path);
@@ -945,14 +952,14 @@ export async function runLiveRecoveryEvidence(
                   });
                   return { ...record, path };
                 };
-                return {
+                return snapshot({
                   status: "lineage-confirmed" as const,
                   operation: verified.operation as never,
                   evidence: verified.evidence as never,
                   current,
                   before: await copy(verified.before, "application-before.json"),
                   after: await copy(verified.after, "application-after.json"),
-                };
+                });
               },
             },
           },
