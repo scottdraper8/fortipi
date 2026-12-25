@@ -522,26 +522,21 @@ async function controlled() {
     const c = retainedCandidate;
     observePhase("consumer");
     const consumer = resolve(root, "consumer");
-    const cliRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-cli`);
-    await mkdir(cliRoot, { recursive: true });
-    const cliPackage = c.packages.find((row) => row.sourceName === "fortipi-cli");
-    assert.ok(cliPackage);
-    const contractPackage = c.packages.find((row) => row.sourceName === "fortipi-contract");
-    assert.ok(contractPackage);
-    const contractRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-contract`);
-    await mkdir(contractRoot, { recursive: true });
-    await settlePreparation([
-      extract({
-        file: resolve(dirname(manifestPath), cliPackage.tarball),
-        cwd: cliRoot,
-        strip: 1,
+    const packageRoots = new Map<string, string>();
+    await settlePreparation(
+      c.packages.map(async (pkg) => {
+        const packageRoot = resolve(consumer, "node_modules", pkg.name);
+        packageRoots.set(pkg.sourceName, packageRoot);
+        await mkdir(packageRoot, { recursive: true });
+        await extract({
+          file: resolve(dirname(manifestPath), pkg.tarball),
+          cwd: packageRoot,
+          strip: 1,
+        });
       }),
-      extract({
-        file: resolve(dirname(manifestPath), contractPackage.tarball),
-        cwd: contractRoot,
-        strip: 1,
-      }),
-    ]);
+    );
+    const cliRoot = packageRoots.get("fortipi-cli");
+    assert.ok(cliRoot);
     async function protect(path: string): Promise<void> {
       const stat = await lstat(path);
       assert.ok(!stat.isSymbolicLink());
@@ -564,6 +559,7 @@ async function controlled() {
     observePhase("setup-installation");
     await saveJson(installationPath, {
       schemaVersion: 1,
+      directory: await realpath(root),
       consumer: await realpath(consumer),
       prepared,
       target,
