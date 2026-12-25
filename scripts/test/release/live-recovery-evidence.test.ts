@@ -122,7 +122,7 @@ async function prepareCandidate() {
   const packed = await stageAndPack(repository, resolve(directory, "packs"), c.scope, c.version);
   observePhase("sbom");
   await generateSbom(repository, directory, c.scope, c.version, packed.runtimeNotices);
-  await mkdir(resolve(directory, "supply-chain"));
+  await mkdir(resolve(directory, "supply-chain"), { recursive: true });
   await copyFile(
     resolve(repository, "dist/supply-chain/inventory.json"),
     resolve(directory, "supply-chain/inventory.json"),
