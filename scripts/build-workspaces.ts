@@ -198,7 +198,8 @@ export async function tests(
   // This suite profiles an owned Wrangler process. Run it without competing
   // source-test children so profiler availability remains an asserted fact.
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
-  // This suite owns provider transition and reconciliation deadlines while staging actual packages.
+  // These suites own provider transition and reconciliation deadlines while staging actual packages.
+  const liveRecovery = join(directory, "scripts/test/release/live-recovery-evidence.test.ts");
   const platformRecovery = join(directory, "scripts/test/release/platform-recovery.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
@@ -223,19 +224,23 @@ export async function tests(
     roots.length === FULL_SOURCE_TEST_ROOTS.length &&
     roots.every((root, index) => root === FULL_SOURCE_TEST_ROOTS[index]);
   const admitted = fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel;
-  const platformRecoveryIndex = fullCorpus ? admitted.indexOf(platformRecovery) : -1;
-  const primary = [
-    ...(platformRecoveryIndex < 0
-      ? [admitted]
-      : [
-          admitted.slice(0, platformRecoveryIndex),
-          [platformRecovery],
-          admitted.slice(platformRecoveryIndex + 1),
-        ]),
-    ...(windowsMetrics
-      ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
-      : []),
-  ];
+  const isolatedDeadlineOwners = fullCorpus
+    ? new Set([liveRecovery, platformRecovery])
+    : new Set<string>();
+  const primary: string[][] = [];
+  let concurrent: string[] = [];
+  for (const path of admitted) {
+    if (isolatedDeadlineOwners.has(path)) {
+      if (concurrent.length > 0) primary.push(concurrent);
+      primary.push([path]);
+      concurrent = [];
+    } else concurrent.push(path);
+  }
+  if (concurrent.length > 0) primary.push(concurrent);
+  if (windowsMetrics)
+    primary.push(
+      ...[...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path]),
+    );
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics
