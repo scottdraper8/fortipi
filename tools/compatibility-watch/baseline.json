@@ -21,19 +21,19 @@
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
       "snapshot": {
-        "commit": "6cdcdb14a92307223ac579c9ccf0f36e0513b801",
+        "commit": "f49b5fc508f04a2397764b2a5e27b3d723f01464",
         "version": null,
         "paths": {
           "src/content/docs/durable-objects/platform": "5d5a22699ca36da54d0ce155beed2c42ea0694132343fd025200570baca778c5",
-          "src/content/partials/durable-objects": "1808623c5dae6b1de06c755c80194a41c28809f85b8392980c4b8d3ca61d9ffa",
+          "src/content/partials/durable-objects": "f1f33ff34f201647d664fd941045435927ddd9300b9acb5770f7c01512eb4e03",
           "src/content/docs/durable-objects/deployments/durable-objects-code-updates.mdx": "41ed62a336bf4421e146934d0e341fe4f5b95d9e769f109cdc092b06e0e3c726",
           "src/content/docs/durable-objects/concepts/durable-object-lifecycle.mdx": "e684ecbd16fa36973dc848fd1635dc5a951434368e0846ff6834c2d277505b71"
         },
-        "sha256": "9035f44511e005b5f2640d9f74d07ccf8a1e984ec74fc5875720b3f7145d0861"
+        "sha256": "1e861f0488fdfd3bbead2f7d1b607949457abf5e38ba9593ea592a8ae889a596"
       },
       "pins": {},
-      "reviewedAt": "2026-12-25T04:38:58.000Z",
-      "reviewNote": "Reviewed cloudflare-docs 49cdf572..6cdcdb14 across the exact Durable Objects policy paths. The sole change states that when a Free account exceeds its daily rows-read or rows-written limit, SQLite-backed Durable Objects cannot start until the 00:00 UTC reset, even for requests that would not access storage. This is provider-wide availability exhaustion, not evidence that an attempted effect was absent. FortiPi already fails closed on unavailable calls, never blindly replays effects, documents daily exhaustion/reset, and keeps conservative bounded Free operations; it cannot claim account-wide row headroom. No capacity increase, deletion semantic or paid-gate change is adopted. SAFE_RETAIN."
+      "reviewedAt": "2026-12-25T19:27:42.049Z",
+      "reviewNote": "Reviewed cloudflare-docs 6cdcdb14..f49b5fc5 across every watched Durable Objects policy path. The sole byte change replaces the expired SQLite billing-start notice with current policy: Workers Paid bills rows read, rows written and stored data after included usage, while Workers Free has separate storage limits and the pricing page remains authoritative. No allowance, rate, row-exhaustion/reset, lifecycle, alarm, code-update, storage interruption, WebSocket or deletion semantics changed in the watched corpus. FortiPi remains on conservative Free defaults, assumes no paid included usage, fails closed on unavailable Durable Objects and retains explicit recovery. SAFE_RETAIN; paid pricing does not grant Free capacity or deployment authority."
     },
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
@@ -120,22 +120,22 @@
     "pi-runtime": {
       "catalogSha256": "6a489505557b2af5ea2a80d92e2a3b8407550c57f6d42c74b760afed9129fa12",
       "snapshot": {
-        "commit": "cd9c7cd4bcb93a318d99a7d6e2ccc9cea3aac6c7",
-        "version": "1.11.0",
+        "commit": "f726715972518ed3e641866229d4c133dc228e38",
+        "version": "1.12.0",
         "paths": {
-          "packages/agent": "1c4d0683a9554e01859123690d47113db3fae4a07ffbf872202928943a480741",
-          "packages/ai": "27bd90c9240e30c16a0f199554218901235e4b2cae9806129a6073f95f5925d6",
-          "packages/chord": "c3332eac0d296155929a865153bac772e710d006557eb0ab8cfdedd41cceadbb",
-          "packages/codemode": "ee0bc9fe9e42a60074428c7283537db6c7d7836a2127156fdd67ca61d745cb28",
-          "packages/durable": "a767af0d537b4a6099900f5781e89acdedb20ccf1b6b4922ce60beb629e49d46",
-          "packages/env": "365f4a4b160b95a46b747361c1a97bbc1f01e33498ebd288c577d8b5f83276f9",
-          "packages/mcp": "c132815932b17195872266e2ac069babdb0d115a9b22d8b2bc7c3e33b665aa32",
-          "packages/schema": "ef01b2207c6af7f45bc6100445613d70ed027b752e0fc6b63ef65493304e5fd3",
-          "packages/telemetry": "3ef860f2bb03b8be482d5629bcd3db8901c474ec764705f3659d5820b00e7f77",
-          "packages/tui": "9b88d4cf9f0071514b02d77e53af6d95dd5d07cf43d2c5953a6cbbe39d8d20f1",
-          "packages/durable/package.json": "46652532a450cd082b75ff60d10dd1adb036d53edc8f9741d70bb01d957fe5a5"
+          "packages/agent": "b198169ab066743f697f15c4392bc35268635aadd265146db4c36e775f4a59ff",
+          "packages/ai": "64a37d76da4801e09f7bc20a2f0cd724f039433a0798a77d39d35df82f6da5e6",
+          "packages/chord": "21e127b55684d84ba449e979b62d730ecc160466c08f9e78f5e2c717f273ee81",
+          "packages/codemode": "3b94b918a6e7ab19ae6d1b1fa9252c2a5721be357d088e4033bf98f21cad0ea6",
+          "packages/durable": "f6f20a133d74cceeab207bd388fd19aaeb260764fc8c07b423983daccd8b8bc4",
+          "packages/env": "332dc3f653ba3ebd7ab17398c826be0458cea2f1cbaf58667618bc5f29f52936",
+          "packages/mcp": "7178fc7349ea3ff824e96d50b72f5c385f6af0f1baf0b72e95f9b020daf4fa88",
+          "packages/schema": "c1e0a1d86e0778d8bc4e9300c0f8383632d6d4db6607c48c906924296122ea71",
+          "packages/telemetry": "25f8fcaa3bfe04d8bfbc9b2cfb41b1d1efdd5c6c38e44a1cc218a3c3f7d81bc5",
+          "packages/tui": "4d267706e90131d46976fc4f266117a3312ea7af6c8cd5c3ade98a374f70e382",
+          "packages/durable/package.json": "e4a8eb15ad726be9952ce5e307f09856316674bb348af74011d2536927b8cbb5"
         },
-        "sha256": "40b28c9762fcb9402c51ae34fb84f997866e5beb8f779160b0136060df2715fd"
+        "sha256": "b78c84267379bbad6a8fba41ce019c32bc8240cece6f563f055da07095b939b7"
       },
       "pins": {
         "apps/worker/package.json#dependencies/@earendil-works/pi-durable": "1.6.0",
@@ -147,8 +147,8 @@
         "packages/fortipi-cli/package.json#dependencies/@earendil-works/pi-ai": "1.6.0",
         "packages/fortipi-tui/package.json#dependencies/@earendil-works/pi-tui": "1.6.0"
       },
-      "reviewedAt": "2026-12-25T04:38:58.000Z",
-      "reviewNote": "Reviewed Pi 9e875e64..cd9c7cd4 across every watched package. Unreleased 1.11.0 source removes Chord's app kit/worker component and exports, tightens plugin cancellation, makes Durable compaction omit maxTokens so provider context sizing avoids repeated high-thinking failures, and adds pi-env staged atomic large writes plus macOS runtime/service fixes. AI changes are comments; MCP changes are tests; agent, codemode, schema, telemetry and TUI bytes are unchanged. FortiPi retains exact Pi/Chord 1.6.0, imports none of the removed Chord surfaces and adopts no new checkpoint, protocol or process behavior. SAFE_RETAIN; adoption requires atomic Pi-family, storage/checkpoint, remote-write, plugin/process and restart qualification."
+      "reviewedAt": "2026-12-25T19:22:37.445Z",
+      "reviewNote": "Reviewed Pi cd9c7cd4..f7267159 across every watched tree. v1.12.0 adds Durable caller classification and up-to-1 MiB nested bash structured output from sanitized spill files without expanding model-visible output, and fixes Chord plugin overlap at node_modules; remaining release changes are version/changelog metadata. Later main changes add Chord protocol v6 principal updates across open links/routes, preserving principal kind/key, accepting updates only from the parent, and leaving in-flight calls and objects on their original principals; TUI and env changes are tests only. FortiPi retains exact Pi/Chord 1.6.0, imports Chord only context/sqlite, installs no built-in Durable shell/coding tools, uses no nested executeTool calls, and adopts no remote-link or principal-update protocol. No reachable security, replay or durability fix requires backport. SAFE_RETAIN; adoption still requires an atomic Pi-family/protocol/storage/replay qualification."
     },
     "wrangler": {
       "catalogSha256": "8b36f09854aec750c5583ed45265df3fa36eb43df39c619705b7d7e09b6c6c3a",
@@ -320,7 +320,7 @@
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
         "currentImpact": "reviewed",
-        "basisReviewedAt": "2026-12-25T04:38:58.000Z",
+        "basisReviewedAt": "2026-12-25T19:22:37.445Z",
         "primaryReferences": [
           {
             "uri": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.6.0.tgz",
@@ -351,7 +351,7 @@
             "sha256": "8e27e6a876eb0b1cc13dcabdd614ba23fafaea6ced81aa695d6d3397e57f0fa5"
           }
         ],
-        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Reviewed through cd9c7cd4: unreleased Durable compaction sizing, pi-env staged writes/macOS service changes, and Chord app/worker removal plus plugin changes are not adopted. Future adoption requires coherent provenance plus process, plugin/restart, provider/model, replay, recovery, cancellation, checkpoint/storage migration, remote-write and deployed-equivalence qualification."
+        "limitation": "Pi/TUI cohort ACK: exact Pi/Chord 1.6.0 and Agents 0.34.0 remain release-bound with the real PiHarness durable loop. Reviewed through f7267159: Durable nested-shell output, Chord plugin discovery and protocol-v6 principal updates are not adopted and do not touch FortiPi's consumed context/sqlite surfaces. Future adoption requires coherent provenance plus protocol, process, provider/model, replay, recovery, cancellation, checkpoint/storage migration and deployed-equivalence qualification."
       },
       "agents-lifecycle": {
         "sourceFactsSha256": "e4dfc243cbb0f2d3947635ebe9ed224116bd4e4c41ab63c6cd89192142c0bb42",
