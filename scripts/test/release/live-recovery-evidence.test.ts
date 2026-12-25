@@ -26,7 +26,11 @@ import type {
 } from "../../../tests/clients/platform-recovery.ts";
 import { repository } from "../../build-workspaces.ts";
 import { observeDeployment, type TargetDescriptor } from "../../deploy-smoke.ts";
-import type { RecoveryInput, RecoveryPorts } from "../../platform-recovery.ts";
+import {
+  type RecoveryInput,
+  type RecoveryPorts,
+  recoverProvider,
+} from "../../platform-recovery.ts";
 import * as prepare from "../../prepare-release.ts";
 import { childEnvironment, execute, generateSbom, stageAndPack } from "../../prepare-release.ts";
 import {
@@ -507,6 +511,14 @@ async function controlled() {
     observePhase("fixture");
     const f = await fixture();
     closeFixture = f.close;
+    await saveJson(resolve(f.evidenceRoot, "prepared-recovery.json"), {
+      schemaVersion: 1,
+      operationId: f.input.operationId,
+      deployment: f.input.before,
+      canary: f.publicBefore,
+      before: f.input.beforeCheckpoint,
+    });
+    const performedProvider = await recoverProvider({ ...f.input, mode: "perform" }, f.ports);
     const c = retainedCandidate;
     observePhase("consumer");
     const consumer = resolve(root, "consumer");
@@ -573,6 +585,14 @@ async function controlled() {
       configSha256: preparedReceipt.configSha256,
     };
     await saveJson(`${deploymentPath}.cli.json`, cli);
+    await saveJson(resolve(f.evidenceRoot, "provider-checkpoint.json"), {
+      schemaVersion: 1,
+      mode: "perform",
+      original: f.input.before,
+      current: performedProvider.current,
+      currentReceipt: { ...cli, workerVersionId: performedProvider.current.workerVersionId },
+      perform: performedProvider,
+    });
     const originalBytes = await readFile(deploymentPath);
     const originalCli = await readFile(`${deploymentPath}.cli.json`);
     const workflow = await readFile(resolve(repository, ".github/workflows/deploy.yml"));
@@ -1052,6 +1072,7 @@ async function controlled() {
       fixture: resolve(repository, "tests/clients/fixtures/local.json"),
       deploymentPath,
       proofsPath,
+      providerDirectory: f.evidenceRoot,
     };
     process.env.GITHUB_JOB = "wrong-job";
     observePhase("guard-frame");
@@ -1183,6 +1204,53 @@ async function controlled() {
     const verifyDeployment = resolve(root, "verify-deployment.json");
     await saveJson(verifyDeployment, link.current);
     await copyFile(result.currentReceiptPath, `${verifyDeployment}.cli.json`);
+    const verifiedProvider = await recoverProvider(
+      {
+        ...f.input,
+        mode: "verify-existing",
+        retainedTransitionSha256: performedProvider.transitionSha256,
+      },
+      f.ports,
+    );
+    const verifyProviderDirectory = resolve(root, "verify-provider");
+    const verifyCheckpointDirectory = resolve(verifyProviderDirectory, "application-recovery");
+    await mkdir(verifyCheckpointDirectory, { recursive: true, mode: 0o700 });
+    const privateRecord = async (name: string) => {
+      const path = resolve(verifyCheckpointDirectory, name);
+      await writeFile(
+        path,
+        await regularBytes(resolve(originalDirectory, "claims/application-recovery", name)),
+        { flag: "wx", mode: 0o600 },
+      );
+      const bytes = await regularBytes(path);
+      return { path, size: bytes.length, mode: 0o600, sha256: sha256(bytes) };
+    };
+    const transition = verifiedProvider.transition;
+    await saveJson(resolve(verifyProviderDirectory, "provider-checkpoint.json"), {
+      schemaVersion: 1,
+      mode: "verify-existing",
+      original: link.current,
+      current: verifiedProvider.current,
+      currentReceipt: await readJson(`${verifyDeployment}.cli.json`),
+      verifyExisting: {
+        operation: {
+          status: "operation-confirmed",
+          before: transition.before,
+          after: transition.after,
+          requestedStrategy: transition.requestedStrategy,
+          strategyReadBack: transition.strategyReadBack,
+          reset: transition.reset,
+          incarnation: transition.incarnation,
+          eviction: transition.eviction,
+          physicalHostLoss: transition.physicalHostLoss,
+          operationEvidenceSha256: verifiedProvider.transitionSha256,
+        },
+        evidence: originalReference,
+        before: await privateRecord("application-before.json"),
+        after: await privateRecord("application-after.json"),
+      },
+    });
+    common.providerDirectory = verifyProviderDirectory;
     process.env.OPERATION = "verify";
     process.env.CONFIRM = `verify ${c.tag} ${sourceCommit} ${c.scope}`;
     const originalFiles = await inventory(originalDirectory);
