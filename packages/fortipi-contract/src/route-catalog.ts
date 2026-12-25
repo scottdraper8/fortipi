@@ -926,6 +926,22 @@ export const routeCatalog = [
       "No capacity allocation or expiry extension on polling; metadata is not durable historical bytes.",
   }),
   route({
+    operationId: "reclaimFailedWorkspaceInitialization",
+    method: "POST",
+    path: `${A}/workspaces/reclaim-failed-initialization`,
+    owner: "control",
+    audience: "admin",
+    action: "workspaces.reclaim-failed-initialization",
+    query: "Empty",
+    body: "FailedWorkspaceReclaimInput",
+    response: "FailedWorkspaceReclaimReceipt",
+    success: [200],
+    errors: writeErrors,
+    noStore: true,
+    description:
+      "One server-pinned failed-release recovery. Observes only the exact historical request, tombstones a proven empty initial Workspace, and permanently refuses replay; never general deletion.",
+  }),
+  route({
     operationId: "mintCredential",
     method: "POST",
     path: `${A}/credentials`,

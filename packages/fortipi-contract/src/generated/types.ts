@@ -61,6 +61,9 @@ export type FortiPiValue =
   | ExecutorPage
   | ExecutorTransferLimits
   | ExportInput
+  | FailedWorkspaceReclaimAuthority
+  | FailedWorkspaceReclaimInput
+  | FailedWorkspaceReclaimReceipt
   | Fence
   | ForkInput
   | Grant
@@ -2878,6 +2881,53 @@ export interface ExportInput {
   resources: ResourceScope;
   maxBytes: number;
 }
+/**
+ * Internal Workspace RPC authority authenticated by a domain-separated HMAC over every exact reclaim field. authorityDigest remains the deployed recovery-input digest.
+ */
+export interface FailedWorkspaceReclaimAuthority {
+  kind: "failed-workspace-reclaim";
+  authorityDigest: Sha256;
+  deploymentId: Id;
+  reclaimRequestId: Id;
+  principalId: Id;
+  workspaceId: Id;
+  requestKey: string;
+  createRequestDigest: Sha256;
+  applicationDigest: Sha256;
+  deadline: Timestamp;
+  authorizationMac: Sha256;
+}
+/**
+ * One incident-pinned failed-release Workspace initialization recovery. The caller supplies immutable historical run, candidate, deployment, and create-request lineage but no principal, request-key, or Workspace authority coordinates.
+ */
+export interface FailedWorkspaceReclaimInput {
+  reclaimRequestId: Id;
+  historicalAuthorityDigest: Sha256;
+  failedCandidateSha256: Sha256;
+  recoveryCandidateSha256: Sha256;
+  recoverySourceSha: Sha256;
+  failedRunId: number;
+  failedRunAttempt: number;
+  controlPlaneDeploymentId: Id;
+  createRequest: WorkspaceBindingCreate;
+}
+export interface WorkspaceBindingCreate {
+  requestId: Id;
+  config: WorkspaceConfig;
+}
+export interface FailedWorkspaceReclaimReceipt {
+  reclaimRequestId: Id;
+  authorityDigest: Sha256;
+  createRequestDigest: Sha256;
+  historicalPrincipalId: Id;
+  requestKey: string;
+  workspaceId?: Id;
+  observation: "absent" | "pending-absent" | "pending-applied" | "published-empty";
+  state: "absent" | "reclaimed";
+  workspaceTombstoneId?: Id;
+  releasedBytes: number;
+  persisted: true;
+}
 export interface ForkInput {
   requestId: Id;
   through: number;
@@ -3202,10 +3252,6 @@ export interface WorkspaceBinding {
   revision: Revision;
   manifestHash: Sha256;
   availability: "available" | "unavailable" | "unknown";
-}
-export interface WorkspaceBindingCreate {
-  requestId: Id;
-  config: WorkspaceConfig;
 }
 export interface WorkspaceBindingPatch {
   requestId: Id;

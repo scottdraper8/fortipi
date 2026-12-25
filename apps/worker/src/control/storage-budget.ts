@@ -13,6 +13,9 @@ interface Allocation {
   sequence: number;
   census: number;
 }
+export interface WorkspaceInitializationAllocation extends Allocation {
+  kind: "workspace";
+}
 export const storageSampleAgeMs = 30000;
 const allocationKind = "storage_allocation";
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -294,6 +297,50 @@ export class StorageBudget {
     this.admit(undefined, row.estimate);
     this.store.put(allocationKind, key, row, `${kind}:${objectId}`);
     return key;
+  }
+  workspaceInitializationAllocation(objectId: string): WorkspaceInitializationAllocation {
+    const row = this.allocation(this.key("workspace", objectId));
+    const expected = 64 * 1024 * 1024;
+    check(
+      this.policy().bounds.workspaceBytes === expected &&
+        record(row) &&
+        closed(row, [
+          "kind",
+          "objectId",
+          "estimate",
+          "pending",
+          "measured",
+          "observedAt",
+          "sequence",
+          "census",
+        ]) &&
+        row.kind === "workspace" &&
+        row.objectId === objectId &&
+        row.estimate === expected &&
+        row.pending === 0 &&
+        natural(row.measured) &&
+        natural(row.observedAt) &&
+        natural(row.sequence) &&
+        natural(row.census) &&
+        this.charge(row) === expected,
+      "conflict",
+      "Workspace allocation is not one exact releasable charge",
+    );
+    return row as WorkspaceInitializationAllocation;
+  }
+  releaseWorkspaceInitialization(
+    objectId: string,
+    expectedAllocation: WorkspaceInitializationAllocation,
+  ): number {
+    const key = this.key("workspace", objectId);
+    const row = this.workspaceInitializationAllocation(objectId);
+    check(
+      json(row) === json(expectedAllocation),
+      "conflict",
+      "Workspace allocation changed during reclaim",
+    );
+    this.store.remove(allocationKind, key);
+    return row.estimate;
   }
   admit(key: string | undefined, bytes: number): void {
     const policy = this.policy();

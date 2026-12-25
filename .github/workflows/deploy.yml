@@ -6,6 +6,7 @@ on:
         type: choice
         options:
           - deploy
+          - recover
           - verify
         required: true
       version:
@@ -36,8 +37,12 @@ on:
         description: For verify, path of retained version receipt (deployment.provider-version.json after recovery)
         type: string
         default: "{}"
+      recovery:
+        description: Exact post-cutover historical authority descriptor; required only for recover
+        type: string
+        default: "{}"
       confirm:
-        description: deploy vVERSION FULL_SHA SCOPE final-v0.1-control-cutover; verify omits the suffix
+        description: deploy uses the cutover suffix; recover uses recover deploy vVERSION NEW_FULL_SHA SCOPE from RUN ATTEMPT OLD_CANDIDATE_SHA256; verify omits both
         type: string
         required: true
 permissions:
@@ -54,12 +59,13 @@ env:
   EXPECTED_TAG: ${{ inputs.expected_tag }}
   SOURCE_SHA: ${{ inputs.commit_sha }}
   FORTIPI_CANDIDATE_REFERENCE: ${{ inputs.candidate }}
+  FORTIPI_POST_CUTOVER_RECOVERY: ${{ inputs.recovery }}
   CONFIRM: ${{ inputs.confirm }}
   FORTIPI_EVIDENCE_FIXTURE: ${{ vars.FORTIPI_EVIDENCE_FIXTURE }}
 jobs:
   proofs:
     if:
-      (inputs.operation == 'deploy' || inputs.operation == 'verify') && github.ref == 'refs/heads/main' &&
+      (inputs.operation == 'deploy' || inputs.operation == 'recover' || inputs.operation == 'verify') && github.ref == 'refs/heads/main' &&
       github.repository == 'scottdraper8/fortipi'
     strategy:
       fail-fast: false
@@ -175,7 +181,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: proof-*-${{ github.run_id }}-*
           path: ${{ runner.temp }}/proofs
       - name: Assemble original proof references
         env:
@@ -192,6 +198,106 @@ jobs:
         run:
           node scripts/live-device-evidence.ts install --candidate "$RUNNER_TEMP/candidate/candidate.json" --target
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
+      - name: Authenticate the current operate job before provider or application credentials enter
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job.json"
+      - name: Save exact token-free post-cutover authority descriptor
+        if: inputs.operation == 'recover'
+        env:
+          FORTIPI_POST_CUTOVER_RECOVERY: ${{ inputs.recovery }}
+        run: node scripts/post-cutover-deploy-recovery.ts descriptor --out "$RUNNER_TEMP/recovery.json"
+      - name: Authenticate failed lineage and persist immutable token-free recovery intent
+        if: inputs.operation == 'recover'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/post-cutover-deploy-recovery.ts preflight --candidate
+          "$RUNNER_TEMP/candidate/candidate.json" --recovery "$RUNNER_TEMP/recovery.json" --target
+          "$RUNNER_TEMP/target.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --out
+          "$RUNNER_TEMP/post-cutover-recovery"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-intent
+        with:
+          name: post-cutover-recovery-intent-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-cutover-recovery/recovery-intent.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded immutable recovery intent reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind intent --artifact-id
+          '${{ steps.recovery-intent.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-intent-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-intent.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-intent.json"
+      - name: Authenticate current v5 custody with Cloudflare-only credentials
+        if: inputs.operation == 'recover'
+        env:
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/post-cutover-deploy-recovery.ts custody --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --cutover
+          "$RUNNER_TEMP/post-cutover-recovery/historical-cutover-receipt.json" --target
+          "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/post-cutover-recovery/pre-deploy-custody.json"
+      - name: Deploy and observe ordinary phase A without application credentials
+        if: inputs.operation == 'recover'
+        env:
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/post-cutover-deploy-recovery.ts phase-a --installation
+          "$RUNNER_TEMP/installation.json" --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json"
+          --custody "$RUNNER_TEMP/post-cutover-recovery/pre-deploy-custody.json" --target
+          "$RUNNER_TEMP/post-cutover-recovery/phase-a-target.json" --out
+          "$RUNNER_TEMP/post-cutover-recovery/phase-a-checkpoint.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-phase-a
+        with:
+          name: post-cutover-recovery-phase-a-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/post-cutover-recovery/pre-deploy-custody.json
+            ${{ runner.temp }}/post-cutover-recovery/phase-a-checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded phase A custody and provider checkpoint reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-a --artifact-id
+          '${{ steps.recovery-phase-a.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-phase-a-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-phase-a.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-a.json"
+      - name: Reclaim only the incident-pinned failed Workspace after phase A
+        if: inputs.operation == 'recover'
+        env:
+          GITHUB_TOKEN: ""
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+        run: node scripts/post-cutover-deploy-recovery.ts reclaim --installation
+          "$RUNNER_TEMP/installation.json" --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --phase-a
+          "$RUNNER_TEMP/post-cutover-recovery/phase-a-checkpoint.json" --target "$RUNNER_TEMP/target.json"
+          --out "$RUNNER_TEMP/post-cutover-recovery/reclaim-checkpoint.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-reclaim
+        with:
+          name: post-cutover-recovery-reclaim-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-cutover-recovery/reclaim-checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded reclaim checkpoint reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind reclaim --artifact-id
+          '${{ steps.recovery-reclaim.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-reclaim-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-reclaim.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-reclaim.json"
       - name: Resolve prior retained CLI receipt for verification
         if: inputs.operation == 'verify'
         env:
@@ -202,26 +308,253 @@ jobs:
         run: |-
           pnpm --dir tools/unstale install --frozen-lockfile
           node tools/unstale/provision-docker.ts
-      - name: Deploy installed bytes or independently observe the existing deployment
+      - name: Deploy selection phase A with provider authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend == 'free'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
-          node scripts/live-selection-evidence.ts operate --installation "$RUNNER_TEMP/installation.json" --out
-          "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory
-          "$RUNNER_TEMP/selection"
-      - name: Provision bounded device roles and public ownership journal
+          node scripts/live-selection-evidence.ts provider --phase a --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM"
+          --directory "$RUNNER_TEMP/selection"
+      - name: Deploy selection phase B with provider authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend == 'free'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run:
+          node scripts/live-selection-evidence.ts provider --phase b --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM"
+          --directory "$RUNNER_TEMP/selection"
+      - name: Exercise selection behavior against authenticated provider checkpoints
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend == 'free'
+        env:
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run:
+          node scripts/live-selection-evidence.ts application --stage application-effects --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Deploy final selection phase with provider authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend == 'free'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run:
+          node scripts/live-selection-evidence.ts provider --phase f --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM"
+          --directory "$RUNNER_TEMP/selection"
+      - name: Finalize selection evidence with application authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend == 'free'
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run: node scripts/live-selection-evidence.ts application --stage finalize --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Deploy non-selection target with provider authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend != 'free'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run:
+          node scripts/live-selection-evidence.ts provider --phase sole --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM"
+          --directory "$RUNNER_TEMP/selection"
+      - name: Authenticate non-selection target behavior with application authority only
+        if: inputs.operation == 'deploy' && fromJSON(inputs.target).backend != 'free'
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run: node scripts/live-selection-evidence.ts application --stage finalize --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Observe retained deployment with provider authority only
+        if: inputs.operation == 'verify'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run:
+          node scripts/live-selection-evidence.ts provider --phase verify --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM"
+          --directory "$RUNNER_TEMP/selection"
+      - name: Verify retained application behavior without provider authority
+        if: inputs.operation == 'verify'
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run: node scripts/live-selection-evidence.ts application --stage verify --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Deploy and authenticate recovery provider phase B
+        if: inputs.operation == 'recover'
+        env:
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/post-cutover-deploy-recovery.ts provider-phase --phase b --installation
+          "$RUNNER_TEMP/installation.json" --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json"
+          --previous "$RUNNER_TEMP/post-cutover-recovery/phase-a-checkpoint.json" --out
+          "$RUNNER_TEMP/post-cutover-recovery/phase-b-checkpoint.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-phase-b
+        with:
+          name: post-cutover-recovery-phase-b-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-cutover-recovery/phase-b-checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded phase B provider checkpoint reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-b --artifact-id
+          '${{ steps.recovery-phase-b.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-phase-b-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-phase-b.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-b.json"
+      - name: Run recovery application selection effects without provider or GitHub authority
+        if: inputs.operation == 'recover'
+        env:
+          GITHUB_TOKEN: ""
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
+        run: node scripts/live-selection-evidence.ts recovery-application --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Persist authenticated application-partial stage marker
+        if: always() && inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts status --directory
+          "$RUNNER_TEMP/post-cutover-recovery" --out
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-status.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.operation == 'recover'
+        id: recovery-application-partial
+        with:
+          name: post-cutover-recovery-application-partial-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/post-cutover-recovery
+            ${{ runner.temp }}/selection/ownership
+            ${{ runner.temp }}/selection/custody
+          if-no-files-found: error
+          retention-days: 30
+      - name: Deploy and authenticate recovery provider phase F
+        if: inputs.operation == 'recover'
+        env:
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/post-cutover-deploy-recovery.ts provider-phase --phase f --installation
+          "$RUNNER_TEMP/installation.json" --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json"
+          --previous "$RUNNER_TEMP/post-cutover-recovery/phase-b-checkpoint.json" --out
+          "$RUNNER_TEMP/post-cutover-recovery/phase-f-checkpoint.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-phase-f
+        with:
+          name: post-cutover-recovery-phase-f-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-cutover-recovery/phase-f-checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded phase F provider checkpoint reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-f --artifact-id
+          '${{ steps.recovery-phase-f.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-phase-f-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-phase-f.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-f.json"
+      - name: Finalize and read back recovery application state without provider or GitHub authority
+        if: inputs.operation == 'recover'
+        env:
+          GITHUB_TOKEN: ""
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
+        run: node scripts/live-selection-evidence.ts recovery-finalize --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/deployment.json" --proofs
+          "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --directory "$RUNNER_TEMP/selection"
+      - name: Bind current recovery checkpoint references before state publication
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts bind-artifacts --directory
+          "$RUNNER_TEMP/post-cutover-recovery" --selection "$RUNNER_TEMP/selection/selection.json"
+      - name: Persist authenticated selection-complete recovery stage
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts status --directory
+          "$RUNNER_TEMP/post-cutover-recovery" --out
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-status.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-selection-state
+        with:
+          name: post-cutover-recovery-selection-state-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/post-cutover-recovery
+            ${{ runner.temp }}/selection/ownership
+            ${{ runner.temp }}/selection/custody
+            ${{ runner.temp }}/selection/selection.json
+            ${{ runner.temp }}/deployment.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind uploaded selection-complete state checkpoint reference
+        if: inputs.operation == 'recover'
+        run: |
+          node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind state --artifact-id '${{ steps.recovery-selection-state.outputs.artifact-id }}' --artifact-name 'post-cutover-recovery-selection-state-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}' --artifact-digest '${{ steps.recovery-selection-state.outputs.artifact-digest }}' --out "$RUNNER_TEMP/post-cutover-recovery/artifact-state.json"
+          node scripts/post-cutover-deploy-recovery.ts bind-artifacts --directory "$RUNNER_TEMP/post-cutover-recovery" --selection "$RUNNER_TEMP/selection/selection.json"
+      - name: Provision bounded device roles from the authenticated deployment checkpoint
+        if: inputs.operation != 'recover'
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-device-evidence.ts initial --installation "$RUNNER_TEMP/installation.json" --deployment
           "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --out "$RUNNER_TEMP/devices"
           --selection "$RUNNER_TEMP/selection/selection.json"
+      - name: Provision or reconstruct recovery device state with application authority only
+        if: inputs.operation == 'recover'
+        env:
+          GITHUB_TOKEN: ""
+          FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
+        run:
+          node scripts/live-device-evidence.ts initial --installation "$RUNNER_TEMP/installation.json" --deployment
+          "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --out "$RUNNER_TEMP/devices"
+          --selection "$RUNNER_TEMP/selection/selection.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.operation == 'recover'
+        id: recovery-terminal
+        with:
+          name: post-cutover-recovery-terminal-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/post-cutover-recovery/post-cutover-recovery-receipt.json
+            ${{ runner.temp }}/deployment.json
+            ${{ runner.temp }}/selection/selection.json
+            ${{ runner.temp }}/devices/ownership/ownership.json
+            ${{ runner.temp }}/devices/custody/custody.json
+            ${{ runner.temp }}/devices/initial/deployment.json
+            ${{ runner.temp }}/devices/initial/deployment.cli.json
+            ${{ runner.temp }}/devices/initial/seed.json
+            ${{ runner.temp }}/devices/initial/ownership.json
+            ${{ runner.temp }}/devices/initial/selection.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bind dedicated terminal recovery artifact reference
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind terminal --artifact-id
+          '${{ steps.recovery-terminal.outputs.artifact-id }}' --artifact-name
+          'post-cutover-recovery-terminal-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          --artifact-digest '${{ steps.recovery-terminal.outputs.artifact-digest }}' --out
+          "$RUNNER_TEMP/post-cutover-recovery/artifact-terminal.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: custody
         with:
@@ -237,6 +570,24 @@ jobs:
         run:
           node scripts/live-device-evidence.ts initial-metadata --installation "$RUNNER_TEMP/installation.json"
           --out "$RUNNER_TEMP/devices" --custody-id '${{ steps.custody.outputs.artifact-id }}'
+      - name: Persist token-free recovery terminal status
+        if: always() && inputs.operation == 'recover'
+        run:
+          node scripts/post-cutover-deploy-recovery.ts status --directory "$RUNNER_TEMP/post-cutover-recovery"
+          --out "$RUNNER_TEMP/post-cutover-recovery/recovery-status.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.operation == 'recover'
+        with:
+          name: post-cutover-recovery-state-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/post-cutover-recovery
+            ${{ runner.temp }}/selection/ownership
+            ${{ runner.temp }}/selection/custody
+            ${{ runner.temp }}/selection/selection.json
+            ${{ runner.temp }}/deployment.json
+            ${{ runner.temp }}/devices
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name:
@@ -277,7 +628,7 @@ jobs:
           retention-days: 30
       - name: Retain final control cutover authorization and custody
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && inputs.operation != 'recover'
         with:
           name: control-cutover-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -336,7 +687,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: proof-*-${{ github.run_id }}-*
           path: ${{ runner.temp }}/proofs
       - name: Assemble original proof references
         env:
@@ -353,15 +704,26 @@ jobs:
         run:
           node scripts/live-device-evidence.ts install --candidate "$RUNNER_TEMP/candidate/candidate.json" --target
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
-      - name: Run actual installed device phase A or verify its retained history
+      - name: Authenticate the current device A job before provider or application credentials enter
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job.json"
+      - name: Observe device phase A deployment with provider authority only
+        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run: node scripts/live-device-evidence.ts observe-phase --phase a --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/device-a-provider.json"
+      - name: Run device phase A behavior with application authority only
+        env:
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-device-evidence.ts phase --phase a --installation "$RUNNER_TEMP/installation.json"
-          --out "$RUNNER_TEMP/devices"
+          --provider "$RUNNER_TEMP/device-a-provider.json" --out "$RUNNER_TEMP/devices"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: device-a-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -417,7 +779,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: proof-*-${{ github.run_id }}-*
           path: ${{ runner.temp }}/proofs
       - name: Assemble original proof references
         env:
@@ -434,15 +796,26 @@ jobs:
         run:
           node scripts/live-device-evidence.ts install --candidate "$RUNNER_TEMP/candidate/candidate.json" --target
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
-      - name: Run actual installed device phase B or verify its retained history
+      - name: Authenticate the current device B job before provider or application credentials enter
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job.json"
+      - name: Observe device phase B deployment with provider authority only
+        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+        run: node scripts/live-device-evidence.ts observe-phase --phase b --installation
+          "$RUNNER_TEMP/installation.json" --out "$RUNNER_TEMP/device-b-provider.json"
+      - name: Run device phase B behavior with application authority only
+        env:
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-device-evidence.ts phase --phase b --installation "$RUNNER_TEMP/installation.json"
-          --out "$RUNNER_TEMP/devices"
+          --provider "$RUNNER_TEMP/device-b-provider.json" --out "$RUNNER_TEMP/devices"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: device-b-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -501,7 +874,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: proof-*-${{ github.run_id }}-*
           path: ${{ runner.temp }}/proofs
       - name: Assemble original proof references
         env:
@@ -549,8 +922,10 @@ jobs:
           path: ${{ runner.temp }}/devices/cleanup
           if-no-files-found: error
           retention-days: 30
-    if: always() && ((inputs.operation == 'deploy' || inputs.operation == 'verify') && github.ref ==
-      'refs/heads/main' && github.repository == 'scottdraper8/fortipi')
+    if:
+      always() && ((inputs.operation == 'deploy' || inputs.operation == 'recover' || inputs.operation == 'verify') && github.ref ==
+      'refs/heads/main' && github.repository == 'scottdraper8/fortipi') && (inputs.operation != 'recover' ||
+      needs.initial-installed-deployment.result == 'success')
   operate:
     needs:
       - proofs
@@ -607,7 +982,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: proof-*-${{ github.run_id }}-*
           path: ${{ runner.temp }}/proofs
       - name: Assemble original proof references
         env:
@@ -626,12 +1001,11 @@ jobs:
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
       - name: Provision pinned Chromium for public browser evidence
         run: printf '%s\n' 'http://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null && timeout --signal=TERM --kill-after=30s 10m pnpm exec playwright install --with-deps chromium
-      - name: Observe initial current version without redeploying installed bytes
+      - name: Observe initial current version with provider authority only
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
         run:
           node scripts/live-device-evidence.ts observe --installation "$RUNNER_TEMP/installation.json" --out
           "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json"
@@ -642,39 +1016,66 @@ jobs:
           node scripts/live-device-evidence.ts collect --installation "$RUNNER_TEMP/installation.json" --deployment
           "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --out
           "$RUNNER_TEMP/device-evidence.json"
-      - name: Coordinate actual recovery with isolated application evidence
+      - name: Authenticate observed application configuration without provider authority
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+        run:
+          node scripts/deploy-smoke.ts authenticate-installed --installation "$RUNNER_TEMP/installation.json"
+          --deployment "$RUNNER_TEMP/deployment.json" --out "$RUNNER_TEMP/deployment.application.json"
+      - name: Prepare application recovery canary without provider authority
+        if: inputs.operation != 'verify'
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+        run:
+          node scripts/live-recovery-evidence.ts prepare --installation "$RUNNER_TEMP/installation.json"
+          --deployment "$RUNNER_TEMP/deployment.json" --devices "$RUNNER_TEMP/device-evidence.json"
+          --directory "$RUNNER_TEMP/recovery-provider"
+      - name: Perform or authenticate recovery transition with provider authority only
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run:
+          node scripts/live-recovery-evidence.ts provider --candidate "$RUNNER_TEMP/candidate/candidate.json"
+          --installation "$RUNNER_TEMP/installation.json" --deployment "$RUNNER_TEMP/deployment.json"
+          --proofs "$RUNNER_TEMP/proofs.json" --directory "$RUNNER_TEMP/recovery-provider"
+      - name: Coordinate application recovery behavior from provider checkpoints
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
         run:
           node scripts/deploy-smoke.ts evidence --candidate "$RUNNER_TEMP/candidate/candidate.json" --fixture
           "$FORTIPI_EVIDENCE_FIXTURE" --out "$RUNNER_TEMP/claims" --deployment "$RUNNER_TEMP/deployment.json"
           --installation "$RUNNER_TEMP/installation.json" --proofs "$RUNNER_TEMP/proofs.json" --devices
-          "$RUNNER_TEMP/device-evidence.json"
-      - name: Retain observed identity and actual claim results
+          "$RUNNER_TEMP/device-evidence.json" --provider "$RUNNER_TEMP/recovery-provider"
+      - name: Refresh observed provider identity without application authority
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run:
           node scripts/deploy-smoke.ts observe-installed --installation "$RUNNER_TEMP/installation.json" --cli
           "$RUNNER_TEMP/deployment.json.provider-version.json" --out "$RUNNER_TEMP/deployment.json"
-      - name: Bind exact results without refreshing behavioral evidence
+      - name: Authenticate refreshed application configuration without provider authority
+        env:
+          FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+        run:
+          node scripts/deploy-smoke.ts authenticate-installed --installation "$RUNNER_TEMP/installation.json"
+          --deployment "$RUNNER_TEMP/deployment.json" --out "$RUNNER_TEMP/deployment.application.json"
+      - name: Bind exact results without deployment authority
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run:
           node scripts/deploy-smoke.ts retain-operation --candidate "$RUNNER_TEMP/candidate/candidate.json"
           --claims "$RUNNER_TEMP/claims" --deployment "$RUNNER_TEMP/deployment.json" --out "$RUNNER_TEMP/live"
-          --readiness "$RUNNER_TEMP/readiness" --recovery "$RUNNER_TEMP/claims.recovery-link.json" --current
+          --kind "${{ inputs.operation == 'verify' && 'independent' || 'live' }}" --readiness
+          "$RUNNER_TEMP/readiness" --recovery "$RUNNER_TEMP/claims.recovery-link.json" --current
           "$RUNNER_TEMP/deployment.json.provider-version.json" --proofs "$RUNNER_TEMP/proofs.json" --devices
           "$RUNNER_TEMP/device-evidence.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name:
-            ${{ inputs.operation == 'deploy' && 'live' || 'independent' }}-${{ inputs.commit_sha }}-${{ inputs.scope
+            ${{ inputs.operation != 'verify' && 'live' || 'independent' }}-${{ inputs.commit_sha }}-${{ inputs.scope
             }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/live
           if-no-files-found: error

@@ -48,8 +48,6 @@ export interface RecoveryPorts {
   read: CloudflareRead;
   /** The trusted caller supplies its verified installed pinned Wrangler port. */
   wrangler?: WranglerPort;
-  applicationTransport: typeof fetch;
-  applicationAdminToken: string;
 }
 interface VersionSnapshot {
   etagSha256: string;
@@ -204,8 +202,6 @@ async function coordinate(
         configSha256: config.configSha256,
       },
       ports.read,
-      ports.applicationTransport,
-      ports.applicationAdminToken,
     );
   const version = async (id: string) => {
     const value = object(await ports.read(`${script}/versions/${uuid(id)}`));

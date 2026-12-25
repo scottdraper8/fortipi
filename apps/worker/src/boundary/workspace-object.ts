@@ -7,6 +7,20 @@ export interface WorkspaceObjectRpc extends RevisionStoreRpc, InfrastructureRese
     ctx: D.ResourceAuthContext,
     input: D.WorkspaceBindingApplication,
   ): Promise<D.Outcome<D.WorkspaceBinding>>;
+  /** Already-applied exact acknowledgement only. Does not allocate, bind, or authorize an effect. */
+  observeBinding(
+    ctx: D.ResourceAuthContext,
+    input: D.WorkspaceBindingApplication,
+  ): Promise<D.Outcome<D.WorkspaceBinding | null>>;
+  /** Exact permanent reclaim tombstone only. Does not inspect or mutate binding state. */
+  observeFailedInitializationReclaim(
+    authority: D.FailedWorkspaceReclaimAuthority,
+  ): Promise<D.Outcome<D.WorkspaceReclaimReceipt | null>>;
+  reclaimFailedInitialization(
+    authority: D.FailedWorkspaceReclaimAuthority,
+    bindingContext: D.ResourceAuthContext,
+    input: D.WorkspaceBindingApplication,
+  ): Promise<D.Outcome<D.WorkspaceReclaimReceipt>>;
   describe: D.ApiMethod<"describeWorkspace">;
   list: D.ApiMethod<"listWorkspaceFiles">;
   stat: D.ApiMethod<"statWorkspaceFile">;

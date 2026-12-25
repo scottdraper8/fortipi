@@ -3,6 +3,7 @@ import type { CloudflareRead } from "./deploy-smoke.ts";
 import { projectCutoverProvider } from "./deployment-observation.ts";
 import {
   finalCutoverConfirmationSuffix,
+  postCutoverRecoveryConfirmation,
   releaseOperationConfirmation,
 } from "./release-operation-confirmation.ts";
 import {
@@ -15,7 +16,11 @@ import {
   string,
 } from "./verify-release-gates.ts";
 
-export { finalCutoverConfirmationSuffix, releaseOperationConfirmation };
+export {
+  finalCutoverConfirmationSuffix,
+  postCutoverRecoveryConfirmation,
+  releaseOperationConfirmation,
+};
 
 const bindings = [
   ["CONTROL_PLANE", "ControlPlane"],
@@ -551,6 +556,38 @@ export function assertReceiptMatchesCustody(
     assert.equal(custody.deploymentId, receipt.after.deploymentId);
   }
 }
+export async function authorizePostCutoverDeploymentBeforeEffects(input: {
+  binding: CutoverBinding;
+  historicalReceipt: CutoverReceipt;
+  read: CloudflareRead;
+  migrations: unknown;
+}): Promise<CutoverBeforeState & { retiredPreviewId?: string }> {
+  assertCutoverBinding(input.binding);
+  assertCutoverReceipt(input.historicalReceipt, {
+    workerName: input.binding.workerName,
+    backend: input.binding.backend,
+  });
+  const confirmationParts = input.binding.confirmation.split(" ");
+  assert.equal(confirmationParts.length, 9);
+  assert.equal(
+    input.binding.confirmation,
+    postCutoverRecoveryConfirmation(
+      string(confirmationParts[2]),
+      input.binding.sourceCommit,
+      input.binding.scope,
+      {
+        runId: input.historicalReceipt.runId,
+        runAttempt: input.historicalReceipt.runAttempt,
+        failedCandidateSha256: input.historicalReceipt.candidateSha256,
+      },
+    ),
+  );
+  const custody = await readControlCutoverCustody(input.binding.workerName, input.read);
+  assertReceiptMatchesCustody(input.historicalReceipt, custody);
+  assertPreparedCutoverMigrations(input.migrations, custody.migrationTag, "forbid");
+  return custody;
+}
+
 export async function authorizeCutoverBeforeEffects(input: {
   mode: "perform" | "forbid" | "verify";
   binding: CutoverBinding;

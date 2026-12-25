@@ -8,6 +8,7 @@ import type {
   CommitDigestInput,
   CommitReceipt,
   ExecutorTransferLimits,
+  FailedWorkspaceReclaimInput,
   InfrastructurePolicy,
   Lease,
   LocalCommitIntent,
@@ -126,11 +127,25 @@ export type DigestDomain =
   | "commit"
   | "local-stage"
   | "local-intent"
-  | "workspace-lease";
+  | "workspace-lease"
+  | "failed-workspace-reclaim";
 export async function digestJson(domain: DigestDomain, value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(`fortipi:${domain}:v1\n${canonicalJson(value)}`);
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
+}
+async function sha256(value: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
+}
+/** Deployment-pinned authority for one exact failed Workspace initialization recovery. */
+export async function failedWorkspaceReclaimDigest(
+  input: FailedWorkspaceReclaimInput,
+): Promise<string> {
+  return digestJson("failed-workspace-reclaim", {
+    ...input,
+    createRequestDigest: await sha256(canonicalJson(input.createRequest)),
+  });
 }
 /** Non-job lease identity. No caller-supplied authentication/connection observations enter the named preimage. */
 export function workspaceLeaseDigest(input: WorkspaceLeaseDigestInput): Promise<string> {

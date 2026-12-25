@@ -80,7 +80,10 @@ test("compatibility workflows keep PR scope explicit and installed release gates
     watchSteps.map((step) => ({ run: step.run, if: step.if })),
     [
       { run: `${command} --required-current`, if: undefined },
-      { run: command, if: "${{ !cancelled() && github.event_name != 'pull_request' }}" },
+      {
+        run: command,
+        if: "$" + "{{ !cancelled() && github.event_name != 'pull_request' }}",
+      },
     ],
   );
   for (const step of watchSteps)
@@ -307,7 +310,7 @@ test("workflow topology keeps target credentials in fixed slots, publication aft
       .map(object)
       .find((step) => String(object(step.with ?? {}).name).startsWith("control-cutover-"));
     assert.ok(cutoverUpload);
-    assert.equal(cutoverUpload.if, "always()");
+    assert.equal(cutoverUpload.if, "always() && inputs.operation != 'recover'");
     assert.equal(object(cutoverUpload.with)["if-no-files-found"], "warn");
     const cutoverPaths = String(object(cutoverUpload.with).path).split("\n");
     const runnerTemp = "$" + "{{ runner.temp }}";
@@ -318,6 +321,18 @@ test("workflow topology keeps target credentials in fixed slots, publication aft
       `${runnerTemp}/selection/cutover-receipt.json`,
     ])
       assert.ok(cutoverPaths.includes(path));
+    const recoveryState = initialSteps
+      .map(object)
+      .find((step) =>
+        String(object(step.with ?? {}).name).startsWith("post-cutover-recovery-state-"),
+      );
+    assert.ok(recoveryState);
+    const recoveryPaths = String(object(recoveryState.with).path).split("\n");
+    assert.equal(
+      recoveryPaths.some((path) => path.includes("cutover-receipt.json")),
+      false,
+    );
+    assert.ok(recoveryPaths.includes(`${runnerTemp}/devices`));
     assert.deepEqual(object(jobs.operate).needs, [
       "proofs",
       "initial-installed-deployment",
@@ -561,4 +576,282 @@ test("selection cleanup recovery authenticates historical custody without becomi
   );
   assert.match(execute, /recoveryOnly: true/);
   assert.match(execute, /qualified: false/);
+});
+
+test("recovery artifacts are live, verify artifacts independent, and recovery emits no cutover output", async () => {
+  const deploy = object(
+    parse(await readFile(resolve(repository, ".github/workflows/deploy.yml"), "utf8")),
+  );
+  const operate = object(object(deploy.jobs).operate);
+  assert.ok(Array.isArray(operate.steps));
+  const steps = operate.steps.map(object);
+  const retain = steps.find((step) =>
+    String(step.run).includes("deploy-smoke.ts retain-operation"),
+  );
+  assert.ok(retain);
+  assert.match(
+    String(retain.run),
+    /--kind "\$\{\{ inputs\.operation == 'verify' && 'independent' \|\| 'live' \}\}"/,
+  );
+  const upload = steps.find((step) =>
+    String(object(step.with ?? {}).name).includes(
+      "inputs.operation != 'verify' && 'live' || 'independent'",
+    ),
+  );
+  assert.ok(upload);
+  const initial = object(object(deploy.jobs)["initial-installed-deployment"]);
+  assert.ok(Array.isArray(initial.steps));
+  const cutover = initial.steps
+    .map(object)
+    .find((step) => String(object(step.with ?? {}).name).startsWith("control-cutover-"));
+  assert.equal(cutover?.if, "always() && inputs.operation != 'recover'");
+  const source = await readFile(resolve(repository, "scripts/deploy-smoke.ts"), "utf8");
+  assert.match(source, /retainedOperation === "verify"\s*\? "independent"\s*:\s*"live"/);
+  const live = await readFile(resolve(repository, "scripts/live-recovery-evidence.ts"), "utf8");
+  assert.match(live, /process\.env\.OPERATION === "recover"/);
+  assert.match(live, /if \(operation !== "verify"\)/);
+});
+
+test("deployment workflow and command entrypoints reject credential co-hold", async () => {
+  const deploy = object(
+    parse(await readFile(resolve(repository, ".github/workflows/deploy.yml"), "utf8")),
+  );
+  const workflowEnv = object(deploy.env ?? {});
+  const assertSeparated = (workflow: Record<string, unknown>) => {
+    for (const [jobName, rawJob] of Object.entries(object(workflow.jobs))) {
+      const job = object(rawJob);
+      const jobEnv = { ...workflowEnv, ...object(job.env ?? {}) };
+      assert.equal(
+        Boolean(jobEnv.FORTIPI_ADMIN_TOKEN) &&
+          Boolean(jobEnv.CLOUDFLARE_API_TOKEN || jobEnv.CLOUDFLARE_ACCOUNT_ID),
+        false,
+        `${jobName} job environment co-holds provider and application authority`,
+      );
+      assert.ok(Array.isArray(job.steps));
+      for (const [index, rawStep] of job.steps.entries()) {
+        const step = object(rawStep);
+        const env = { ...jobEnv, ...object(step.env ?? {}) };
+        assert.equal(
+          Boolean(env.FORTIPI_ADMIN_TOKEN) &&
+            Boolean(env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_ACCOUNT_ID),
+          false,
+          `${jobName} step ${index} co-holds provider and application authority`,
+        );
+      }
+    }
+  };
+  assertSeparated(deploy);
+  for (const [jobName, rawJob] of Object.entries(object(deploy.jobs))) {
+    const job = object(rawJob);
+    assert.ok(Array.isArray(job.steps));
+    for (const [index, rawStep] of job.steps.entries()) {
+      const step = object(rawStep);
+      const env = object(step.env ?? {});
+      if (!env.CLOUDFLARE_API_TOKEN && !env.CLOUDFLARE_ACCOUNT_ID && !env.FORTIPI_ADMIN_TOKEN)
+        continue;
+      const fault = structuredClone(deploy);
+      const faultJob = object(object(fault.jobs)[jobName]);
+      assert.ok(Array.isArray(faultJob.steps));
+      const faultStep = object(faultJob.steps[index]);
+      if (faultStep.env === undefined) faultStep.env = {};
+      const faultEnv = object(faultStep.env);
+      if (env.FORTIPI_ADMIN_TOKEN) faultEnv.CLOUDFLARE_API_TOKEN = "synthetic-provider";
+      else faultEnv.FORTIPI_ADMIN_TOKEN = "synthetic-application";
+      assert.throws(() => assertSeparated(fault), /co-holds/);
+    }
+  }
+  const providerCommands = [
+    "live-selection-evidence.ts provider",
+    "live-device-evidence.ts observe-phase",
+    "live-device-evidence.ts observe ",
+    "live-recovery-evidence.ts provider",
+    "deploy-smoke.ts observe-installed",
+  ];
+  const applicationCommands = [
+    "live-selection-evidence.ts application",
+    "live-device-evidence.ts initial ",
+    "live-device-evidence.ts phase ",
+    "live-recovery-evidence.ts prepare",
+    "deploy-smoke.ts evidence",
+    "deploy-smoke.ts authenticate-installed",
+  ];
+  for (const rawJob of Object.values(object(deploy.jobs))) {
+    const job = object(rawJob);
+    assert.ok(Array.isArray(job.steps));
+    for (const rawStep of job.steps) {
+      const step = object(rawStep);
+      const run = String(step.run ?? "");
+      const env = object(step.env ?? {});
+      if (providerCommands.some((command) => run.includes(command))) {
+        assert.ok(env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID, run);
+        assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined, run);
+      }
+      if (applicationCommands.some((command) => run.includes(command))) {
+        assert.ok(env.FORTIPI_ADMIN_TOKEN, run);
+        assert.equal(env.CLOUDFLARE_API_TOKEN, undefined, run);
+        assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined, run);
+      }
+      if (run.includes("deploy-smoke.ts retain-operation")) {
+        assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined, run);
+        assert.equal(env.CLOUDFLARE_API_TOKEN, undefined, run);
+        assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined, run);
+      }
+    }
+  }
+  for (const path of [
+    "scripts/deploy-smoke.ts",
+    "scripts/live-device-evidence.ts",
+    "scripts/live-selection-evidence.ts",
+    "scripts/live-recovery-evidence.ts",
+  ]) {
+    const source = await readFile(resolve(repository, path), "utf8");
+    assert.doesNotMatch(
+      source,
+      /process\.env\.(?:CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|FORTIPI_ADMIN_TOKEN)/,
+    );
+  }
+  const deploySource = await readFile(resolve(repository, "scripts/deploy-smoke.ts"), "utf8");
+  assert.doesNotMatch(deploySource, /LegacyAdmin|legacyAdmin|legacyCheckpoint/);
+  const recoverySource = await readFile(
+    resolve(repository, "scripts/platform-recovery.ts"),
+    "utf8",
+  );
+  assert.doesNotMatch(recoverySource, /application(?:AdminToken|Transport)/);
+  const authority = await import("../../credential-authority.ts");
+  const original = { ...process.env };
+  try {
+    process.env.CLOUDFLARE_API_TOKEN = "provider";
+    process.env.CLOUDFLARE_ACCOUNT_ID = "a".repeat(32);
+    process.env.FORTIPI_ADMIN_TOKEN = "application-admin-token-at-least-32-bytes";
+    assert.throws(() => authority.assertProviderAuthorityOnly(), /application admin authority/);
+    assert.throws(() => authority.assertApplicationAuthorityOnly(), /provider authority/);
+    assert.throws(() => authority.assertTokenFreeAuthority(), /deployment authority/);
+  } finally {
+    for (const key of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "FORTIPI_ADMIN_TOKEN"]) {
+      if (original[key] === undefined) delete process.env[key];
+      else process.env[key] = original[key];
+    }
+  }
+});
+
+test("post-cutover recovery executes stage-safe commands with immediate authenticated uploads", async () => {
+  const deploy = object(
+    parse(await readFile(resolve(repository, ".github/workflows/deploy.yml"), "utf8")),
+  );
+  const inputs = object(object(object(deploy.on).workflow_dispatch).inputs);
+  assert.deepEqual(object(inputs.operation).options, ["deploy", "recover", "verify"]);
+  assert.equal(object(inputs.recovery).default, "{}");
+  assert.equal(object(deploy.env).FORTIPI_POST_CUTOVER_RECOVERY, "$" + "{{ inputs.recovery }}");
+  const jobs = object(deploy.jobs);
+  const cleanupCondition = String(object(jobs["live-device-cleanup"]).if);
+  assert.ok(cleanupCondition.includes("inputs.operation != 'recover'"));
+  assert.ok(cleanupCondition.includes("needs.initial-installed-deployment.result == 'success'"));
+  const rawSteps = object(jobs["initial-installed-deployment"]).steps;
+  assert.ok(Array.isArray(rawSteps));
+  const steps = rawSteps.map(object);
+  const command = (needle: string) => {
+    const matches = steps
+      .map((step, index) => ({ step, index }))
+      .filter(({ step }) => String(step.run ?? "").includes(needle));
+    assert.equal(matches.length, 1, `Expected one ${needle} command`);
+    const match = matches[0];
+    assert.ok(match);
+    return match;
+  };
+  const upload = (prefix: string) => {
+    const matches = steps
+      .map((step, index) => ({ step, index }))
+      .filter(
+        ({ step }) =>
+          String(step.uses ?? "").startsWith("actions/upload-artifact@") &&
+          String(object(step.with).name).startsWith(prefix),
+      );
+    assert.equal(matches.length, 1, `Expected one ${prefix} upload`);
+    const match = matches[0];
+    assert.ok(match);
+    return match;
+  };
+  const preflight = command("post-cutover-deploy-recovery.ts preflight");
+  assert.deepEqual(object(preflight.step.env), { GITHUB_TOKEN: "$" + "{{ github.token }}" });
+  assert.ok(String(preflight.step.run).includes("--proofs"));
+  const phaseB = command("provider-phase --phase b");
+  const application = command("recovery-application");
+  const phaseF = command("provider-phase --phase f");
+  const finalization = command("recovery-finalize");
+  const stageCommands = [phaseB, application, phaseF, finalization];
+  assert.deepEqual(
+    stageCommands.map(({ index }) => index),
+    stageCommands.map(({ index }) => index).toSorted((a, b) => a - b),
+  );
+  const providerStages = [phaseB, phaseF];
+  for (const { step } of providerStages) {
+    const env = object(step.env);
+    assert.ok(env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID);
+    assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined);
+    assert.equal(env.GITHUB_TOKEN, undefined);
+    assert.equal(env.FORTIPI_FORBID_GITHUB_REQUESTS, "true");
+  }
+  const applicationStages = [application, finalization];
+  for (const { step } of applicationStages) {
+    const env = object(step.env);
+    assert.ok(env.FORTIPI_ADMIN_TOKEN);
+    assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
+    assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined);
+    assert.equal(env.GITHUB_TOKEN, "");
+    assert.equal(env.FORTIPI_FORBID_GITHUB_REQUESTS, "true");
+  }
+  const phaseBUpload = upload("post-cutover-recovery-phase-b-");
+  const partialUpload = upload("post-cutover-recovery-application-partial-");
+  const phaseFUpload = upload("post-cutover-recovery-phase-f-");
+  const completeUpload = upload("post-cutover-recovery-selection-state-");
+  assert.ok(phaseBUpload.index > phaseB.index);
+  assert.ok(partialUpload.index > application.index);
+  assert.equal(partialUpload.step.if, "always() && inputs.operation == 'recover'");
+  assert.ok(phaseFUpload.index > phaseF.index);
+  assert.ok(completeUpload.index > finalization.index);
+  const checkpointBinds = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => String(step.run ?? "").includes("bind-artifacts"));
+  assert.equal(checkpointBinds.length, 2);
+  for (const bind of checkpointBinds)
+    assert.ok(
+      String(bind.step.run).includes('--selection "$RUNNER_TEMP/selection/selection.json"'),
+    );
+  assert.ok(checkpointBinds[0] && checkpointBinds[0].index > finalization.index);
+  assert.ok(checkpointBinds[0] && checkpointBinds[0].index < completeUpload.index);
+  assert.ok(checkpointBinds[1] && checkpointBinds[1].index > completeUpload.index);
+  const recoveryDeviceMatches = steps
+    .map((step, index) => ({ step, index }))
+    .filter(
+      ({ step }) =>
+        step.name ===
+        "Provision or reconstruct recovery device state with application authority only",
+    );
+  assert.equal(recoveryDeviceMatches.length, 1);
+  const recoveryDevice = recoveryDeviceMatches[0];
+  assert.ok(recoveryDevice);
+  const terminalUpload = upload("post-cutover-recovery-terminal-");
+  assert.equal(terminalUpload.index, recoveryDevice.index + 1);
+  assert.equal(terminalUpload.step.if, "inputs.operation == 'recover'");
+  assert.equal(object(terminalUpload.step.with)["if-no-files-found"], "error");
+  const runnerTemp = "$" + "{{ runner.temp }}";
+  assert.deepEqual(String(object(terminalUpload.step.with).path).split("\n").filter(Boolean), [
+    `${runnerTemp}/post-cutover-recovery/post-cutover-recovery-receipt.json`,
+    `${runnerTemp}/deployment.json`,
+    `${runnerTemp}/selection/selection.json`,
+    `${runnerTemp}/devices/ownership/ownership.json`,
+    `${runnerTemp}/devices/custody/custody.json`,
+    `${runnerTemp}/devices/initial/deployment.json`,
+    `${runnerTemp}/devices/initial/deployment.cli.json`,
+    `${runnerTemp}/devices/initial/seed.json`,
+    `${runnerTemp}/devices/initial/ownership.json`,
+    `${runnerTemp}/devices/initial/selection.json`,
+  ]);
+  const terminalBind = command("--kind terminal");
+  assert.equal(terminalBind.index, terminalUpload.index + 1);
+  const terminalStatus = steps
+    .map((step, index) => ({ step, index }))
+    .find(({ step }) => step.name === "Persist token-free recovery terminal status");
+  assert.ok(terminalStatus && terminalStatus.index > terminalBind.index);
+  assert.equal(terminalStatus.step.if, "always() && inputs.operation == 'recover'");
 });

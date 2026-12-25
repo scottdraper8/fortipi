@@ -252,7 +252,6 @@ async function fixture(fault = "") {
     },
     read,
     server.transport,
-    admin,
   );
   const checkpointDirectory = resolve(evidenceRoot, "application-recovery");
   const beforePath = resolve(checkpointDirectory, "application-before.json");
@@ -340,8 +339,6 @@ async function fixture(fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
-    applicationTransport: server.transport,
-    applicationAdminToken: admin,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -674,8 +671,6 @@ function readonlyFactory(stale = false) {
     async create(): Promise<RecoveryPorts> {
       const i = counts.push(0) - 1;
       const ports: RecoveryPorts = {
-        applicationTransport: historical.ports.applicationTransport,
-        applicationAdminToken: historical.ports.applicationAdminToken,
         read: async (path) => {
           counts[i] = (counts[i] ?? 0) + 1;
           assert.ok((counts[i] ?? 0) <= 32);

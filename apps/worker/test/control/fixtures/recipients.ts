@@ -470,10 +470,36 @@ export class TestRecipient extends DurableObject<RecipientEnv> {
     );
     return success(receipt);
   }
+  async bindingApplyCount(): Promise<number> {
+    return (await this.ctx.storage.get<number>("bindingApplyCount")) ?? 0;
+  }
+  private async bindingFault(): Promise<"none" | "reject-before-effect" | "drop-ack"> {
+    const control = this.env.CONTROL_PLANE.getByName("control");
+    if (!("bindingFault" in control) || typeof control.bindingFault !== "function") return "none";
+    const mode = await control.bindingFault();
+    return mode === "reject-before-effect" || mode === "drop-ack" ? mode : "none";
+  }
+  async observeBinding(
+    ctx: D.ResourceAuthContext,
+    input: D.WorkspaceBindingApplication,
+  ): Promise<D.Outcome<D.WorkspaceBinding | null>> {
+    const key = `binding_request:${ctx.principalId}:${input.requestId}`;
+    const digest = await hash(json(input));
+    const old = await this.ctx.storage.get<{ digest: string; ack: D.WorkspaceBinding }>(key);
+    if (!old) return success(null);
+    check(old.digest === digest, "conflict", "Synthetic changed binding request");
+    return success(old.ack);
+  }
   async applyBinding(
     ctx: D.ResourceAuthContext,
     input: D.WorkspaceBindingApplication,
   ): Promise<D.Outcome<D.WorkspaceBinding>> {
+    await this.ctx.storage.put(
+      "bindingApplyCount",
+      ((await this.ctx.storage.get<number>("bindingApplyCount")) ?? 0) + 1,
+    );
+    if ((await this.bindingFault()) === "reject-before-effect")
+      throw new Error("Synthetic binding effect refused");
     const floor = (await this.ctx.storage.get<number>(`credential:${ctx.credentialId}`)) ?? 0;
     check(ctx.generation >= floor, "unauthenticated", "Synthetic credential floor");
     const key = `binding_request:${ctx.principalId}:${input.requestId}`;
@@ -481,7 +507,10 @@ export class TestRecipient extends DurableObject<RecipientEnv> {
     const old = await this.ctx.storage.get<{ digest: string; ack: D.WorkspaceBinding }>(key);
     if (old) {
       check(old.digest === digest, "conflict", "Synthetic changed binding request");
-      if (await this.ctx.storage.get<boolean>("dropBinding"))
+      if (
+        (await this.ctx.storage.get<boolean>("dropBinding")) ||
+        (await this.bindingFault()) === "drop-ack"
+      )
         throw new Error("Synthetic lost binding ack");
       return success(old.ack);
     }
@@ -557,7 +586,10 @@ export class TestRecipient extends DurableObject<RecipientEnv> {
           manifest,
         } satisfies D.ManifestResponse);
     });
-    if (await this.ctx.storage.get<boolean>("dropBinding"))
+    if (
+      (await this.ctx.storage.get<boolean>("dropBinding")) ||
+      (await this.bindingFault()) === "drop-ack"
+    )
       throw new Error("Synthetic lost binding ack");
     return success(ack);
   }

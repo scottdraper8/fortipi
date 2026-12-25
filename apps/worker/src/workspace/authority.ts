@@ -31,6 +31,7 @@ export interface AllocationRecord {
   referenced: boolean;
   pins: number;
 }
+export const failedInitializationTombstoneKey = "failed-initialization-reclaim";
 export function same(a: unknown, b: unknown): boolean {
   return canonicalJson(a) === canonicalJson(b);
 }
@@ -58,7 +59,7 @@ export function authorize(
   ctx: D.AuthContext,
   workspaceId: string,
   action: string,
-): void {
+): AuthorityRecord {
   const now = Date.now();
   requireThat(
     ctx.deadline > now && (ctx.credentialExpiresAt === null || ctx.credentialExpiresAt > now),
@@ -66,11 +67,18 @@ export function authorize(
     "Authentication expired",
   );
   requireThat(ctx.registrationId, "unauthorized", "Authority registration required");
+  requireThat(
+    !state.get(failedInitializationTombstoneKey),
+    "conflict",
+    "Workspace initialization was permanently reclaimed",
+  );
   const authority = state.get<AuthorityRecord>("authority");
   requireThat(
-    !authority || authority.deploymentId === ctx.deploymentId,
+    authority &&
+      authority.workspaceId === workspaceId &&
+      authority.deploymentId === ctx.deploymentId,
     "unauthorized",
-    "Wrong deployment",
+    "Exact live Workspace authority required",
   );
   requireThat(
     ctx.generation >= (state.get<number>(`floor:credential:${ctx.credentialId}`) ?? 0),
@@ -87,6 +95,7 @@ export function authorize(
     "unauthorized",
     "Workspace grant required",
   );
+  return authority;
 }
 /** Historical immutable identity; renewal observations never rewrite the original authority. */
 export function immutableLease(lease: D.Lease) {

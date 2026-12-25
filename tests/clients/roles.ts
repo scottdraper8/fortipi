@@ -96,7 +96,7 @@ export class CoordinatorHttpFailure extends Error {
     this.retryAfterMs = details?.retryAfterMs ?? null;
   }
 }
-class CleanupFailure extends Error {
+export class CleanupFailure extends Error {
   readonly category: "http-non-ok" | "json-read-failure" | "invalid-receipt";
   readonly status: number;
   readonly retryAfterMs: number | undefined;

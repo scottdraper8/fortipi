@@ -26,6 +26,7 @@ import {
   cleanupSelectionResources,
   createConversationWithRetry,
   createSelectionOwnership,
+  rebindRestoredRecoveryDraft,
   recoverSelectionCredentialCleanup,
   SelectionJournal,
   type SelectionOwnership,
@@ -52,6 +53,77 @@ import {
 import { candidate } from "./fixtures.ts";
 
 const admin = "synthetic-selection-admin-value-1010";
+
+test("terminal recovery republish rebinds only current producer lineage", () => {
+  const priorProducer = {
+    workflowPath: ".github/workflows/deploy.yml",
+    workflowSha256: "1".repeat(64),
+    workflowId: 1,
+    runId: 77,
+    runAttempt: 2,
+  };
+  const currentProducer = {
+    ...priorProducer,
+    workflowSha256: "2".repeat(64),
+    runAttempt: 3,
+  };
+  const stableIntent = {
+    schemaVersion: 2,
+    kind: "post-cutover-deploy-recovery-intent",
+    recoveryId: "recovery-identity",
+    sourceCommit: "a".repeat(40),
+    candidateSha256: "b".repeat(64),
+    scope: "fortipi",
+  };
+  const priorIntent = {
+    ...stableIntent,
+    runAttempt: 2,
+    producer: priorProducer,
+    producerJobId: 101,
+    recordedAt: "2026-12-23T00:00:00.000Z",
+  };
+  const currentIntent = {
+    ...stableIntent,
+    runAttempt: 3,
+    producer: currentProducer,
+    producerJobId: 202,
+    recordedAt: "2026-12-23T01:00:00.000Z",
+  };
+  const restored = {
+    schemaVersion: 2,
+    kind: "post-cutover-deploy-recovery-draft",
+    producer: priorProducer,
+    producerJobId: 101,
+    intent: priorIntent,
+    checkpoints: [
+      {
+        state: "phase-f-observed",
+        artifact: { runId: 77, runAttempt: 2, artifactId: 1 },
+      },
+    ],
+    stateArtifact: { runId: 77, runAttempt: 2, artifactId: 2 },
+  };
+  const rebound = rebindRestoredRecoveryDraft({
+    restored: restored as never,
+    intent: currentIntent as never,
+    producer: currentProducer,
+    producerJobId: 202,
+  });
+  assert.deepEqual(rebound.producer, currentProducer);
+  assert.equal(rebound.producerJobId, 202);
+  assert.equal(rebound.intent, currentIntent);
+  assert.deepEqual(rebound.checkpoints, [{ state: "phase-f-observed" }]);
+  assert.equal(rebound.stateArtifact, undefined);
+  assert.throws(() =>
+    rebindRestoredRecoveryDraft({
+      restored: restored as never,
+      intent: { ...currentIntent, candidateSha256: "c".repeat(64) } as never,
+      producer: currentProducer,
+      producerJobId: 202,
+    }),
+  );
+});
+
 async function privateControlDirectory(prefix: string) {
   const root = resolve(import.meta.dirname, "../../../.agent-docs/tmp");
   await mkdir(root, { recursive: true, mode: 0o700 });

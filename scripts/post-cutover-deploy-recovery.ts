@@ -1,0 +1,2654 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  type FailedWorkspaceReclaimInput,
+  type FailedWorkspaceReclaimReceipt,
+  failedWorkspaceReclaimDigest,
+} from "../packages/fortipi-contract/dist/index.js";
+import { RoleContext } from "../tests/clients/roles.ts";
+import { cloudflareRequest } from "./deploy-smoke.ts";
+import {
+  authorizeCurrentDeviceJob,
+  currentDeviceJobContext,
+  type LoadedDeviceCandidate,
+  readHistoricalSelectionOwnershipArtifacts,
+} from "./device-phase-artifacts.ts";
+import {
+  assertCutoverReceipt,
+  assertPreparedCutoverMigrations,
+  assertReceiptMatchesCustody,
+  type CutoverBeforeState,
+  type CutoverReceipt,
+  cutoverReleaseTag,
+  readControlCutoverCustody,
+} from "./live-infrastructure-identity.ts";
+import {
+  assertSelectionOwnership,
+  type SelectionCleanup,
+  type SelectionOwnership,
+  selectionTarget,
+} from "./live-selection-evidence.ts";
+import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
+import {
+  assertPostCutoverRecoveryControl,
+  authenticateRecoveryProviderVersion,
+  configureRecoveryProviderVersion,
+  postCutoverRecoveryId,
+  recoveryCheckpointEvidenceSha256,
+  recoveryProviderBinding,
+} from "./post-cutover-recovery-evidence.ts";
+import { childEnvironment, execute, loadWorkflowCandidate } from "./prepare-release.ts";
+import {
+  exactPostCutoverRecoveryAuthority,
+  type PostCutoverRecoveryConfirmation,
+  postCutoverRecoveryConfirmation,
+  postCutoverRecoveryDescriptorConfirmation,
+} from "./release-operation-confirmation.ts";
+import {
+  releaseAgentCreateBody,
+  releaseCapacityBytes,
+  releaseWorkspaceCreateBody,
+} from "./release-resource-identities.ts";
+import { assertTarget, type TargetDescriptor } from "./target-descriptor.ts";
+import type {
+  ArtifactReference,
+  CandidateManifest,
+  DeploymentIdentity,
+  Producer,
+} from "./verify-release-gates.ts";
+import {
+  assertCandidate,
+  assertDeployment,
+  assertProducer,
+  canonicalJson,
+  cliArgs,
+  digest,
+  githubRequest,
+  integer,
+  object,
+  readJson,
+  readProofBundle,
+  saveJson,
+  sha256,
+  string,
+  trustedMain,
+  verifyDeploymentGates,
+  verifyHistoricalCandidateProducer,
+} from "./verify-release-gates.ts";
+
+const failure = "Post-cutover deployment recovery unavailable or inconsistent";
+const repository = "scottdraper8/fortipi";
+const repositoryId = 1453249080;
+const exactHistorical = exactPostCutoverRecoveryAuthority;
+
+export interface PostCutoverRecoveryDescriptor {
+  schemaVersion: 1;
+  failedRunId: number;
+  failedRunAttempt: number;
+  failedDeploymentJobId: number;
+  cleanupJobId: number;
+  candidate: ArtifactReference;
+  cutover: ArtifactReference;
+  ownership: ArtifactReference;
+  custody: ArtifactReference;
+  cleanup: ArtifactReference;
+}
+
+export type RecoveryCheckpointState =
+  | "intent-uploaded"
+  | "phase-a-observed"
+  | "reclaim-intent-persisted"
+  | "workspace-tombstoned"
+  | "control-released"
+  | "phase-b-observed"
+  | "phase-f-observed"
+  | "terminal";
+
+export interface RecoveryCheckpoint {
+  state: RecoveryCheckpointState;
+  recordedAt: string;
+  evidenceSha256: string;
+  deployment?: DeploymentIdentity;
+  providerVersionSha256?: string;
+  providerConfigSha256?: string;
+  artifact?: ArtifactReference;
+}
+
+export interface RecoveryPhaseAObservation {
+  schemaVersion: 1;
+  state: "phase-a-observed";
+  recoveryId: string;
+  workerName: string;
+  workerVersionId: string;
+  deploymentId: string;
+  migrationTag: typeof cutoverReleaseTag;
+  activeControlPlaneId: string;
+  retiredControlPlaneId: string;
+  retiredPreviewId: string;
+  configSha256: string;
+  providerConfigSha256: string;
+  providerVersionSha256: string;
+  preparedDirectory: string;
+  target: TargetDescriptor;
+  recordedAt: string;
+}
+
+export interface PostCutoverRecoveryRequestIdentities {
+  selection: {
+    executorIds: [string, string];
+    conversationRequestIds: Record<string, string>;
+    roles: { name: string; mintRequestId: string; revokeRequestId: string }[];
+    executorRevocations: [string, string];
+  };
+  device: {
+    allocationId: string;
+    executorIds: { a: string; b: string };
+    roles: { name: string; mintRequestId: string; revokeRequestId: string; grantId: string }[];
+  };
+}
+
+export interface PostCutoverRecoveryIntent {
+  schemaVersion: 2;
+  kind: "post-cutover-deploy-recovery-intent";
+  recoveryId: string;
+  sourceCommit: string;
+  candidateSha256: string;
+  scope: string;
+  tag: string;
+  runId: number;
+  runAttempt: number;
+  confirmation: string;
+  target: TargetDescriptor;
+  targetSha256: string;
+  workerName: string;
+  producer: Producer;
+  producerJobId: number;
+  historicalAuthority: Record<string, unknown>;
+  historicalAuthorityDigest: string;
+  historical: PostCutoverRecoveryDescriptor & {
+    sourceCommit: string;
+    cutoverReceiptSha256: string;
+    ownershipSha256: string;
+    custodySha256: string;
+    cleanupSha256: string;
+  };
+  preDeployCustodyExpectation: CutoverReceipt["after"];
+  preDeployCustodySha256: string;
+  selection: {
+    executorIds: [string, string];
+    phaseATarget: TargetDescriptor;
+    phaseATargetSha256: string;
+  };
+  requests: PostCutoverRecoveryRequestIdentities;
+  reclaim: {
+    input: FailedWorkspaceReclaimInput;
+    deployedDigest: string;
+  };
+  recordedAt: string;
+}
+
+export interface PostCutoverRecoveryDraft {
+  schemaVersion: 2;
+  kind: "post-cutover-deploy-recovery-draft";
+  producer: Producer;
+  producerJobId: number;
+  intent: PostCutoverRecoveryIntent;
+  historicalCutover: CutoverReceipt;
+  preDeployCustody: CutoverBeforeState & { retiredPreviewId?: string };
+  phases: { a: DeploymentIdentity; b: DeploymentIdentity; f: DeploymentIdentity };
+  reclaim: FailedWorkspaceReclaimReceipt;
+  capacity: { afterReclaim: number; stableAgent: number; selection: number };
+  checkpoints: RecoveryCheckpoint[];
+  stateArtifact?: ArtifactReference;
+}
+
+export interface PostCutoverRecoveryReceipt
+  extends Omit<PostCutoverRecoveryDraft, "kind" | "capacity"> {
+  kind: "post-cutover-deploy-recovery-receipt";
+  capacity: {
+    afterReclaim: number;
+    stableAgent: number;
+    selection: number;
+    device: number;
+  };
+  device: { agentId: string; workspaceId: string };
+}
+
+function exactKeys(value: Record<string, unknown>, keys: readonly string[]) {
+  assert.deepEqual(Object.keys(value).sort(), [...keys].sort());
+}
+
+function artifactReference(value: unknown): ArtifactReference {
+  const row = object(value);
+  exactKeys(row, [
+    "artifactDigest",
+    "artifactId",
+    "artifactName",
+    "candidateSha256",
+    "runAttempt",
+    "runId",
+  ]);
+  const reference: ArtifactReference = {
+    runId: integer(row.runId),
+    runAttempt: integer(row.runAttempt),
+    artifactId: integer(row.artifactId),
+    artifactName: string(row.artifactName, 512),
+    artifactDigest: string(row.artifactDigest),
+    candidateSha256: digest(row.candidateSha256),
+  };
+  assert.match(reference.artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  return reference;
+}
+
+export function assertPostCutoverRecoveryDescriptor(
+  value: unknown,
+): asserts value is PostCutoverRecoveryDescriptor {
+  postCutoverRecoveryDescriptorConfirmation(value);
+  const row = object(value);
+  exactKeys(row, [
+    "candidate",
+    "cleanup",
+    "cleanupJobId",
+    "custody",
+    "cutover",
+    "failedDeploymentJobId",
+    "failedRunAttempt",
+    "failedRunId",
+    "ownership",
+    "schemaVersion",
+  ]);
+  assert.equal(row.schemaVersion, 1);
+  assert.equal(integer(row.failedRunId), exactHistorical.runId);
+  assert.equal(integer(row.failedRunAttempt), exactHistorical.runAttempt);
+  assert.equal(integer(row.failedDeploymentJobId), exactHistorical.failedDeploymentJobId);
+  assert.equal(integer(row.cleanupJobId), exactHistorical.cleanupJobId);
+  for (const key of ["candidate", "cutover", "ownership", "custody", "cleanup"] as const)
+    assert.deepEqual(artifactReference(row[key]), exactHistorical[key]);
+}
+
+function timestamp(value: unknown): string {
+  const text = string(value, 40);
+  assert.match(text, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/);
+  assert.equal(
+    new Date(text).toISOString(),
+    text.includes(".") ? text : text.replace(/Z$/, ".000Z"),
+  );
+  return text;
+}
+
+function deterministicId(domain: string, value: unknown): string {
+  const hash = createHash("sha256")
+    .update(`${domain}\0${canonicalJson(value)}`)
+    .digest("hex");
+  const variant = ((Number.parseInt(hash[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-${variant}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+function canonicalMember(bytes: Buffer, maximum = 1_048_576): Record<string, unknown> {
+  assert.ok(bytes.length > 0 && bytes.length <= maximum);
+  const value = object(JSON.parse(bytes.toString("utf8")));
+  assert.ok(bytes.equals(Buffer.from(`${canonicalJson(value)}\n`)));
+  return value;
+}
+
+export async function listRecoveryRunArtifacts(
+  request: ReturnType<typeof githubRequest>,
+  runId: number,
+): Promise<Record<string, unknown>[]> {
+  assert.ok(Number.isSafeInteger(runId) && runId > 0);
+  const artifacts: Record<string, unknown>[] = [];
+  let total = Number.POSITIVE_INFINITY;
+  for (let page = 1; artifacts.length < total; page++) {
+    assert.ok(page <= 20, "Recovery artifact pagination bound");
+    const listing = object(
+      await request(
+        `/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100&page=${page}`,
+      ),
+    );
+    assert.ok(
+      Number.isSafeInteger(listing.total_count) &&
+        Number(listing.total_count) >= 0 &&
+        Number(listing.total_count) <= 2000,
+    );
+    total = Number(listing.total_count);
+    assert.ok(Array.isArray(listing.artifacts) && listing.artifacts.length <= 100);
+    artifacts.push(...listing.artifacts.map(object));
+    assert.ok(artifacts.length <= total, "Recovery artifact listing exceeded total");
+    if (artifacts.length < total) assert.ok(listing.artifacts.length > 0);
+  }
+  assert.equal(artifacts.length, total, "Incomplete recovery artifact listing");
+  return artifacts;
+}
+
+async function runAttemptJobs(
+  request: ReturnType<typeof githubRequest>,
+  runId: number,
+  runAttempt: number,
+) {
+  const jobs: Record<string, unknown>[] = [];
+  let total = Number.POSITIVE_INFINITY;
+  for (let page = 1; jobs.length < total; page++) {
+    assert.ok(page <= 20, "Recovery job pagination bound");
+    const result = object(
+      await request(
+        `/repos/${repository}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100&page=${page}`,
+      ),
+    );
+    const observedTotal = integer(result.total_count);
+    assert.ok(observedTotal <= 2000 && Array.isArray(result.jobs) && result.jobs.length <= 100);
+    if (Number.isFinite(total)) assert.equal(observedTotal, total, "Recovery job total changed");
+    total = observedTotal;
+    jobs.push(...result.jobs.map(object));
+    assert.ok(jobs.length <= total, "Recovery job listing exceeded total");
+    if (jobs.length < total) assert.ok(result.jobs.length > 0);
+  }
+  assert.equal(jobs.length, total, "Incomplete recovery job listing");
+  assert.equal(new Set(jobs.map((job) => integer(job.id))).size, jobs.length);
+  return jobs;
+}
+
+async function jobsForRun(request: ReturnType<typeof githubRequest>) {
+  return runAttemptJobs(request, exactHistorical.runId, exactHistorical.runAttempt);
+}
+
+type TerminalProducerConclusion = "success" | "failure" | "cancelled";
+
+async function terminalProducerConclusion(
+  request: ReturnType<typeof githubRequest>,
+  input: {
+    runId: number;
+    runAttempt: number;
+    sourceCommit: string;
+    artifact: Record<string, unknown>;
+  },
+): Promise<TerminalProducerConclusion> {
+  const lineage = object(input.artifact.workflow_run);
+  assert.equal(lineage.id, input.runId);
+  assert.equal(lineage.repository_id, repositoryId);
+  assert.equal(lineage.head_repository_id, repositoryId);
+  assert.equal(lineage.head_sha, input.sourceCommit);
+  assert.equal(lineage.head_branch, "main");
+  assert.equal(input.artifact.expired, false);
+  const createdAt = Date.parse(timestamp(input.artifact.created_at));
+  const matching = (await runAttemptJobs(request, input.runId, input.runAttempt)).filter(
+    (job) => job.name === "initial-installed-deployment",
+  );
+  assert.equal(matching.length, 1, "Missing or duplicate terminal recovery producer job");
+  const job = matching[0];
+  assert.ok(job);
+  assert.ok(integer(job.id) > 0);
+  assert.equal(job.run_id, input.runId);
+  assert.equal(job.head_sha, input.sourceCommit);
+  assert.equal(job.status, "completed");
+  assert.ok(
+    job.conclusion === "success" || job.conclusion === "failure" || job.conclusion === "cancelled",
+  );
+  assert.ok(Array.isArray(job.labels) && job.labels.includes("ubuntu-24.04"));
+  assert.equal(job.labels.includes("self-hosted"), false);
+  const startedAt = Date.parse(timestamp(job.started_at));
+  const completedAt = Date.parse(timestamp(job.completed_at));
+  assert.ok(startedAt <= createdAt && createdAt <= completedAt);
+  return job.conclusion;
+}
+
+function exactHistoricalJob(
+  jobs: Record<string, unknown>[],
+  id: number,
+  name: string,
+): Record<string, unknown> {
+  const matching = jobs.filter((job) => job.id === id && job.name === name);
+  assert.equal(matching.length, 1);
+  const job = matching[0];
+  assert.ok(job);
+  assert.equal(job.run_id, exactHistorical.runId);
+  assert.equal(job.head_sha, exactHistorical.sourceCommit);
+  assert.equal(job.status, "completed");
+  assert.equal(job.conclusion, "failure");
+  assert.ok(Array.isArray(job.labels) && job.labels.includes("ubuntu-24.04"));
+  assert.equal(job.labels.includes("self-hosted"), false);
+  timestamp(job.started_at);
+  timestamp(job.completed_at);
+  return job;
+}
+
+async function authenticateArtifactWindow(
+  request: ReturnType<typeof githubRequest>,
+  reference: ArtifactReference,
+  job: Record<string, unknown>,
+) {
+  const artifact = object(
+    await request(`/repos/${repository}/actions/artifacts/${reference.artifactId}`),
+  );
+  assert.equal(artifact.id, reference.artifactId);
+  assert.equal(artifact.name, reference.artifactName);
+  assert.equal(artifact.digest, reference.artifactDigest);
+  assert.equal(artifact.expired, false);
+  const lineage = object(artifact.workflow_run);
+  assert.equal(lineage.id, reference.runId);
+  assert.equal(lineage.repository_id, repositoryId);
+  assert.equal(lineage.head_repository_id, repositoryId);
+  assert.equal(lineage.head_sha, exactHistorical.sourceCommit);
+  assert.equal(lineage.head_branch, "main");
+  const created = Date.parse(timestamp(artifact.created_at));
+  assert.ok(
+    created >= Date.parse(timestamp(job.started_at)) &&
+      created <= Date.parse(timestamp(job.completed_at)),
+  );
+}
+
+function assertFailedShape(ownership: SelectionOwnership) {
+  const failureShape = ownership.body.setupFailure;
+  assert.deepEqual(failureShape, {
+    stage: "create-workspace",
+    case: null,
+    step: "enter-stage",
+    category: "coordinator",
+    operationId: "createWorkspace",
+    status: 401,
+    code: "unauthenticated",
+    retryable: false,
+    retryAfterMs: null,
+    journalStep: null,
+    journalCode: null,
+  });
+  assert.equal(ownership.body.setupStage, "create-workspace");
+  assert.equal(ownership.body.setupCase, null);
+  assert.equal(ownership.body.setupStep, "enter-stage");
+  assert.ok(ownership.body.reviewedModel);
+  assert.equal(
+    ownership.body.roles.every((role) => role.issuance === "not-attempted"),
+    true,
+  );
+  assert.deepEqual(ownership.body.stages, []);
+  assert.deepEqual(ownership.body.jobs, []);
+  assert.deepEqual(ownership.body.admissions, []);
+  assert.deepEqual(ownership.body.exports, []);
+  assert.equal(ownership.body.nativeClosure, "not-started");
+}
+
+function assertBlockedNoEffects(cleanup: SelectionCleanup, ownership: SelectionOwnership) {
+  assert.equal(cleanup.schemaVersion, 1);
+  assert.equal(cleanup.state, "blocked");
+  assert.equal(cleanup.roles.length, ownership.body.roles.length);
+  assert.ok(cleanup.roles.every((role) => role.state === "not-issued"));
+  assert.deepEqual(cleanup.stages, []);
+  assert.deepEqual(cleanup.jobs, []);
+  assert.deepEqual(cleanup.admissions, []);
+  assert.ok(cleanup.executors.every((executor) => executor.state === "not-issued"));
+  if (cleanup.finalDeployment !== undefined)
+    assert.deepEqual(cleanup.finalDeployment, ownership.body.issuanceDeployment);
+}
+
+export async function rejectPriorTerminalRecovery(
+  request: ReturnType<typeof githubRequest>,
+  input: {
+    sourceCommit: string;
+    scope: string;
+    runId: number;
+    runAttempt: number;
+    candidateSha256: string;
+  },
+) {
+  const statePrefix = `post-cutover-recovery-state-${input.sourceCommit}-${input.scope}-${input.runId}-`;
+  const terminalPrefix = `post-cutover-recovery-terminal-${input.sourceCommit}-${input.scope}-${input.runId}-`;
+  const artifacts = await listRecoveryRunArtifacts(request, input.runId);
+  for (const artifact of artifacts) {
+    const name = string(artifact.name);
+    const prefix = name.startsWith(terminalPrefix)
+      ? terminalPrefix
+      : name.startsWith(statePrefix)
+        ? statePrefix
+        : undefined;
+    if (!prefix) continue;
+    const attempt = Number(name.slice(prefix.length));
+    if (!Number.isSafeInteger(attempt) || attempt <= 0 || attempt >= input.runAttempt) continue;
+    const reference: ArtifactReference = {
+      runId: input.runId,
+      runAttempt: attempt,
+      artifactId: integer(artifact.id),
+      artifactName: name,
+      artifactDigest: string(artifact.digest),
+      candidateSha256: input.candidateSha256,
+    };
+    if (prefix === terminalPrefix) {
+      const bytes = await request.verifyArtifact(
+        reference,
+        "post-cutover-recovery/post-cutover-recovery-receipt.json",
+      );
+      assert.ok(bytes);
+      const receipt = canonicalMember(bytes) as unknown as PostCutoverRecoveryReceipt;
+      assertPostCutoverRecoveryReceipt(receipt, {
+        sourceCommit: input.sourceCommit,
+        candidateSha256: input.candidateSha256,
+        scope: input.scope,
+        workerName: receipt.intent.workerName,
+      });
+      if (
+        (await terminalProducerConclusion(request, {
+          runId: input.runId,
+          runAttempt: attempt,
+          sourceCommit: input.sourceCommit,
+          artifact,
+        })) === "success"
+      )
+        throw new Error("Completed post-cutover recovery cannot be rerun; use verify");
+      continue;
+    }
+    const bytes = await request.verifyArtifact(
+      reference,
+      "post-cutover-recovery/recovery-status.json",
+    );
+    assert.ok(bytes);
+    const status = canonicalMember(bytes);
+    exactKeys(status, [
+      "checkpoints",
+      "recoveryId",
+      "schemaVersion",
+      "stage",
+      "statusSha256",
+      "terminal",
+    ]);
+    assert.equal(status.schemaVersion, 1);
+    assert.equal(
+      status.statusSha256,
+      sha256(
+        canonicalJson({
+          recoveryId: status.recoveryId,
+          terminal: status.terminal,
+          checkpoints: status.checkpoints,
+          stage: status.stage,
+        }),
+      ),
+    );
+    if (status.terminal) {
+      assert.equal(status.stage, "terminal");
+      assert.ok(
+        Array.isArray(status.checkpoints) &&
+          status.checkpoints.includes("post-cutover-recovery-receipt.json"),
+      );
+      if (
+        (await terminalProducerConclusion(request, {
+          runId: input.runId,
+          runAttempt: attempt,
+          sourceCommit: input.sourceCommit,
+          artifact,
+        })) === "success"
+      )
+        throw new Error("Completed post-cutover recovery cannot be rerun; use verify");
+    }
+  }
+}
+
+export async function priorRecoveryIntent(
+  request: ReturnType<typeof githubRequest>,
+  proposed: PostCutoverRecoveryIntent,
+): Promise<PostCutoverRecoveryIntent | undefined> {
+  const prefix = `post-cutover-recovery-intent-${proposed.sourceCommit}-${proposed.scope}-${proposed.runId}-`;
+  const statePrefix = `post-cutover-recovery-state-${proposed.sourceCommit}-${proposed.scope}-${proposed.runId}-`;
+  const artifacts = await listRecoveryRunArtifacts(request, proposed.runId);
+  for (const artifact of artifacts.filter((row) => string(row.name).startsWith(statePrefix))) {
+    const attempt = Number(string(artifact.name).slice(statePrefix.length));
+    if (!Number.isSafeInteger(attempt) || attempt >= proposed.runAttempt) continue;
+    const reference: ArtifactReference = {
+      runId: proposed.runId,
+      runAttempt: attempt,
+      artifactId: integer(artifact.id),
+      artifactName: string(artifact.name),
+      artifactDigest: string(artifact.digest),
+      candidateSha256: proposed.candidateSha256,
+    };
+    const statusBytes = await request.verifyArtifact(
+      reference,
+      "post-cutover-recovery/recovery-status.json",
+    );
+    assert.ok(statusBytes);
+    const status = canonicalMember(statusBytes);
+    exactKeys(status, [
+      "checkpoints",
+      "recoveryId",
+      "schemaVersion",
+      "stage",
+      "statusSha256",
+      "terminal",
+    ]);
+    assert.equal(status.schemaVersion, 1);
+    assert.equal(status.recoveryId, proposed.recoveryId);
+    assert.equal(typeof status.terminal, "boolean");
+    assert.ok(Array.isArray(status.checkpoints));
+    assert.equal(
+      status.statusSha256,
+      sha256(
+        canonicalJson({
+          recoveryId: status.recoveryId,
+          terminal: status.terminal,
+          checkpoints: status.checkpoints,
+          stage: status.stage,
+        }),
+      ),
+    );
+    if (status.terminal) {
+      assert.ok(status.checkpoints.includes("post-cutover-recovery-receipt.json"));
+      if (
+        (await terminalProducerConclusion(request, {
+          runId: proposed.runId,
+          runAttempt: attempt,
+          sourceCommit: proposed.sourceCommit,
+          artifact,
+        })) === "success"
+      )
+        throw new Error("Completed post-cutover recovery cannot be rerun; use verify");
+    }
+  }
+  const prior = artifacts
+    .filter((row) => string(row.name).startsWith(prefix))
+    .map((row) => ({
+      row,
+      attempt: Number(string(row.name).slice(prefix.length)),
+    }))
+    .filter(
+      (entry) =>
+        Number.isSafeInteger(entry.attempt) &&
+        entry.attempt > 0 &&
+        entry.attempt < proposed.runAttempt,
+    )
+    .sort((a, b) => b.attempt - a.attempt)[0];
+  if (!prior) return undefined;
+  const reference: ArtifactReference = {
+    runId: proposed.runId,
+    runAttempt: prior.attempt,
+    artifactId: integer(prior.row.id),
+    artifactName: string(prior.row.name),
+    artifactDigest: string(prior.row.digest),
+    candidateSha256: proposed.candidateSha256,
+  };
+  const bytes = await request.verifyArtifact(reference, "recovery-intent.json");
+  assert.ok(bytes);
+  const retained = canonicalMember(bytes) as unknown as PostCutoverRecoveryIntent;
+  assert.equal(retained.kind, "post-cutover-deploy-recovery-intent");
+  const stable = (intent: PostCutoverRecoveryIntent) => {
+    const {
+      runAttempt: _attempt,
+      recordedAt: _recorded,
+      producer: _producer,
+      producerJobId: _producerJobId,
+      ...value
+    } = intent;
+    return value;
+  };
+  assert.deepEqual(stable(retained), stable(proposed));
+  assert.ok(retained.runAttempt < proposed.runAttempt);
+  return proposed;
+}
+
+async function publicProtocol(origin: string, transport: typeof fetch = fetch) {
+  const response = await transport(`${origin}/v1/protocol`, {
+    method: "GET",
+    redirect: "error",
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(15000),
+  });
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.ok(bytes.length > 0 && bytes.length <= 1_048_576);
+  const protocol = object(JSON.parse(bytes.toString("utf8")));
+  assert.equal(protocol.protocolVersion, "1.0");
+  assert.match(string(protocol.deploymentId), /^[a-f0-9]{64}$/);
+  return string(protocol.deploymentId);
+}
+
+export async function authenticatePostCutoverRecovery(input: {
+  loaded: LoadedDeviceCandidate;
+  descriptor: PostCutoverRecoveryDescriptor;
+  target: TargetDescriptor;
+  confirmation: string;
+  request?: ReturnType<typeof githubRequest>;
+  transport?: typeof fetch;
+}) {
+  assertPostCutoverRecoveryDescriptor(input.descriptor);
+  assertTarget(input.target);
+  assert.equal(input.target.backend, "free", "Post-cutover recovery is Cloudflare Free only");
+  const context = currentDeviceJobContext();
+  assert.equal(context.job, "initial");
+  assert.equal(context.operation, "recover");
+  assert.equal(context.sourceCommit, input.loaded.candidate.sourceCommit);
+  const request = input.request ?? githubRequest(process.env.GITHUB_TOKEN);
+  const currentJob = await authorizeCurrentDeviceJob({ loaded: input.loaded, context }, request);
+  await trustedMain(input.loaded.candidate, request);
+  await rejectPriorTerminalRecovery(request, {
+    sourceCommit: input.loaded.candidate.sourceCommit,
+    scope: input.loaded.candidate.scope,
+    runId: context.runId,
+    runAttempt: context.runAttempt,
+    candidateSha256: input.loaded.hash,
+  });
+  const recoveryBinding: PostCutoverRecoveryConfirmation = {
+    runId: exactHistorical.runId,
+    runAttempt: exactHistorical.runAttempt,
+    failedCandidateSha256: exactHistorical.candidateSha256,
+  };
+  assert.equal(
+    input.confirmation,
+    postCutoverRecoveryConfirmation(
+      input.loaded.candidate.tag,
+      input.loaded.candidate.sourceCommit,
+      input.loaded.candidate.scope,
+      recoveryBinding,
+    ),
+  );
+  const candidateBytes = await request.verifyArtifact(input.descriptor.candidate, "candidate.json");
+  assert.ok(candidateBytes && candidateBytes.length <= 8_000_000);
+  const historicalCandidate = JSON.parse(candidateBytes.toString("utf8")) as CandidateManifest;
+  assertCandidate(historicalCandidate);
+  assert.equal(candidateBytes.toString("utf8"), `${canonicalJson(historicalCandidate)}\n`);
+  assert.equal(sha256(candidateBytes), exactHistorical.candidateSha256);
+  assert.equal(historicalCandidate.sourceCommit, exactHistorical.sourceCommit);
+  await verifyHistoricalCandidateProducer(historicalCandidate, input.descriptor.candidate, request);
+  const historicalLoaded = {
+    candidate: historicalCandidate,
+    hash: exactHistorical.candidateSha256,
+  };
+  const ownershipArtifacts = await readHistoricalSelectionOwnershipArtifacts(
+    {
+      loaded: historicalLoaded,
+      currentSourceCommit: input.loaded.candidate.sourceCommit,
+      ownership: input.descriptor.ownership,
+      custody: input.descriptor.custody,
+    },
+    request,
+  );
+  assert.equal(ownershipArtifacts.conclusion, "failure");
+  const ownership = ownershipArtifacts.ownership.value as unknown as SelectionOwnership;
+  assertSelectionOwnership(ownership);
+  assertFailedShape(ownership);
+  const jobs = await jobsForRun(request);
+  const failedJob = exactHistoricalJob(
+    jobs,
+    exactHistorical.failedDeploymentJobId,
+    "initial-installed-deployment",
+  );
+  assert.equal(ownership.jobId, exactHistorical.failedDeploymentJobId);
+  const cleanupJob = exactHistoricalJob(jobs, exactHistorical.cleanupJobId, "live-device-cleanup");
+  await authenticateArtifactWindow(request, input.descriptor.cutover, failedJob);
+  await authenticateArtifactWindow(request, input.descriptor.cleanup, cleanupJob);
+  const cutoverMembers = await request.verifyArtifactMembers(input.descriptor.cutover, {
+    "cutover-intent.json": 1_048_576,
+    "cutover-receipt.json": 1_048_576,
+    "selection/cutover-intent.json": 1_048_576,
+    "selection/cutover-receipt.json": 1_048_576,
+  });
+  const cutoverBytes = cutoverMembers.members["cutover-receipt.json"];
+  const selectionCutoverBytes = cutoverMembers.members["selection/cutover-receipt.json"];
+  assert.ok(cutoverBytes && selectionCutoverBytes);
+  const cutoverReceipt = canonicalMember(cutoverBytes);
+  const selectionCutoverReceipt = canonicalMember(selectionCutoverBytes);
+  assert.deepEqual(cutoverReceipt, selectionCutoverReceipt);
+  assertCutoverReceipt(cutoverReceipt, {
+    sourceCommit: exactHistorical.sourceCommit,
+    candidateSha256: exactHistorical.candidateSha256,
+    runId: exactHistorical.runId,
+    runAttempt: exactHistorical.runAttempt,
+  });
+  const historicalCutover = cutoverReceipt;
+  const cleanupMembers = await request.verifyArtifactMembers(input.descriptor.cleanup, {
+    "selection-cleanup.json": 1_048_576,
+  });
+  const cleanupBytes = cleanupMembers.members["selection-cleanup.json"];
+  assert.ok(cleanupBytes);
+  const cleanupDocument = canonicalMember(cleanupBytes);
+  exactKeys(cleanupDocument, [
+    "body",
+    "candidateSha256",
+    "checkedAt",
+    "custody",
+    "jobId",
+    "ownership",
+    "producer",
+    "schemaVersion",
+    "scope",
+    "sourceCommit",
+  ]);
+  assert.equal(cleanupDocument.sourceCommit, exactHistorical.sourceCommit);
+  assert.equal(cleanupDocument.candidateSha256, exactHistorical.candidateSha256);
+  assert.equal(cleanupDocument.jobId, exactHistorical.cleanupJobId);
+  assert.deepEqual(cleanupDocument.ownership, input.descriptor.ownership);
+  assert.deepEqual(cleanupDocument.custody, input.descriptor.custody);
+  const cleanup = cleanupDocument.body as SelectionCleanup;
+  assertBlockedNoEffects(cleanup, ownership);
+  const declared = object(object(input.target.operator).deployment);
+  assert.equal(historicalCutover.workerName, declared.name);
+  assert.equal(historicalCutover.backend, "free");
+  const controlPlaneDeploymentId = await publicProtocol(
+    string(declared.origin),
+    input.transport ?? fetch,
+  );
+  const oldModel = ownership.body.reviewedModel;
+  assert.ok(oldModel);
+  const oldAgentRequest = releaseAgentCreateBody(oldModel);
+  const oldWorkspaceRequest = releaseWorkspaceCreateBody(
+    exactHistorical.candidateSha256,
+    "workspace",
+  );
+  assert.equal(ownership.body.workspaceRequestId, oldWorkspaceRequest.requestId);
+  const historicalAuthority = {
+    descriptor: { ...input.descriptor, sourceCommit: exactHistorical.sourceCommit },
+    failure: ownership.body.setupFailure,
+    cleanup,
+    oldAgentRequest,
+    oldWorkspaceRequest,
+    currentV5: historicalCutover.after,
+    cutoverReceiptSha256: sha256(canonicalJson(historicalCutover)),
+    ownershipSha256: ownershipArtifacts.ownership.sha256,
+    custodySha256: ownershipArtifacts.custody.sha256,
+    cleanupSha256: sha256(cleanupBytes),
+    failedCandidateSha256: exactHistorical.candidateSha256,
+    stableAgentRequestId: releaseAgentCreateBody(oldModel).requestId,
+    newSourceCommit: input.loaded.candidate.sourceCommit,
+    newCandidateSha256: input.loaded.hash,
+  };
+  const historicalAuthorityDigest = sha256(canonicalJson(historicalAuthority));
+  const targetSha256 = sha256(canonicalJson(input.target));
+  const recoveryId = postCutoverRecoveryId({
+    historicalAuthorityDigest,
+    sourceCommit: input.loaded.candidate.sourceCommit,
+    candidateSha256: input.loaded.hash,
+    scope: input.loaded.candidate.scope,
+    targetSha256,
+  });
+  const reclaimInput: FailedWorkspaceReclaimInput = {
+    reclaimRequestId: deterministicId("fortipi.failed-workspace-reclaim.v1", recoveryId),
+    historicalAuthorityDigest,
+    failedRunId: exactHistorical.runId,
+    failedRunAttempt: exactHistorical.runAttempt,
+    failedCandidateSha256: exactHistorical.candidateSha256,
+    recoveryCandidateSha256: input.loaded.hash,
+    recoverySourceSha: sha256(input.loaded.candidate.sourceCommit),
+    controlPlaneDeploymentId,
+    createRequest: oldWorkspaceRequest,
+  };
+  const deployedDigest = await failedWorkspaceReclaimDigest(reclaimInput);
+  const requestId = (label: string) =>
+    deterministicId("fortipi.post-cutover-recovery.request.v1", { recoveryId, label });
+  const executorIds: [string, string] = [
+    `recovery-a-${recoveryId.replaceAll("-", "").slice(0, 24)}`,
+    `recovery-b-${recoveryId.replaceAll("-", "").slice(0, 24)}`,
+  ];
+  const selectionCases = [
+    "preferred-a",
+    "preferred-b",
+    "override-a",
+    "stale-revision",
+    "stale-executor",
+    "expired-grant",
+  ];
+  const selectionRoleNames = [
+    "writer",
+    "peer-a",
+    "peer-b",
+    ...selectionCases.flatMap((name) => [`${name}-client`, `${name}-export`]),
+  ];
+  const deviceRoleNames = [
+    "bootstrap-client",
+    "workspace-writer",
+    "workspace-reader",
+    "client",
+    "a",
+    "b",
+  ];
+  const requests: PostCutoverRecoveryRequestIdentities = {
+    selection: {
+      executorIds,
+      conversationRequestIds: Object.fromEntries(
+        selectionCases.map((name) => [name, requestId(`selection:conversation:${name}`)]),
+      ),
+      roles: selectionRoleNames.map((name) => ({
+        name,
+        mintRequestId: requestId(`selection:role:${name}:mint`),
+        revokeRequestId: requestId(`selection:role:${name}:revoke`),
+      })),
+      executorRevocations: [
+        requestId("selection:executor:a:revoke"),
+        requestId("selection:executor:b:revoke"),
+      ],
+    },
+    device: {
+      allocationId: requestId("device:allocation"),
+      executorIds: {
+        a: `device-a-${recoveryId.replaceAll("-", "").slice(0, 24)}`,
+        b: `device-b-${recoveryId.replaceAll("-", "").slice(0, 24)}`,
+      },
+      roles: deviceRoleNames.map((name) => ({
+        name,
+        mintRequestId: requestId(`device:role:${name}:mint`),
+        revokeRequestId: requestId(`device:role:${name}:revoke`),
+        grantId: requestId(`device:role:${name}:grant`),
+      })),
+    },
+  };
+  const phaseATarget = selectionTarget(input.target, executorIds);
+  const intent: PostCutoverRecoveryIntent = {
+    schemaVersion: 2,
+    kind: "post-cutover-deploy-recovery-intent",
+    recoveryId,
+    sourceCommit: input.loaded.candidate.sourceCommit,
+    candidateSha256: input.loaded.hash,
+    scope: input.loaded.candidate.scope,
+    tag: input.loaded.candidate.tag,
+    runId: context.runId,
+    runAttempt: context.runAttempt,
+    confirmation: input.confirmation,
+    target: input.target,
+    targetSha256,
+    workerName: string(declared.name),
+    producer: currentJob.producer,
+    producerJobId: currentJob.job.id,
+    historicalAuthority,
+    historicalAuthorityDigest,
+    historical: {
+      ...input.descriptor,
+      sourceCommit: exactHistorical.sourceCommit,
+      cutoverReceiptSha256: sha256(canonicalJson(historicalCutover)),
+      ownershipSha256: ownershipArtifacts.ownership.sha256,
+      custodySha256: ownershipArtifacts.custody.sha256,
+      cleanupSha256: sha256(cleanupBytes),
+    },
+    preDeployCustodyExpectation: historicalCutover.after,
+    preDeployCustodySha256: sha256(canonicalJson(historicalCutover.after)),
+    selection: {
+      executorIds,
+      phaseATarget,
+      phaseATargetSha256: sha256(canonicalJson(phaseATarget)),
+    },
+    requests,
+    reclaim: { input: reclaimInput, deployedDigest },
+    recordedAt: new Date().toISOString(),
+  };
+  assert.equal(canonicalJson(intent).includes("Bearer "), false);
+  const resumedIntent = await priorRecoveryIntent(request, intent);
+  return {
+    intent: resumedIntent ?? intent,
+    historicalCutover,
+    ownership,
+    cleanup,
+    currentJob,
+  };
+}
+
+export async function restorePriorRecoveryCheckpoints(
+  request: ReturnType<typeof githubRequest>,
+  intent: PostCutoverRecoveryIntent,
+  out: string,
+) {
+  const artifacts = await listRecoveryRunArtifacts(request, intent.runId);
+  const currentAttempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+  assert.ok(Number.isSafeInteger(currentAttempt) && currentAttempt > 0);
+  const writeExact = async (path: string, bytes: Buffer) => {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      assert.deepEqual(await readFile(path), bytes);
+    }
+  };
+  const restore = async (prefix: string, members: Readonly<Record<string, number>>) => {
+    const base = `${prefix}-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`;
+    const selected = artifacts
+      .filter((artifact) => string(artifact.name).startsWith(base))
+      .map((artifact) => ({ artifact, attempt: Number(string(artifact.name).slice(base.length)) }))
+      .filter(
+        (entry) =>
+          Number.isSafeInteger(entry.attempt) &&
+          entry.attempt > 0 &&
+          entry.attempt < currentAttempt,
+      )
+      .sort((a, b) => b.attempt - a.attempt)[0];
+    if (!selected) return;
+    const reference: ArtifactReference = {
+      runId: intent.runId,
+      runAttempt: selected.attempt,
+      artifactId: integer(selected.artifact.id),
+      artifactName: string(selected.artifact.name),
+      artifactDigest: string(selected.artifact.digest),
+      candidateSha256: intent.candidateSha256,
+    };
+    const verified = await request.verifyArtifactMembers(reference, members);
+    for (const [name, bytes] of Object.entries(verified.members))
+      await writeFile(resolve(out, name), bytes, { flag: "wx", mode: 0o600 });
+  };
+  await restore("post-cutover-recovery-phase-a", {
+    "phase-a-checkpoint.json": 1_048_576,
+    "pre-deploy-custody.json": 1_048_576,
+  });
+  await restore("post-cutover-recovery-reclaim", {
+    "reclaim-checkpoint.json": 1_048_576,
+  });
+  await restore("post-cutover-recovery-phase-b", {
+    "phase-b-checkpoint.json": 1_048_576,
+  });
+  await restore("post-cutover-recovery-phase-f", {
+    "phase-f-checkpoint.json": 1_048_576,
+  });
+  const terminalBase = `post-cutover-recovery-terminal-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`;
+  const terminal = artifacts
+    .filter((artifact) => string(artifact.name).startsWith(terminalBase))
+    .map((artifact) => ({
+      artifact,
+      attempt: Number(string(artifact.name).slice(terminalBase.length)),
+    }))
+    .filter(
+      (entry) =>
+        Number.isSafeInteger(entry.attempt) && entry.attempt > 0 && entry.attempt < currentAttempt,
+    )
+    .sort((a, b) => b.attempt - a.attempt)[0];
+  if (terminal) {
+    const conclusion = await terminalProducerConclusion(request, {
+      runId: intent.runId,
+      runAttempt: terminal.attempt,
+      sourceCommit: intent.sourceCommit,
+      artifact: terminal.artifact,
+    });
+    assert.notEqual(conclusion, "success", "Completed recovery cannot be restored for rerun");
+    const reference: ArtifactReference = {
+      runId: intent.runId,
+      runAttempt: terminal.attempt,
+      artifactId: integer(terminal.artifact.id),
+      artifactName: string(terminal.artifact.name),
+      artifactDigest: string(terminal.artifact.digest),
+      candidateSha256: intent.candidateSha256,
+    };
+    const terminalMembers = {
+      "post-cutover-recovery/post-cutover-recovery-receipt.json": 1_048_576,
+      "deployment.json": 65_536,
+      "selection/selection.json": 1_048_576,
+      "devices/ownership/ownership.json": 1_048_576,
+      "devices/custody/custody.json": 65_536,
+      "devices/initial/deployment.json": 65_536,
+      "devices/initial/deployment.cli.json": 65_536,
+      "devices/initial/seed.json": 2_000_000,
+      "devices/initial/ownership.json": 1_048_576,
+      "devices/initial/selection.json": 1_048_576,
+    } as const;
+    const verified = await request.verifyArtifactMembers(reference, terminalMembers);
+    const bytes = verified.members["post-cutover-recovery/post-cutover-recovery-receipt.json"];
+    assert.ok(bytes);
+    const receipt = canonicalMember(bytes) as unknown as PostCutoverRecoveryReceipt;
+    assertPostCutoverRecoveryReceipt(receipt, {
+      sourceCommit: intent.sourceCommit,
+      candidateSha256: intent.candidateSha256,
+      scope: intent.scope,
+      workerName: receipt.intent.workerName,
+    });
+    assert.equal(receipt.intent.recoveryId, intent.recoveryId);
+    const root = dirname(out);
+    for (const [member, destination] of [
+      [
+        "post-cutover-recovery/post-cutover-recovery-receipt.json",
+        resolve(out, "prior-post-cutover-recovery-receipt.json"),
+      ],
+      ["deployment.json", resolve(root, "deployment.json")],
+      ["selection/selection.json", resolve(root, "selection/selection.json")],
+      ["devices/ownership/ownership.json", resolve(root, "devices/ownership/ownership.json")],
+      ["devices/custody/custody.json", resolve(root, "devices/custody/custody.json")],
+      ["devices/initial/deployment.json", resolve(root, "devices/initial/deployment.json")],
+      ["devices/initial/deployment.cli.json", resolve(root, "devices/initial/deployment.cli.json")],
+      ["devices/initial/seed.json", resolve(root, "devices/initial/seed.json")],
+      ["devices/initial/ownership.json", resolve(root, "devices/initial/ownership.json")],
+      ["devices/initial/selection.json", resolve(root, "devices/initial/selection.json")],
+    ] as const) {
+      const memberBytes = verified.members[member];
+      assert.ok(memberBytes);
+      await writeExact(destination, memberBytes);
+    }
+  }
+  const stateBases = [
+    `post-cutover-recovery-state-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`,
+    `post-cutover-recovery-selection-state-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`,
+    `post-cutover-recovery-application-partial-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`,
+  ];
+  const stateCandidates = artifacts
+    .flatMap((artifact) => {
+      const name = string(artifact.name);
+      const base = stateBases.find((candidate) => name.startsWith(candidate));
+      return base
+        ? [
+            {
+              artifact,
+              attempt: Number(name.slice(base.length)),
+              priority: base.includes("selection-state")
+                ? 2
+                : base.includes("application-partial")
+                  ? 1
+                  : 0,
+            },
+          ]
+        : [];
+    })
+    .filter(
+      (entry) =>
+        Number.isSafeInteger(entry.attempt) && entry.attempt > 0 && entry.attempt < currentAttempt,
+    );
+  const stageRank = (stage: string) => {
+    const ranks: Record<string, number> = {
+      "intent-authenticated": 0,
+      "phase-a-provider-observed": 1,
+      "reclaim-complete": 2,
+      "phase-b-provider-observed": 3,
+      "application-selection-complete": 4,
+      "phase-f-provider-observed": 5,
+      "selection-complete": 6,
+      terminal: 7,
+    };
+    const rank = ranks[stage];
+    assert.ok(rank !== undefined, `Unknown recovery stage: ${stage}`);
+    return rank;
+  };
+  let state:
+    | ((typeof stateCandidates)[number] & {
+        reference: ArtifactReference;
+        status: Record<string, unknown>;
+        statusBytes: Buffer;
+        rank: number;
+      })
+    | undefined;
+  for (const candidate of stateCandidates) {
+    const reference: ArtifactReference = {
+      runId: intent.runId,
+      runAttempt: candidate.attempt,
+      artifactId: integer(candidate.artifact.id),
+      artifactName: string(candidate.artifact.name),
+      artifactDigest: string(candidate.artifact.digest),
+      candidateSha256: intent.candidateSha256,
+    };
+    const statusBytes = await request.verifyArtifact(
+      reference,
+      "post-cutover-recovery/recovery-status.json",
+    );
+    assert.ok(statusBytes);
+    const status = canonicalMember(statusBytes);
+    assert.equal(status.recoveryId, intent.recoveryId);
+    assert.ok(Array.isArray(status.checkpoints));
+    assert.equal(
+      status.statusSha256,
+      sha256(
+        canonicalJson({
+          recoveryId: status.recoveryId,
+          terminal: status.terminal,
+          checkpoints: status.checkpoints,
+          stage: status.stage,
+        }),
+      ),
+    );
+    const rank = stageRank(string(status.stage));
+    if (status.terminal) {
+      const conclusion = await terminalProducerConclusion(request, {
+        runId: intent.runId,
+        runAttempt: candidate.attempt,
+        sourceCommit: intent.sourceCommit,
+        artifact: candidate.artifact,
+      });
+      assert.notEqual(conclusion, "success", "Completed recovery cannot be restored for rerun");
+    }
+    const authenticated = { ...candidate, reference, status, statusBytes, rank };
+    if (
+      !state ||
+      authenticated.rank > state.rank ||
+      (authenticated.rank === state.rank && authenticated.attempt > state.attempt) ||
+      (authenticated.rank === state.rank &&
+        authenticated.attempt === state.attempt &&
+        authenticated.priority > state.priority)
+    )
+      state = authenticated;
+  }
+  if (!state) return;
+  const { reference, status, statusBytes } = state;
+  assert.ok(Array.isArray(status.checkpoints));
+  const checkpoints = new Set(status.checkpoints.map((value: unknown) => string(value)));
+  await writeExact(resolve(out, "recovery-status.json"), statusBytes);
+  const restoreMember = async (member: string, destination: string, required = true) => {
+    const bytes = await request.verifyArtifact(reference, member);
+    if (!bytes) {
+      assert.equal(required, false, `Required recovery member missing: ${member}`);
+      return false;
+    }
+    await writeExact(destination, bytes);
+    return true;
+  };
+  for (const name of ["phase-b-checkpoint.json", "phase-f-checkpoint.json"])
+    if (checkpoints.has(name))
+      await restoreMember(`post-cutover-recovery/${name}`, resolve(out, name));
+  for (const name of [
+    "selection-partial.json",
+    "post-cutover-recovery-draft.json",
+    "selection-complete.json",
+  ])
+    if (checkpoints.has(name))
+      await restoreMember(`post-cutover-recovery/${name}`, resolve(out, name));
+  if (checkpoints.has("post-cutover-recovery-receipt.json"))
+    await restoreMember(
+      "post-cutover-recovery/post-cutover-recovery-receipt.json",
+      resolve(out, "prior-post-cutover-recovery-receipt.json"),
+    );
+  const root = dirname(out);
+  for (const [member, destination] of [
+    ["deployment.json", resolve(root, "deployment.json")],
+    ["selection/selection.json", resolve(root, "selection/selection.json")],
+    [
+      "selection/ownership/selection-ownership.json",
+      resolve(out, "resume-selection-ownership.json"),
+    ],
+    ["selection/custody/selection-custody.json", resolve(out, "resume-selection-custody.json")],
+    ["devices/ownership/ownership.json", resolve(root, "devices/ownership/ownership.json")],
+    ["devices/custody/custody.json", resolve(root, "devices/custody/custody.json")],
+    ["devices/initial/deployment.json", resolve(root, "devices/initial/deployment.json")],
+    ["devices/initial/deployment.cli.json", resolve(root, "devices/initial/deployment.cli.json")],
+    ["devices/initial/seed.json", resolve(root, "devices/initial/seed.json")],
+    ["devices/initial/ownership.json", resolve(root, "devices/initial/ownership.json")],
+    ["devices/initial/selection.json", resolve(root, "devices/initial/selection.json")],
+  ] as const)
+    await restoreMember(member, destination, false);
+}
+
+export async function persistPostCutoverRecoveryIntent(input: {
+  candidatePath: string;
+  descriptorPath: string;
+  targetPath: string;
+  proofsPath: string;
+  confirmation: string;
+  out: string;
+}) {
+  const candidate = (await readJson(input.candidatePath)) as CandidateManifest;
+  assertCandidate(candidate);
+  const loaded = { candidate, hash: sha256(await readFile(input.candidatePath)) };
+  const descriptor = (await readJson(input.descriptorPath)) as PostCutoverRecoveryDescriptor;
+  const target = (await readJson(input.targetPath)) as TargetDescriptor;
+  const proofBundle = await readProofBundle(input.proofsPath);
+  const request = githubRequest(process.env.GITHUB_TOKEN);
+  await verifyDeploymentGates(
+    candidate,
+    loaded.hash,
+    proofBundle.candidateArtifact,
+    proofBundle.proofs,
+    request,
+    target.accountBindingSha256,
+  );
+  const authenticated = await authenticatePostCutoverRecovery({
+    request,
+    loaded,
+    descriptor,
+    target,
+    confirmation: input.confirmation,
+  });
+  await saveJson(resolve(input.out, "recovery-intent.json"), authenticated.intent);
+  await saveJson(
+    resolve(input.out, "historical-cutover-receipt.json"),
+    authenticated.historicalCutover,
+  );
+  await restorePriorRecoveryCheckpoints(
+    githubRequest(process.env.GITHUB_TOKEN),
+    authenticated.intent,
+    input.out,
+  );
+  await saveJson(
+    resolve(input.out, "phase-a-target.json"),
+    selectionTarget(target, authenticated.intent.selection.executorIds),
+  );
+}
+
+export function recoveryPhaseAResumeMode(
+  baseline: CutoverReceipt["after"],
+  current: CutoverBeforeState & { retiredPreviewId?: string },
+): "deploy" | "reconstruct" {
+  assert.equal(baseline.migrationTag, cutoverReleaseTag);
+  assert.equal(current.migrationTag, cutoverReleaseTag);
+  assert.equal(current.activeControlPlaneId, baseline.activeControlPlaneId);
+  assert.equal(current.retiredControlPlaneId, baseline.retiredControlPlaneId);
+  assert.equal(current.retiredPreviewId, baseline.retiredPreviewId);
+  if (current.workerVersionId === baseline.workerVersionId) {
+    assert.equal(current.deploymentId, baseline.deploymentId);
+    return "deploy";
+  }
+  assert.notEqual(current.deploymentId, baseline.deploymentId);
+  return "reconstruct";
+}
+
+export async function deployRecoveryPhaseA(input: {
+  installationPath: string;
+  intentPath: string;
+  custodyPath: string;
+  targetPath: string;
+  out: string;
+}) {
+  let retained: RecoveryPhaseAObservation | undefined;
+  try {
+    retained = (await readJson(input.out)) as RecoveryPhaseAObservation;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const installed = object(await readJson(input.installationPath));
+  const candidatePath = string(installed.candidatePath);
+  const loaded = await loadWorkflowCandidate(candidatePath);
+  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  assert.equal(intent.sourceCommit, loaded.candidate.sourceCommit);
+  assert.equal(intent.candidateSha256, loaded.hash);
+  const before = (await readJson(input.custodyPath)) as CutoverBeforeState & {
+    retiredPreviewId?: string;
+  };
+  const target = (await readJson(input.targetPath)) as TargetDescriptor;
+  assertTarget(target);
+  assert.equal(target.backend, "free");
+  assert.equal(sha256(canonicalJson(target)), intent.selection.phaseATargetSha256);
+  assert.equal(string(object(object(target.operator).deployment).name), intent.workerName);
+  const prepared = resolve(dirname(input.out), "recovery-phase-a-prepared");
+  const operatorPath = resolve(dirname(input.out), "recovery-phase-a-operator.json");
+  await saveJson(operatorPath, target.operator);
+  const preparedResult = await execute(
+    process.execPath,
+    [
+      string(installed.cliBin),
+      "prepare",
+      "--config",
+      operatorPath,
+      "--directory",
+      prepared,
+      "--non-interactive",
+      "--json",
+    ],
+    string(installed.consumer),
+    childEnvironment(),
+    120000,
+  );
+  assert.equal(preparedResult.code, 0);
+  const wranglerPath = resolve(prepared, "wrangler.json");
+  const wrangler = object(await readJson(wranglerPath));
+  assertOrdinaryRecoveryMigrations(wrangler.migrations);
+  const variables = object(wrangler.vars);
+  assert.equal(variables.FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST, undefined);
+  const provider = configureRecoveryProviderVersion(wrangler, intent, "a");
+  await writeFile(wranglerPath, `${canonicalJson(wrangler)}\n`, { mode: 0o600 });
+  if (retained) {
+    assert.equal(retained.state, "phase-a-observed");
+    assert.equal(retained.recoveryId, intent.recoveryId);
+    assert.equal(retained.configSha256, sha256(await readFile(wranglerPath)));
+    const account = string(process.env.CLOUDFLARE_ACCOUNT_ID);
+    assert.equal(sha256(account), target.accountBindingSha256);
+    const read = cloudflareRequest(
+      account,
+      target.accountBindingSha256,
+      string(process.env.CLOUDFLARE_API_TOKEN),
+    );
+    const frontier = await authenticateCurrentRecoveryFrontier(
+      intent,
+      intent.preDeployCustodyExpectation,
+      dirname(input.out),
+      read,
+    );
+    assert.ok(providerPhaseRank[frontier.phase] >= providerPhaseRank.a);
+    if (frontier.phase === "a") {
+      assert.equal(frontier.custody.workerVersionId, retained.workerVersionId);
+      assert.equal(frontier.custody.deploymentId, retained.deploymentId);
+    }
+    assert.equal(
+      retained.providerVersionSha256,
+      await authenticateRecoveryProviderVersion(
+        intent.workerName,
+        retained.workerVersionId,
+        provider.binding,
+        read,
+        provider.configSha256,
+      ),
+    );
+    assert.equal(retained.providerConfigSha256, provider.configSha256);
+    retained.preparedDirectory = prepared;
+    await writeFile(input.out, `${canonicalJson(retained)}\n`, { mode: 0o600 });
+    return;
+  }
+  const account = string(process.env.CLOUDFLARE_ACCOUNT_ID);
+  assert.equal(sha256(account), target.accountBindingSha256);
+  const read = cloudflareRequest(
+    account,
+    target.accountBindingSha256,
+    string(process.env.CLOUDFLARE_API_TOKEN),
+  );
+  const frontier = await authenticateCurrentRecoveryFrontier(
+    intent,
+    intent.preDeployCustodyExpectation,
+    dirname(input.out),
+    read,
+  );
+  assert.ok(frontier.phase === "baseline" || frontier.phase === "a");
+  const current = frontier.custody;
+  const resumeMode = recoveryPhaseAResumeMode(intent.preDeployCustodyExpectation, current);
+  assert.deepEqual(before, intent.preDeployCustodyExpectation);
+  if (resumeMode === "reconstruct") {
+    const providerVersionSha256 = await authenticateRecoveryProviderVersion(
+      intent.workerName,
+      current.workerVersionId,
+      provider.binding,
+      read,
+      provider.configSha256,
+    );
+    const observation: RecoveryPhaseAObservation = {
+      schemaVersion: 1,
+      state: "phase-a-observed",
+      recoveryId: intent.recoveryId,
+      workerName: intent.workerName,
+      workerVersionId: current.workerVersionId,
+      deploymentId: current.deploymentId,
+      migrationTag: cutoverReleaseTag,
+      activeControlPlaneId: current.activeControlPlaneId,
+      retiredControlPlaneId: current.retiredControlPlaneId,
+      retiredPreviewId: string(current.retiredPreviewId),
+      configSha256: sha256(await readFile(wranglerPath)),
+      providerConfigSha256: provider.configSha256,
+      providerVersionSha256,
+      preparedDirectory: prepared,
+      target,
+      recordedAt: new Date().toISOString(),
+    };
+    await saveJson(input.out, observation);
+    return;
+  }
+  const outputFile = resolve(dirname(input.out), "recovery-phase-a-wrangler.jsonl");
+  const reserved = await open(outputFile, "wx", 0o600);
+  await reserved.close();
+  let deploymentError: unknown;
+  try {
+    const wranglerModule = (await import(
+      pathToFileURL(resolve(dirname(string(installed.cliBin)), "wrangler.js")).href
+    )) as {
+      wrangler: {
+        run(input: {
+          args: string[];
+          cwd: string;
+          deploymentAuth: true;
+          outputFile: string;
+          timeoutMs: number;
+        }): Promise<void>;
+      };
+    };
+    await wranglerModule.wrangler.run({
+      args: ["deploy", "--config", wranglerPath],
+      cwd: prepared,
+      deploymentAuth: true,
+      outputFile,
+      timeoutMs: 180000,
+    });
+  } catch (error) {
+    deploymentError = error;
+  } finally {
+    await rm(outputFile, { force: true });
+  }
+  const after = await readControlCutoverCustody(intent.workerName, read);
+  if (after.workerVersionId === before.workerVersionId && deploymentError) throw deploymentError;
+  assert.equal(after.migrationTag, cutoverReleaseTag);
+  assert.equal(after.activeControlPlaneId, before.activeControlPlaneId);
+  assert.equal(after.retiredControlPlaneId, before.retiredControlPlaneId);
+  assert.equal(after.retiredPreviewId, before.retiredPreviewId);
+  assert.notEqual(after.workerVersionId, before.workerVersionId);
+  const observation: RecoveryPhaseAObservation = {
+    schemaVersion: 1,
+    state: "phase-a-observed",
+    recoveryId: intent.recoveryId,
+    workerName: intent.workerName,
+    workerVersionId: after.workerVersionId,
+    deploymentId: after.deploymentId,
+    migrationTag: cutoverReleaseTag,
+    activeControlPlaneId: after.activeControlPlaneId,
+    retiredControlPlaneId: after.retiredControlPlaneId,
+    retiredPreviewId: string(after.retiredPreviewId),
+    configSha256: sha256(await readFile(wranglerPath)),
+    providerConfigSha256: provider.configSha256,
+    providerVersionSha256: await authenticateRecoveryProviderVersion(
+      intent.workerName,
+      after.workerVersionId,
+      provider.binding,
+      read,
+      provider.configSha256,
+    ),
+    preparedDirectory: prepared,
+    target,
+    recordedAt: new Date().toISOString(),
+  };
+  await saveJson(input.out, observation);
+}
+
+export async function authenticateCurrentV5Custody(input: {
+  intentPath: string;
+  historicalCutoverPath: string;
+  targetPath: string;
+  out: string;
+}) {
+  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  const historical = await readJson(input.historicalCutoverPath);
+  const target = await readJson(input.targetPath);
+  assertTarget(target);
+  assertCutoverReceipt(historical);
+  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
+  assert.equal(intent.historical.cutoverReceiptSha256, sha256(canonicalJson(historical)));
+  assert.deepEqual(intent.preDeployCustodyExpectation, historical.after);
+  assert.equal(
+    intent.preDeployCustodySha256,
+    sha256(canonicalJson(intent.preDeployCustodyExpectation)),
+  );
+  const account = string(process.env.CLOUDFLARE_ACCOUNT_ID);
+  assert.equal(sha256(account), target.accountBindingSha256);
+  const read = cloudflareRequest(
+    account,
+    target.accountBindingSha256,
+    string(process.env.CLOUDFLARE_API_TOKEN),
+  );
+  const baseline = intent.preDeployCustodyExpectation;
+  const frontier = await authenticateCurrentRecoveryFrontier(
+    intent,
+    baseline,
+    dirname(input.intentPath),
+    read,
+  );
+  if (frontier.phase === "baseline") assertReceiptMatchesCustody(historical, frontier.custody);
+  await saveJson(input.out, baseline);
+}
+
+export interface RecoveryProviderPhaseObservation {
+  schemaVersion: 1;
+  state: "phase-a-provider-observed" | "phase-b-provider-observed" | "phase-f-provider-observed";
+  recoveryId: string;
+  phase: "a" | "b" | "f";
+  workerName: string;
+  workerVersionId: string;
+  deploymentId: string;
+  providerConfigSha256: string;
+  providerVersionSha256: string;
+  preparedDirectory: string;
+  target: TargetDescriptor;
+  cli: {
+    workerName: string;
+    origin: string;
+    targets: string[];
+    workerVersionId: string;
+    sourceCommit: string;
+    packageVersion: string;
+    assetManifestSha256: string;
+    configSha256: string;
+  };
+  recordedAt: string;
+}
+
+type RecoveryProviderFrontier = "baseline" | "a" | "b" | "f";
+const providerPhaseRank: Record<RecoveryProviderFrontier, number> = {
+  baseline: 0,
+  a: 1,
+  b: 2,
+  f: 3,
+};
+
+async function authenticateCurrentRecoveryFrontier(
+  intent: PostCutoverRecoveryIntent,
+  baseline: CutoverReceipt["after"],
+  directory: string,
+  read: ReturnType<typeof cloudflareRequest>,
+): Promise<{
+  phase: RecoveryProviderFrontier;
+  custody: Awaited<ReturnType<typeof readControlCutoverCustody>>;
+}> {
+  const custody = await readControlCutoverCustody(intent.workerName, read);
+  assert.deepEqual(
+    {
+      migrationTag: custody.migrationTag,
+      activeControlPlaneId: custody.activeControlPlaneId,
+      retiredControlPlaneId: custody.retiredControlPlaneId,
+      retiredPreviewId: custody.retiredPreviewId,
+    },
+    {
+      migrationTag: cutoverReleaseTag,
+      activeControlPlaneId: baseline.activeControlPlaneId,
+      retiredControlPlaneId: baseline.retiredControlPlaneId,
+      retiredPreviewId: baseline.retiredPreviewId,
+    },
+  );
+  if (custody.workerVersionId === baseline.workerVersionId) {
+    assert.equal(custody.deploymentId, baseline.deploymentId);
+    return { phase: "baseline", custody };
+  }
+  const observations: {
+    phase: Exclude<RecoveryProviderFrontier, "baseline">;
+    workerVersionId: string;
+    deploymentId: string;
+    providerConfigSha256: string;
+    providerVersionSha256: string;
+  }[] = [];
+  for (const phase of ["a", "b", "f"] as const) {
+    try {
+      const value = object(await readJson(resolve(directory, `phase-${phase}-checkpoint.json`)));
+      assert.equal(value.recoveryId, intent.recoveryId);
+      assert.equal(value.workerName, intent.workerName);
+      assert.equal(
+        value.state,
+        phase === "a" ? "phase-a-observed" : `phase-${phase}-provider-observed`,
+      );
+      if (phase !== "a") assert.equal(value.phase, phase);
+      observations.push({
+        phase,
+        workerVersionId: string(value.workerVersionId),
+        deploymentId: string(value.deploymentId),
+        providerConfigSha256: string(value.providerConfigSha256),
+        providerVersionSha256: string(value.providerVersionSha256),
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const matches = observations.filter(
+    (observation) =>
+      observation.workerVersionId === custody.workerVersionId &&
+      observation.deploymentId === custody.deploymentId,
+  );
+  assert.ok(matches.length <= 1, "Recovery provider frontier is ambiguous");
+  const matched = matches[0];
+  if (matched) {
+    assert.equal(
+      matched.providerVersionSha256,
+      await authenticateRecoveryProviderVersion(
+        intent.workerName,
+        custody.workerVersionId,
+        recoveryProviderBinding(intent, matched.phase),
+        read,
+        matched.providerConfigSha256,
+      ),
+    );
+    return { phase: matched.phase, custody };
+  }
+  const latest = observations.toSorted(
+    (left, right) => providerPhaseRank[right.phase] - providerPhaseRank[left.phase],
+  )[0]?.phase;
+  const next = latest === "b" ? "f" : latest === "a" ? "b" : latest === undefined ? "a" : null;
+  assert.ok(next, "Current recovery provider effect is not a valid frontier successor");
+  await authenticateRecoveryProviderVersion(
+    intent.workerName,
+    custody.workerVersionId,
+    recoveryProviderBinding(intent, next),
+    read,
+  );
+  return { phase: next, custody };
+}
+
+export async function deployRecoveryProviderPhase(input: {
+  phase: "b" | "f";
+  installationPath: string;
+  intentPath: string;
+  previousPath: string;
+  out: string;
+}) {
+  assert.equal(
+    process.env.GITHUB_TOKEN ?? "",
+    "",
+    "Provider phase cannot receive GitHub authority",
+  );
+  assert.equal(
+    process.env.FORTIPI_ADMIN_TOKEN ?? "",
+    "",
+    "Provider phase cannot receive application authority",
+  );
+  let retained: RecoveryProviderPhaseObservation | undefined;
+  try {
+    retained = (await readJson(input.out)) as RecoveryProviderPhaseObservation;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const installed = object(await readJson(input.installationPath));
+  const loaded = await loadWorkflowCandidate(string(installed.candidatePath));
+  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
+  assert.equal(intent.sourceCommit, loaded.candidate.sourceCommit);
+  assert.equal(intent.candidateSha256, loaded.hash);
+  const target =
+    input.phase === "b"
+      ? selectionTarget(intent.target, [...intent.selection.executorIds].reverse())
+      : intent.target;
+  assertTarget(target);
+  const previous = object(await readJson(input.previousPath));
+  assert.equal(previous.recoveryId, intent.recoveryId);
+  const beforeVersionId = string(
+    input.phase === "b" ? previous.workerVersionId : object(previous).workerVersionId,
+  );
+  const directory = dirname(input.out);
+  const prepared = resolve(directory, `recovery-phase-${input.phase}-prepared`);
+  const operatorPath = resolve(directory, `recovery-phase-${input.phase}-operator.json`);
+  await saveJson(operatorPath, target.operator, false);
+  const preparedResult = await execute(
+    process.execPath,
+    [
+      string(installed.cliBin),
+      "prepare",
+      "--config",
+      operatorPath,
+      "--directory",
+      prepared,
+      "--non-interactive",
+      "--json",
+    ],
+    string(installed.consumer),
+    childEnvironment(),
+    120000,
+  );
+  assert.equal(preparedResult.code, 0);
+  const wranglerPath = resolve(prepared, "wrangler.json");
+  const wrangler = object(await readJson(wranglerPath));
+  assertOrdinaryRecoveryMigrations(wrangler.migrations);
+  const provider = configureRecoveryProviderVersion(wrangler, intent, input.phase);
+  await writeFile(wranglerPath, `${canonicalJson(wrangler)}\n`, { mode: 0o600 });
+  const account = string(process.env.CLOUDFLARE_ACCOUNT_ID);
+  assert.equal(sha256(account), target.accountBindingSha256);
+  const read = cloudflareRequest(
+    account,
+    target.accountBindingSha256,
+    string(process.env.CLOUDFLARE_API_TOKEN),
+  );
+  if (retained) {
+    assert.equal(retained.recoveryId, intent.recoveryId);
+    assert.equal(retained.phase, input.phase);
+    assert.deepEqual(retained.target, target);
+    const frontier = await authenticateCurrentRecoveryFrontier(
+      intent,
+      intent.preDeployCustodyExpectation,
+      directory,
+      read,
+    );
+    assert.ok(providerPhaseRank[frontier.phase] >= providerPhaseRank[input.phase]);
+    if (frontier.phase === input.phase) {
+      assert.equal(frontier.custody.workerVersionId, retained.workerVersionId);
+      assert.equal(frontier.custody.deploymentId, retained.deploymentId);
+    }
+    assert.equal(
+      retained.providerVersionSha256,
+      await authenticateRecoveryProviderVersion(
+        intent.workerName,
+        retained.workerVersionId,
+        provider.binding,
+        read,
+        provider.configSha256,
+      ),
+    );
+    assert.equal(retained.providerConfigSha256, provider.configSha256);
+    return;
+  }
+  const frontier = await authenticateCurrentRecoveryFrontier(
+    intent,
+    intent.preDeployCustodyExpectation,
+    directory,
+    read,
+  );
+  const expectedBeforePhase = input.phase === "b" ? "a" : "b";
+  assert.ok(frontier.phase === expectedBeforePhase || frontier.phase === input.phase);
+  let custody = frontier.custody;
+  let versionId: string | undefined;
+  if (custody.workerVersionId !== beforeVersionId) {
+    await authenticateRecoveryProviderVersion(
+      intent.workerName,
+      custody.workerVersionId,
+      provider.binding,
+      read,
+      provider.configSha256,
+    );
+    versionId = custody.workerVersionId;
+  }
+  if (!versionId) {
+    const outputFile = resolve(directory, `recovery-phase-${input.phase}-wrangler.jsonl`);
+    const reserved = await open(outputFile, "wx", 0o600);
+    await reserved.close();
+    let deploymentError: unknown;
+    try {
+      const wranglerModule = (await import(
+        pathToFileURL(resolve(dirname(string(installed.cliBin)), "wrangler.js")).href
+      )) as {
+        wrangler: {
+          run(input: {
+            args: string[];
+            cwd: string;
+            deploymentAuth: true;
+            outputFile: string;
+            timeoutMs: number;
+          }): Promise<void>;
+        };
+      };
+      await wranglerModule.wrangler.run({
+        args: ["deploy", "--config", wranglerPath],
+        cwd: prepared,
+        deploymentAuth: true,
+        outputFile,
+        timeoutMs: 180000,
+      });
+    } catch (error) {
+      deploymentError = error;
+    } finally {
+      await rm(outputFile, { force: true });
+    }
+    custody = await readControlCutoverCustody(intent.workerName, read);
+    if (custody.workerVersionId === beforeVersionId && deploymentError) throw deploymentError;
+    assert.notEqual(custody.workerVersionId, beforeVersionId);
+    versionId = custody.workerVersionId;
+  }
+  const providerVersionSha256 = await authenticateRecoveryProviderVersion(
+    intent.workerName,
+    versionId,
+    provider.binding,
+    read,
+    provider.configSha256,
+  );
+  const declared = object(object(target.operator).deployment);
+  const cli = {
+    workerName: intent.workerName,
+    origin: string(declared.origin),
+    targets: [string(declared.origin)],
+    workerVersionId: versionId,
+    sourceCommit: loaded.candidate.sourceCommit,
+    packageVersion: loaded.candidate.version,
+    assetManifestSha256: loaded.candidate.assetManifestSha256,
+    configSha256: sha256(canonicalJson(object(target.operator).runtime)),
+  };
+  const observation: RecoveryProviderPhaseObservation = {
+    schemaVersion: 1,
+    state: `phase-${input.phase}-provider-observed`,
+    recoveryId: intent.recoveryId,
+    phase: input.phase,
+    workerName: intent.workerName,
+    workerVersionId: versionId,
+    deploymentId: custody.deploymentId,
+    providerConfigSha256: provider.configSha256,
+    providerVersionSha256,
+    preparedDirectory: prepared,
+    target,
+    cli,
+    recordedAt: new Date().toISOString(),
+  };
+  await saveJson(input.out, observation);
+}
+
+export async function completeRecoveryProviderPhase(input: {
+  candidate: CandidateManifest;
+  candidateSha256: string;
+  observation: RecoveryProviderPhaseObservation;
+  adminToken: string;
+  transport?: typeof fetch;
+}): Promise<DeploymentIdentity> {
+  assert.equal(
+    process.env.GITHUB_TOKEN ?? "",
+    "",
+    "Application phase cannot receive GitHub authority",
+  );
+  assert.equal(
+    process.env.CLOUDFLARE_API_TOKEN ?? "",
+    "",
+    "Application phase cannot receive provider authority",
+  );
+  assert.equal(
+    process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
+    "",
+    "Application phase cannot receive provider authority",
+  );
+  assertCandidate(input.candidate);
+  digest(input.candidateSha256);
+  assert.equal(input.observation.workerName, input.observation.cli.workerName);
+  assert.equal(input.observation.workerVersionId, input.observation.cli.workerVersionId);
+  assert.ok(input.adminToken.length >= 32);
+  const target = input.observation.target;
+  assertTarget(target);
+  const runtime = object(target.operator).runtime;
+  const roles = new RoleContext(string(input.observation.cli.origin), input.adminToken);
+  const configuration = await roles.call({
+    operationId: "getConfiguration",
+    path: {},
+    query: {},
+    body: undefined,
+  });
+  assert.equal(canonicalJson(configuration), canonicalJson(runtime));
+  const planProvenance = operatorConfirmedFreePlan(target.accountBindingSha256);
+  assert.ok(planProvenance, "Operator-confirmed Free plan required");
+  const result: DeploymentIdentity = {
+    schemaVersion: 1,
+    candidateSha256: input.candidateSha256,
+    sourceCommit: input.candidate.sourceCommit,
+    accountBindingSha256: target.accountBindingSha256,
+    slot: target.slot ?? "production",
+    workerName: input.observation.workerName,
+    origin: string(input.observation.cli.origin),
+    workerVersionId: input.observation.workerVersionId,
+    deploymentId: input.observation.deploymentId,
+    versions: [{ versionId: input.observation.workerVersionId, percentage: 100 }],
+    configSha256: sha256(
+      await readFile(resolve(input.observation.preparedDirectory, "wrangler.json")),
+    ),
+    runtimeConfigSha256: sha256(canonicalJson(configuration)),
+    assetManifestSha256: input.candidate.assetManifestSha256,
+    publicConfigurationVersion: Number(object(configuration).version),
+    planProvenance,
+    capabilities: { plan: "free", loaders: false, containers: false },
+    backend: "free",
+    imageDigest: null,
+    checkedAt: new Date().toISOString(),
+  };
+  assertDeployment(result);
+  return result;
+}
+
+const recoveryArtifactKinds = [
+  "intent",
+  "phase-a",
+  "reclaim",
+  "phase-b",
+  "phase-f",
+  "state",
+  "terminal",
+] as const;
+type RecoveryArtifactKind = (typeof recoveryArtifactKinds)[number];
+
+export async function writeRecoveryArtifactReference(input: {
+  intentPath: string;
+  kind: RecoveryArtifactKind;
+  artifactId: number;
+  artifactName: string;
+  artifactDigest: string;
+  out: string;
+}) {
+  assert.ok(recoveryArtifactKinds.includes(input.kind));
+  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
+  assert.ok(input.artifactId > 0);
+  assert.match(input.artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  const prefixes: Record<RecoveryArtifactKind, string> = {
+    intent: "post-cutover-recovery-intent",
+    "phase-a": "post-cutover-recovery-phase-a",
+    reclaim: "post-cutover-recovery-reclaim",
+    "phase-b": "post-cutover-recovery-phase-b",
+    "phase-f": "post-cutover-recovery-phase-f",
+    state: "post-cutover-recovery-selection-state",
+    terminal: "post-cutover-recovery-terminal",
+  };
+  const base = `${prefixes[input.kind]}-${intent.sourceCommit}-${intent.scope}-${intent.runId}-`;
+  assert.ok(input.artifactName.startsWith(base));
+  const runAttempt = Number(input.artifactName.slice(base.length));
+  assert.ok(Number.isSafeInteger(runAttempt) && runAttempt > 0);
+  assert.equal(runAttempt, integer(Number(process.env.GITHUB_RUN_ATTEMPT)));
+  await saveJson(input.out, {
+    runId: intent.runId,
+    runAttempt,
+    artifactId: input.artifactId,
+    artifactName: input.artifactName,
+    artifactDigest: input.artifactDigest,
+    candidateSha256: intent.candidateSha256,
+  } satisfies ArtifactReference);
+}
+
+export async function bindRecoveryArtifactReferences(input: {
+  directory: string;
+  selectionPath?: string;
+}) {
+  const draftPath = resolve(input.directory, "post-cutover-recovery-draft.json");
+  const draft = (await readJson(draftPath)) as PostCutoverRecoveryDraft;
+  assert.equal(draft.kind, "post-cutover-deploy-recovery-draft");
+  const requiredKinds = recoveryArtifactKinds.filter(
+    (kind): kind is Exclude<RecoveryArtifactKind, "state" | "terminal"> =>
+      kind !== "state" && kind !== "terminal",
+  );
+  const references = Object.fromEntries(
+    await Promise.all(
+      requiredKinds.map(async (kind) => [
+        kind,
+        artifactReference(await readJson(resolve(input.directory, `artifact-${kind}.json`))),
+      ]),
+    ),
+  ) as Record<Exclude<RecoveryArtifactKind, "state" | "terminal">, ArtifactReference>;
+  let stateArtifact: ArtifactReference | undefined;
+  try {
+    stateArtifact = artifactReference(
+      await readJson(resolve(input.directory, "artifact-state.json")),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const selected = (state: RecoveryCheckpointState): ArtifactReference =>
+    state === "intent-uploaded"
+      ? references.intent
+      : state === "phase-a-observed"
+        ? references["phase-a"]
+        : state === "phase-b-observed"
+          ? references["phase-b"]
+          : state === "phase-f-observed"
+            ? references["phase-f"]
+            : references.reclaim;
+  draft.checkpoints = draft.checkpoints.map((checkpoint) => ({
+    ...checkpoint,
+    artifact: selected(checkpoint.state),
+  }));
+  if (stateArtifact) draft.stateArtifact = stateArtifact;
+  assertPostCutoverRecoveryControl(draft, {
+    sourceCommit: draft.intent.sourceCommit,
+    candidateSha256: draft.intent.candidateSha256,
+    scope: draft.intent.scope,
+    workerName: draft.intent.workerName,
+    backend: "free",
+    runId: draft.intent.runId,
+    maximumRunAttempt: draft.producer.runAttempt,
+  });
+  await saveJson(draftPath, draft, false);
+  const completionPath = resolve(input.directory, "selection-complete.json");
+  const completion = object(await readJson(completionPath));
+  assert.equal(completion.schemaVersion, 1);
+  assert.equal(completion.recoveryId, draft.intent.recoveryId);
+  completion.draftSha256 = sha256(canonicalJson(draft));
+  await saveJson(completionPath, completion, false);
+  if (input.selectionPath) {
+    const selection = object(await readJson(input.selectionPath));
+    object(selection.history).recovery = draft;
+    await saveJson(input.selectionPath, selection, false);
+  }
+}
+
+async function authenticateRecoveryProducer(
+  receipt: PostCutoverRecoveryReceipt,
+  request: ReturnType<typeof githubRequest>,
+) {
+  const producer = receipt.producer;
+  assertProducer(producer);
+  assert.equal(producer.workflowPath, ".github/workflows/deploy.yml");
+  for (const suffix of ["", `/attempts/${producer.runAttempt}`]) {
+    const run = object(
+      await request(`/repos/${repository}/actions/runs/${producer.runId}${suffix}`),
+    );
+    assert.equal(run.id, producer.runId);
+    assert.equal(run.run_attempt, producer.runAttempt);
+    assert.equal(run.workflow_id, producer.workflowId);
+    assert.equal(run.head_sha, receipt.intent.sourceCommit);
+    assert.equal(run.head_branch, "main");
+    assert.equal(run.status, "completed");
+    assert.equal(run.conclusion, "success");
+    assert.equal(string(run.path).split("@")[0], producer.workflowPath);
+  }
+  const workflow = object(
+    await request(
+      `/repos/${repository}/contents/${producer.workflowPath}?ref=${receipt.intent.sourceCommit}`,
+    ),
+  );
+  assert.equal(workflow.encoding, "base64");
+  assert.equal(
+    sha256(Buffer.from(string(workflow.content, 2_000_000).replaceAll("\n", ""), "base64")),
+    producer.workflowSha256,
+  );
+  const jobs: Record<string, unknown>[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const listing = object(
+      await request(
+        `/repos/${repository}/actions/runs/${producer.runId}/attempts/${producer.runAttempt}/jobs?per_page=100&page=${page}`,
+      ),
+    );
+    const total = integer(listing.total_count);
+    assert.ok(total <= 2000 && Array.isArray(listing.jobs) && listing.jobs.length <= 100);
+    jobs.push(...listing.jobs.map(object));
+    if (jobs.length === total) break;
+    assert.ok(listing.jobs.length > 0 && page < 20);
+  }
+  const matches = jobs.filter(
+    (job) => job.id === receipt.producerJobId && job.name === "initial-installed-deployment",
+  );
+  assert.equal(matches.length, 1);
+  const job = matches[0];
+  assert.ok(job);
+  assert.equal(job.status, "completed");
+  assert.equal(job.conclusion, "success");
+  assert.equal(job.head_sha, receipt.intent.sourceCommit);
+  const started = Date.parse(timestamp(job.started_at));
+  const completed = Date.parse(timestamp(job.completed_at));
+  for (const reference of [
+    ...receipt.checkpoints.flatMap((checkpoint) =>
+      checkpoint.artifact ? [checkpoint.artifact] : [],
+    ),
+    receipt.stateArtifact,
+  ]) {
+    if (!reference) continue;
+    assert.equal(reference.runId, producer.runId);
+    assert.equal(reference.runAttempt, producer.runAttempt);
+    const artifact = object(
+      await request(`/repos/${repository}/actions/artifacts/${reference.artifactId}`),
+    );
+    assert.equal(artifact.id, reference.artifactId);
+    assert.equal(artifact.name, reference.artifactName);
+    assert.equal(artifact.digest, reference.artifactDigest);
+    assert.equal(artifact.expired, false);
+    const lineage = object(artifact.workflow_run);
+    assert.equal(lineage.id, producer.runId);
+    assert.equal(lineage.head_sha, receipt.intent.sourceCommit);
+    const created = Date.parse(timestamp(artifact.created_at));
+    assert.ok(created >= started && created <= completed);
+  }
+  return { started, completed };
+}
+
+export async function authenticatePostCutoverRecoveryArtifacts(input: {
+  receipt: PostCutoverRecoveryReceipt;
+  request?: ReturnType<typeof githubRequest>;
+}) {
+  const request = input.request ?? githubRequest(process.env.GITHUB_TOKEN);
+  const receipt = input.receipt;
+  assertPostCutoverRecoveryReceipt(receipt);
+  const producerWindow = await authenticateRecoveryProducer(receipt, request);
+  const terminalName = `post-cutover-recovery-terminal-${receipt.intent.sourceCommit}-${receipt.intent.scope}-${receipt.producer.runId}-${receipt.producer.runAttempt}`;
+  const terminalMatches = (await listRecoveryRunArtifacts(request, receipt.producer.runId)).filter(
+    (artifact) => artifact.name === terminalName,
+  );
+  assert.equal(terminalMatches.length, 1, "Missing/duplicate dedicated terminal artifact");
+  const terminalArtifact = terminalMatches[0];
+  assert.ok(terminalArtifact);
+  const terminalReference: ArtifactReference = {
+    runId: receipt.producer.runId,
+    runAttempt: receipt.producer.runAttempt,
+    artifactId: integer(terminalArtifact.id),
+    artifactName: terminalName,
+    artifactDigest: string(terminalArtifact.digest),
+    candidateSha256: receipt.intent.candidateSha256,
+  };
+  const savedTerminal = object(
+    await request(`/repos/${repository}/actions/artifacts/${terminalReference.artifactId}`),
+  );
+  assert.equal(savedTerminal.name, terminalName);
+  assert.equal(savedTerminal.digest, terminalReference.artifactDigest);
+  assert.equal(savedTerminal.expired, false);
+  const terminalLineage = object(savedTerminal.workflow_run);
+  assert.equal(terminalLineage.id, receipt.producer.runId);
+  assert.equal(terminalLineage.head_sha, receipt.intent.sourceCommit);
+  const terminalCreated = Date.parse(timestamp(savedTerminal.created_at));
+  assert.ok(
+    terminalCreated >= producerWindow.started && terminalCreated <= producerWindow.completed,
+  );
+  const terminalBytes = await request.verifyArtifact(
+    terminalReference,
+    "post-cutover-recovery/post-cutover-recovery-receipt.json",
+  );
+  assert.ok(terminalBytes);
+  assert.deepEqual(canonicalMember(terminalBytes), receipt);
+  assert.ok(receipt.stateArtifact);
+  const stateStatusBytes = await request.verifyArtifact(
+    receipt.stateArtifact,
+    "post-cutover-recovery/recovery-status.json",
+  );
+  const stateDraftBytes = await request.verifyArtifact(
+    receipt.stateArtifact,
+    "post-cutover-recovery/post-cutover-recovery-draft.json",
+  );
+  assert.ok(stateStatusBytes && stateDraftBytes);
+  const stateStatus = canonicalMember(stateStatusBytes);
+  assert.equal(stateStatus.stage, "selection-complete");
+  assert.equal(stateStatus.terminal, false);
+  assert.equal(
+    stateStatus.statusSha256,
+    sha256(
+      canonicalJson({
+        recoveryId: stateStatus.recoveryId,
+        terminal: stateStatus.terminal,
+        checkpoints: stateStatus.checkpoints,
+        stage: stateStatus.stage,
+      }),
+    ),
+  );
+  const stateDraft = canonicalMember(stateDraftBytes);
+  const { stateArtifact: _stateArtifact, ...expectedStateDraft } = receipt;
+  const { device: _device, ...withoutDevice } = expectedStateDraft;
+  const normalizedDraft = {
+    ...withoutDevice,
+    kind: "post-cutover-deploy-recovery-draft",
+    capacity: {
+      afterReclaim: receipt.capacity.afterReclaim,
+      stableAgent: receipt.capacity.stableAgent,
+      selection: receipt.capacity.selection,
+    },
+    checkpoints: receipt.checkpoints.filter((checkpoint) => checkpoint.state !== "terminal"),
+  };
+  assert.deepEqual(stateDraft, normalizedDraft);
+  const byState = new Map(receipt.checkpoints.map((checkpoint) => [checkpoint.state, checkpoint]));
+  const member = async (state: RecoveryCheckpointState, name: string) => {
+    const checkpoint = byState.get(state);
+    assert.ok(checkpoint?.artifact);
+    const bytes = await request.verifyArtifact(checkpoint.artifact, name);
+    assert.ok(bytes);
+    return canonicalMember(bytes);
+  };
+  assert.deepEqual(await member("intent-uploaded", "recovery-intent.json"), receipt.intent);
+  const phaseA = await member("phase-a-observed", "phase-a-checkpoint.json");
+  assert.equal(phaseA.recoveryId, receipt.intent.recoveryId);
+  assert.equal(phaseA.workerVersionId, receipt.phases.a.workerVersionId);
+  assert.equal(phaseA.deploymentId, receipt.phases.a.deploymentId);
+  assert.equal(
+    phaseA.providerVersionSha256,
+    byState.get("phase-a-observed")?.providerVersionSha256,
+  );
+  assert.equal(phaseA.providerConfigSha256, byState.get("phase-a-observed")?.providerConfigSha256);
+  assert.deepEqual(
+    await member("phase-a-observed", "pre-deploy-custody.json"),
+    receipt.preDeployCustody,
+  );
+  const reclaim = await member("control-released", "reclaim-checkpoint.json");
+  assert.deepEqual(reclaim.reclaim, receipt.reclaim);
+  for (const phase of ["b", "f"] as const) {
+    const state = `phase-${phase}-observed` as RecoveryCheckpointState;
+    const checkpoint = await member(state, `phase-${phase}-checkpoint.json`);
+    assert.equal(checkpoint.recoveryId, receipt.intent.recoveryId);
+    assert.equal(checkpoint.phase, phase);
+    assert.equal(checkpoint.state, `phase-${phase}-provider-observed`);
+    assert.equal(checkpoint.workerVersionId, receipt.phases[phase].workerVersionId);
+    assert.equal(checkpoint.deploymentId, receipt.phases[phase].deploymentId);
+    assert.equal(checkpoint.providerVersionSha256, byState.get(state)?.providerVersionSha256);
+    assert.equal(checkpoint.providerConfigSha256, byState.get(state)?.providerConfigSha256);
+  }
+
+  const candidateBytes = await request.verifyArtifact(
+    receipt.intent.historical.candidate,
+    "candidate.json",
+  );
+  assert.ok(candidateBytes);
+  const candidate = JSON.parse(candidateBytes.toString("utf8")) as CandidateManifest;
+  assertCandidate(candidate);
+  assert.equal(candidateBytes.toString("utf8"), `${canonicalJson(candidate)}\n`);
+  assert.equal(sha256(candidateBytes), receipt.intent.historical.candidate.candidateSha256);
+  await verifyHistoricalCandidateProducer(candidate, receipt.intent.historical.candidate, request);
+  const ownership = await readHistoricalSelectionOwnershipArtifacts(
+    {
+      loaded: { candidate, hash: receipt.intent.historical.candidate.candidateSha256 },
+      currentSourceCommit: receipt.intent.sourceCommit,
+      ownership: receipt.intent.historical.ownership,
+      custody: receipt.intent.historical.custody,
+    },
+    request,
+  );
+  assert.equal(ownership.ownership.sha256, receipt.intent.historical.ownershipSha256);
+  assert.equal(ownership.custody.sha256, receipt.intent.historical.custodySha256);
+  const historicalJobs = await jobsForRun(request);
+  const failedJob = exactHistoricalJob(
+    historicalJobs,
+    exactHistorical.failedDeploymentJobId,
+    "initial-installed-deployment",
+  );
+  const cleanupJob = exactHistoricalJob(
+    historicalJobs,
+    exactHistorical.cleanupJobId,
+    "live-device-cleanup",
+  );
+  await authenticateArtifactWindow(request, receipt.intent.historical.cutover, failedJob);
+  await authenticateArtifactWindow(request, receipt.intent.historical.cleanup, cleanupJob);
+  const cutoverMembers = await request.verifyArtifactMembers(receipt.intent.historical.cutover, {
+    "cutover-intent.json": 1_048_576,
+    "cutover-receipt.json": 1_048_576,
+    "selection/cutover-intent.json": 1_048_576,
+    "selection/cutover-receipt.json": 1_048_576,
+  });
+  const cutoverIntentBytes = cutoverMembers.members["cutover-intent.json"];
+  const selectionCutoverIntentBytes = cutoverMembers.members["selection/cutover-intent.json"];
+  const cutoverBytes = cutoverMembers.members["cutover-receipt.json"];
+  const selectionCutoverBytes = cutoverMembers.members["selection/cutover-receipt.json"];
+  assert.ok(
+    cutoverIntentBytes && selectionCutoverIntentBytes && cutoverBytes && selectionCutoverBytes,
+  );
+  assert.deepEqual(cutoverIntentBytes, selectionCutoverIntentBytes);
+  canonicalMember(cutoverIntentBytes);
+  assert.deepEqual(cutoverBytes, selectionCutoverBytes);
+  assert.equal(
+    sha256(canonicalJson(canonicalMember(cutoverBytes))),
+    receipt.intent.historical.cutoverReceiptSha256,
+  );
+  assert.deepEqual(canonicalMember(cutoverBytes), receipt.historicalCutover);
+  const cleanupBytes = await request.verifyArtifact(
+    receipt.intent.historical.cleanup,
+    "selection-cleanup.json",
+  );
+  assert.ok(cleanupBytes);
+  assert.equal(sha256(cleanupBytes), receipt.intent.historical.cleanupSha256);
+  const cleanup = canonicalMember(cleanupBytes);
+  assert.deepEqual(cleanup.body, object(receipt.intent.historicalAuthority).cleanup);
+}
+
+export async function writeRecoveryStatus(input: { directory: string; out: string }) {
+  const intent = (await readJson(
+    resolve(input.directory, "recovery-intent.json"),
+  )) as PostCutoverRecoveryIntent;
+  const checkpoints: string[] = [];
+  for (const name of [
+    "phase-a-checkpoint.json",
+    "reclaim-checkpoint.json",
+    "phase-b-checkpoint.json",
+    "phase-f-checkpoint.json",
+    "selection-partial.json",
+    "post-cutover-recovery-draft.json",
+    "selection-complete.json",
+    "post-cutover-recovery-receipt.json",
+    "artifact-terminal.json",
+  ]) {
+    try {
+      await readJson(resolve(input.directory, name));
+      checkpoints.push(name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const terminal =
+    checkpoints.includes("post-cutover-recovery-receipt.json") &&
+    checkpoints.includes("artifact-terminal.json");
+  const stage = terminal
+    ? "terminal"
+    : checkpoints.includes("selection-complete.json")
+      ? "selection-complete"
+      : checkpoints.includes("phase-f-checkpoint.json")
+        ? "phase-f-provider-observed"
+        : checkpoints.includes("selection-partial.json")
+          ? "application-selection-complete"
+          : checkpoints.includes("phase-b-checkpoint.json")
+            ? "phase-b-provider-observed"
+            : checkpoints.includes("reclaim-checkpoint.json")
+              ? "reclaim-complete"
+              : checkpoints.includes("phase-a-checkpoint.json")
+                ? "phase-a-provider-observed"
+                : "intent-authenticated";
+  const authenticated = { recoveryId: intent.recoveryId, terminal, checkpoints, stage };
+  await saveJson(input.out, {
+    schemaVersion: 1,
+    ...authenticated,
+    statusSha256: sha256(canonicalJson(authenticated)),
+  });
+}
+
+export async function executeFailedWorkspaceReclaim(input: {
+  installationPath: string;
+  intentPath: string;
+  phaseACheckpointPath: string;
+  targetPath: string;
+  out: string;
+}) {
+  let retained: Record<string, unknown> | undefined;
+  try {
+    retained = object(await readJson(input.out));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
+  const phaseA = object(await readJson(input.phaseACheckpointPath));
+  assert.equal(phaseA.state, "phase-a-observed");
+  assert.equal(phaseA.recoveryId, intent.recoveryId);
+  const installed = object(await readJson(input.installationPath));
+  const loaded = await loadWorkflowCandidate(string(installed.candidatePath));
+  assert.equal(loaded.hash, intent.candidateSha256);
+  assert.equal(loaded.candidate.sourceCommit, intent.sourceCommit);
+  const target = await readJson(input.targetPath);
+  assertTarget(target);
+  const admin = process.env.FORTIPI_ADMIN_TOKEN;
+  assert.ok(typeof admin === "string" && admin.length >= 32);
+  const origin = string(object(object(target.operator).deployment).origin);
+  const roles = new RoleContext(origin, admin);
+  const phaseADeployment = await completeRecoveryProviderPhase({
+    candidate: loaded.candidate,
+    candidateSha256: loaded.hash,
+    observation: {
+      schemaVersion: 1,
+      state: "phase-a-provider-observed",
+      recoveryId: intent.recoveryId,
+      phase: "a",
+      workerName: string(phaseA.workerName),
+      workerVersionId: string(phaseA.workerVersionId),
+      deploymentId: string(phaseA.deploymentId),
+      providerConfigSha256: digest(phaseA.providerConfigSha256),
+      providerVersionSha256: digest(phaseA.providerVersionSha256),
+      preparedDirectory: string(phaseA.preparedDirectory, 4096),
+      target: phaseA.target as TargetDescriptor,
+      cli: {
+        workerName: string(phaseA.workerName),
+        origin,
+        targets: [origin],
+        workerVersionId: string(phaseA.workerVersionId),
+        sourceCommit: loaded.candidate.sourceCommit,
+        packageVersion: loaded.candidate.version,
+        assetManifestSha256: loaded.candidate.assetManifestSha256,
+        configSha256: sha256(canonicalJson(object(object(phaseA.target).operator).runtime)),
+      },
+      recordedAt: string(phaseA.recordedAt),
+    },
+    adminToken: admin,
+  });
+  const before = await roles.call({
+    operationId: "getUsage",
+    path: {},
+    query: {},
+    body: undefined,
+  });
+  const receipt = await roles.call({
+    operationId: "reclaimFailedWorkspaceInitialization",
+    path: {},
+    query: {},
+    body: intent.reclaim.input,
+  });
+  const replay = await roles.call({
+    operationId: "reclaimFailedWorkspaceInitialization",
+    path: {},
+    query: {},
+    body: intent.reclaim.input,
+  });
+  assert.deepEqual(replay, receipt, "Reclaim receipt must be an authenticated idempotent replay");
+  const after = await roles.call({ operationId: "getUsage", path: {}, query: {}, body: undefined });
+  assert.equal(receipt.authorityDigest, intent.reclaim.deployedDigest);
+  assert.equal(receipt.reclaimRequestId, intent.reclaim.input.reclaimRequestId);
+  assert.match(receipt.historicalPrincipalId, /^bootstrap_[a-f0-9]{32}$/);
+  assert.equal(
+    receipt.requestKey,
+    `create:${receipt.historicalPrincipalId}:${intent.reclaim.input.createRequest.requestId}`,
+  );
+  assert.ok(receipt.state === "absent" || receipt.state === "reclaimed");
+  if (receipt.state === "absent") {
+    assert.equal(receipt.observation, "absent");
+    assert.equal(receipt.workspaceId, undefined);
+    assert.equal(receipt.workspaceTombstoneId, undefined);
+  } else {
+    assert.ok(receipt.workspaceId);
+    assert.ok(receipt.workspaceTombstoneId);
+  }
+  assert.ok(
+    after.reservedBytes === releaseCapacityBytes.control ||
+      after.reservedBytes === releaseCapacityBytes.control + releaseCapacityBytes.agent,
+  );
+  if (retained) {
+    assert.equal(retained.recoveryId, intent.recoveryId);
+    assert.deepEqual(retained.reclaim, receipt);
+    assert.equal(object(retained.capacity).after, after.reservedBytes);
+    assert.deepEqual(retained.deployment, phaseADeployment);
+    return;
+  }
+  assert.ok(before.reservedBytes >= after.reservedBytes);
+  const recordedAt = new Date().toISOString();
+  await saveJson(input.out, {
+    schemaVersion: 1,
+    recoveryId: intent.recoveryId,
+    reclaim: receipt,
+    deployment: phaseADeployment,
+    capacity: { before: before.reservedBytes, after: after.reservedBytes },
+    checkpoints: [
+      {
+        state: "reclaim-intent-persisted",
+        recordedAt,
+        evidenceSha256: recoveryCheckpointEvidenceSha256("reclaim-intent-persisted", {
+          intent: intent as unknown as Record<string, unknown>,
+        }),
+      },
+      ...(receipt.workspaceTombstoneId
+        ? [
+            {
+              state: "workspace-tombstoned" as const,
+              recordedAt,
+              evidenceSha256: recoveryCheckpointEvidenceSha256("workspace-tombstoned", {
+                intent: intent as unknown as Record<string, unknown>,
+                reclaim: receipt as unknown as Record<string, unknown>,
+              }),
+            },
+          ]
+        : []),
+      {
+        state: "control-released",
+        recordedAt,
+        evidenceSha256: recoveryCheckpointEvidenceSha256("control-released", {
+          intent: intent as unknown as Record<string, unknown>,
+          reclaim: receipt as unknown as Record<string, unknown>,
+          capacity: { afterReclaim: after.reservedBytes },
+        }),
+      },
+    ],
+  });
+}
+
+export function assertOrdinaryRecoveryMigrations(migrations: unknown): void {
+  assertPreparedCutoverMigrations(migrations, cutoverReleaseTag, "forbid");
+}
+
+export function assertPostCutoverRecoveryReceipt(
+  value: unknown,
+  expected?: {
+    sourceCommit: string;
+    candidateSha256: string;
+    scope: string;
+    workerName: string;
+  },
+): asserts value is PostCutoverRecoveryReceipt {
+  const receipt = object(value) as unknown as PostCutoverRecoveryReceipt;
+  assertPostCutoverRecoveryControl(receipt, {
+    sourceCommit: expected?.sourceCommit ?? receipt.intent.sourceCommit,
+    candidateSha256: expected?.candidateSha256 ?? receipt.intent.candidateSha256,
+    scope: expected?.scope ?? receipt.intent.scope,
+    workerName: expected?.workerName ?? receipt.intent.workerName,
+    backend: "free",
+    runId: receipt.intent.runId,
+    maximumRunAttempt: receipt.producer.runAttempt,
+    terminal: true,
+  });
+  assert.equal(receipt.schemaVersion, 2);
+  assert.equal(receipt.kind, "post-cutover-deploy-recovery-receipt");
+  assert.equal(receipt.intent.kind, "post-cutover-deploy-recovery-intent");
+  assertCutoverReceipt(receipt.historicalCutover);
+  assertReceiptMatchesCustody(receipt.historicalCutover, receipt.preDeployCustody);
+  for (const phase of [receipt.phases.a, receipt.phases.b, receipt.phases.f]) {
+    assertDeployment(phase);
+    assert.equal(phase.sourceCommit, receipt.intent.sourceCommit);
+    assert.equal(phase.candidateSha256, receipt.intent.candidateSha256);
+    assert.equal(phase.workerName, receipt.intent.workerName);
+  }
+  assert.equal(
+    receipt.capacity.stableAgent,
+    releaseCapacityBytes.control + releaseCapacityBytes.agent,
+  );
+  assert.equal(
+    receipt.capacity.selection,
+    releaseCapacityBytes.control +
+      releaseCapacityBytes.agent +
+      releaseCapacityBytes.selectionWorkspace,
+  );
+  assert.equal(receipt.capacity.device, releaseCapacityBytes.admission);
+  assert.ok(
+    receipt.capacity.afterReclaim === releaseCapacityBytes.control ||
+      receipt.capacity.afterReclaim === releaseCapacityBytes.control + releaseCapacityBytes.agent,
+  );
+  assert.equal(receipt.reclaim.authorityDigest, receipt.intent.reclaim.deployedDigest);
+  assert.deepEqual(
+    receipt.checkpoints.map((checkpoint) => checkpoint.state),
+    [
+      "intent-uploaded",
+      "phase-a-observed",
+      "reclaim-intent-persisted",
+      ...(receipt.reclaim.workspaceTombstoneId ? ["workspace-tombstoned" as const] : []),
+      "control-released",
+      "phase-b-observed",
+      "phase-f-observed",
+      "terminal",
+    ],
+  );
+  assert.equal(
+    new Set(receipt.checkpoints.map((checkpoint) => checkpoint.state)).size,
+    receipt.checkpoints.length,
+  );
+  if (expected) {
+    assert.equal(receipt.intent.sourceCommit, expected.sourceCommit);
+    assert.equal(receipt.intent.candidateSha256, expected.candidateSha256);
+    assert.equal(receipt.intent.scope, expected.scope);
+    assert.equal(receipt.intent.workerName, expected.workerName);
+  }
+  assert.equal(canonicalJson(receipt).includes("Bearer "), false);
+  assert.equal(Object.hasOwn(receipt, "token"), false);
+}
+
+if (import.meta.main) {
+  try {
+    const args = cliArgs();
+    const operation = process.argv[2];
+    if (operation === "descriptor") {
+      const descriptor = JSON.parse(string(process.env.FORTIPI_POST_CUTOVER_RECOVERY));
+      assertPostCutoverRecoveryDescriptor(descriptor);
+      await saveJson(string(args.out), descriptor);
+    } else if (operation === "preflight")
+      await persistPostCutoverRecoveryIntent({
+        candidatePath: string(args.candidate),
+        descriptorPath: string(args.recovery),
+        targetPath: string(args.target),
+        proofsPath: string(args.proofs),
+        confirmation: string(args.confirm),
+        out: string(args.out),
+      });
+    else if (operation === "custody")
+      await authenticateCurrentV5Custody({
+        intentPath: string(args.intent),
+        historicalCutoverPath: string(args.cutover),
+        targetPath: string(args.target),
+        out: string(args.out),
+      });
+    else if (operation === "phase-a")
+      await deployRecoveryPhaseA({
+        installationPath: string(args.installation),
+        intentPath: string(args.intent),
+        custodyPath: string(args.custody),
+        targetPath: string(args.target),
+        out: string(args.out),
+      });
+    else if (operation === "provider-phase") {
+      assert.ok(args.phase === "b" || args.phase === "f");
+      await deployRecoveryProviderPhase({
+        phase: args.phase,
+        installationPath: string(args.installation),
+        intentPath: string(args.intent),
+        previousPath: string(args.previous),
+        out: string(args.out),
+      });
+    } else if (operation === "artifact-reference")
+      await writeRecoveryArtifactReference({
+        intentPath: string(args.intent),
+        kind: string(args.kind) as RecoveryArtifactKind,
+        artifactId: integer(Number(args["artifact-id"])),
+        artifactName: string(args["artifact-name"]),
+        artifactDigest: string(args["artifact-digest"]),
+        out: string(args.out),
+      });
+    else if (operation === "bind-artifacts")
+      await bindRecoveryArtifactReferences({
+        directory: string(args.directory),
+        ...(args.selection ? { selectionPath: string(args.selection) } : {}),
+      });
+    else if (operation === "status")
+      await writeRecoveryStatus({
+        directory: string(args.directory),
+        out: string(args.out),
+      });
+    else if (operation === "reclaim")
+      await executeFailedWorkspaceReclaim({
+        installationPath: string(args.installation),
+        intentPath: string(args.intent),
+        phaseACheckpointPath: string(args["phase-a"]),
+        targetPath: string(args.target),
+        out: string(args.out),
+      });
+    else throw new Error(failure);
+  } catch {
+    process.stderr.write(`${failure}.\n`);
+    process.exitCode = 1;
+  }
+}

@@ -5,6 +5,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import type {
   Assignment,
   AssignmentDigestInput,
+  FailedWorkspaceReclaimAuthority,
   LocalStagedChange,
   OperationDigestInput,
 } from "fortipi-contract";
@@ -41,6 +42,19 @@ export function validators(directory = schemaDirectory) {
   };
 }
 export const hash = "a".repeat(64);
+export const failedWorkspaceReclaimAuthority = {
+  kind: "failed-workspace-reclaim",
+  authorityDigest: "1".repeat(64),
+  deploymentId: "deployment_1",
+  reclaimRequestId: "reclaim_request_1",
+  principalId: "historical_admin_1",
+  workspaceId: "workspace_1",
+  requestKey: "create:historical_admin_1:create_request_1",
+  createRequestDigest: "2".repeat(64),
+  applicationDigest: "3".repeat(64),
+  deadline: 50_000,
+  authorizationMac: "4".repeat(64),
+} satisfies FailedWorkspaceReclaimAuthority;
 export const credential = { credentialId: "credential_1", generation: 2, grantVersion: 3 };
 export const resources = {
   agentIds: ["agent_1"],

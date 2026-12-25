@@ -301,7 +301,6 @@ async function fixture(fault = "") {
     },
     read,
     server.transport,
-    admin,
   );
   const checkpointDirectory = resolve(evidenceRoot, "application-recovery");
   const beforePath = resolve(checkpointDirectory, "application-before.json");
@@ -389,8 +388,6 @@ async function fixture(fault = "") {
   };
   const ports: RecoveryPorts = {
     read,
-    applicationTransport: server.transport,
-    applicationAdminToken: admin,
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -452,6 +449,7 @@ async function fixture(fault = "") {
   return {
     input,
     ports,
+    transport: server.transport,
     publicBefore,
     evidenceRoot,
     calls,
@@ -696,8 +694,7 @@ async function controlled() {
         const path = url.pathname.replace(`/client/v4/accounts/${"a".repeat(32)}`, "") + url.search;
         return Response.json({ success: true, result: await f.ports.read(path) });
       }
-      if (url.hostname.endsWith(".workers.dev"))
-        return f.ports.applicationTransport(input, options);
+      if (url.hostname.endsWith(".workers.dev")) return f.transport(input, options);
       if (url.hostname === "fixture.blob.core.windows.net") {
         if (url.pathname === "/integrated.zip") {
           assert.ok(integratedZip);

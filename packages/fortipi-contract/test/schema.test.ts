@@ -22,6 +22,7 @@ import {
 } from "../dist/index.js";
 import {
   credential,
+  failedWorkspaceReclaimAuthority,
   hash,
   identity,
   lease,
@@ -35,6 +36,40 @@ import {
 } from "./fixtures/wire.ts";
 
 const { get } = validators();
+test("failed Workspace reclaim RPC authority is closed and requires its HMAC", () => {
+  accepted("FailedWorkspaceReclaimAuthority", failedWorkspaceReclaimAuthority);
+  const { authorizationMac: _authorizationMac, ...unsigned } = failedWorkspaceReclaimAuthority;
+  rejected("FailedWorkspaceReclaimAuthority", unsigned);
+  rejected("FailedWorkspaceReclaimAuthority", {
+    ...failedWorkspaceReclaimAuthority,
+    authorizationMac: "not-a-mac",
+  });
+  rejected("FailedWorkspaceReclaimAuthority", {
+    ...failedWorkspaceReclaimAuthority,
+    extraAuthority: true,
+  });
+});
+test("failed Workspace reclaim input excludes caller-selected authority coordinates", () => {
+  const input = {
+    reclaimRequestId: "reclaim_request_1",
+    historicalAuthorityDigest: "1".repeat(64),
+    failedRunId: 51269222042,
+    failedRunAttempt: 1,
+    failedCandidateSha256: "2".repeat(64),
+    recoveryCandidateSha256: "3".repeat(64),
+    recoverySourceSha: "4".repeat(64),
+    controlPlaneDeploymentId: "deployment_1",
+    createRequest: { requestId: "create_request_1", config: { kind: "computer" } },
+  };
+  accepted("FailedWorkspaceReclaimInput", input);
+  for (const authority of [
+    { historicalPrincipalId: "principal_1" },
+    { requestKey: "create:principal_1:create_request_1" },
+    { workspaceId: "workspace_1" },
+    { workspaceId: null },
+  ])
+    rejected("FailedWorkspaceReclaimInput", { ...input, ...authority });
+});
 test("terminal application acknowledgment echoes the complete proof rather than a transport receipt", () => {
   const frame: Extract<Executor.ExecutorFrame, { type: "job.committed_ack" }> = {
     type: "job.committed_ack",

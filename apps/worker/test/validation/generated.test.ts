@@ -91,6 +91,8 @@ function patternValue(pattern: string): string {
   if (pattern === "^sha256:[a-f0-9]{64}$") return `sha256:${"a".repeat(64)}`;
   if (pattern === "^[1-9][0-9]*$") return "1";
   if (pattern === "^[A-Z][A-Z0-9_]*$") return "A";
+  if (pattern === "^create:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$")
+    return "create:principal:request";
   if (pattern.startsWith("^https?://")) return "https://example.com";
   if (pattern === "^/v1/") return "/v1/resource";
   if (pattern === "^/v1/schemas/") return "/v1/schemas/schema";
@@ -251,7 +253,7 @@ void test("standalone contract validators preserve pinned Ajv results and lookup
           `${name}/${definition}`,
         );
     }
-  assert.equal(definitions, 196);
+  assert.equal(definitions, 199);
   for (const [name, expected] of first) {
     const actual = contractValidator(name);
     assert.ok(actual, `Missing first-name validator ${name}`);
@@ -353,7 +355,7 @@ void test("generation is deterministic, current and free of runtime compiler pat
   const manifest = JSON.parse(
     await readFile(resolve(generatedValidatorDirectory, "manifest.json"), "utf8"),
   ) as { contractDefinitions: number; customDefinitions: number; files: { path: string }[] };
-  assert.equal(manifest.contractDefinitions, 196);
+  assert.equal(manifest.contractDefinitions, 199);
   assert.equal(manifest.customDefinitions, 4);
   assert.deepEqual(manifest.files.map(({ path }) => path).sort(), [
     "registry.d.ts",

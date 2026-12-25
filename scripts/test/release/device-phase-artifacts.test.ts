@@ -854,7 +854,9 @@ test("initial metadata rejects a missing or mutated cutover receipt before paylo
   const mutated = await fixture(t, "initial");
   await mutated.rewrite((meta) => {
     assert.ok(meta.cutover);
-    meta.cutover.after.activeControlPlaneId = "4".repeat(32);
+    assert.equal(meta.cutover.kind, "final-v0.1-control-cutover-receipt");
+    if (meta.cutover.kind === "final-v0.1-control-cutover-receipt")
+      meta.cutover.after.activeControlPlaneId = "4".repeat(32);
   });
   await assert.rejects(readDevicePhaseArtifact(mutated.input, mutated.request), /unavailable/);
 });

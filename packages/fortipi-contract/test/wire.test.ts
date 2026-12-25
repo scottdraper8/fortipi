@@ -70,6 +70,7 @@ const expected = [
   "POST /v1/admin/credentials/{id}/revoke",
   "POST /v1/admin/credentials/{id}/rotate",
   "POST /v1/admin/executors/{id}/revoke",
+  "POST /v1/admin/workspaces/reclaim-failed-initialization",
   ...["configuration", "models", "health", "usage", "audit"].map((p) => `GET /v1/admin/${p}`),
   "PATCH /v1/admin/configuration",
   "POST /v1/admin/exports",
@@ -81,7 +82,7 @@ const expected = [
 test("full independently enumerated route surface and resolvable schema/OpenAPI refs", () => {
   assert.deepEqual(routeCatalog.map((r) => `${r.method} ${r.path}`).sort(), expected.sort());
   assert.equal(new Set(routeCatalog.map((r) => r.operationId)).size, expected.length);
-  assert.equal(routeCatalog.length, 79);
+  assert.equal(routeCatalog.length, 80);
   const spec = JSON.parse(readFileSync(new URL("../openapi.yaml", import.meta.url), "utf8"));
   assert.equal(spec.openapi, "3.1.0");
   const { get, ajv } = validators();
