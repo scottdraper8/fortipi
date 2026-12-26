@@ -439,7 +439,7 @@ async function authenticateArtifactWindow(
   );
 }
 
-function assertFailedShape(ownership: SelectionOwnership) {
+export function assertPostCutoverFailedSelectionShape(ownership: SelectionOwnership) {
   const failureShape = ownership.body.setupFailure;
   assert.deepEqual(failureShape, {
     stage: "create-workspace",
@@ -466,7 +466,8 @@ function assertFailedShape(ownership: SelectionOwnership) {
   assert.deepEqual(ownership.body.jobs, []);
   assert.deepEqual(ownership.body.admissions, []);
   assert.deepEqual(ownership.body.exports, []);
-  assert.equal(ownership.body.nativeClosure, "not-started");
+  assert.equal(ownership.body.mode, "perform");
+  assert.equal(ownership.body.nativeClosure, "closed");
 }
 
 function assertBlockedNoEffects(cleanup: SelectionCleanup, ownership: SelectionOwnership) {
@@ -762,7 +763,7 @@ export async function authenticatePostCutoverRecovery(input: {
   assert.equal(ownershipArtifacts.conclusion, "failure");
   const ownership = ownershipArtifacts.ownership.value as unknown as SelectionOwnership;
   assertSelectionOwnership(ownership);
-  assertFailedShape(ownership);
+  assertPostCutoverFailedSelectionShape(ownership);
   const jobs = await jobsForRun(request);
   const failedJob = exactHistoricalJob(
     jobs,
