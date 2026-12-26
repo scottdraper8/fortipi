@@ -10,6 +10,7 @@ import type { RoleContext } from "../../../tests/clients/roles.ts";
 import { repository } from "../../build-workspaces.ts";
 import { reconstructRecoveryTerminalDevice } from "../../live-device-evidence.ts";
 import {
+  assertPostCutoverFailedSelectionShape,
   completeRecoveryProviderPhase,
   deployRecoveryProviderPhase,
   listRecoveryRunArtifacts,
@@ -124,6 +125,48 @@ const recoveryRequest = (input: {
     },
   );
 };
+
+const failedSelectionShape = () => ({
+  body: {
+    setupFailure: {
+      stage: "create-workspace",
+      case: null,
+      step: "enter-stage",
+      category: "coordinator",
+      operationId: "createWorkspace",
+      status: 401,
+      code: "unauthenticated",
+      retryable: false,
+      retryAfterMs: null,
+      journalStep: null,
+      journalCode: null,
+    },
+    setupStage: "create-workspace",
+    setupCase: null,
+    setupStep: "enter-stage",
+    reviewedModel: {
+      providerId: "cloudflare",
+      modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    },
+    roles: [{ issuance: "not-attempted" }],
+    stages: [],
+    jobs: [],
+    admissions: [],
+    exports: [],
+    mode: "perform",
+    nativeClosure: "closed",
+  },
+});
+
+test("historical failed selection requires the perform-mode native lifecycle to be closed", () => {
+  assert.doesNotThrow(() => assertPostCutoverFailedSelectionShape(failedSelectionShape() as never));
+  for (const body of [
+    { ...failedSelectionShape().body, mode: "readonly", nativeClosure: "not-started" },
+    { ...failedSelectionShape().body, nativeClosure: "not-started" },
+    { ...failedSelectionShape().body, jobs: [{}] },
+  ])
+    assert.throws(() => assertPostCutoverFailedSelectionShape({ body } as never));
+});
 
 test("phase A resume preserves immutable v5 custody and deploys only from an unchanged baseline", () => {
   const baseline = {
