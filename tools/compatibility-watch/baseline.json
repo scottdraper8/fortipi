@@ -200,16 +200,16 @@
     "pnpm": {
       "catalogSha256": "e58410592c8f99f5a020cb7c675a8fb1adcab60b7954df4ee66f045f48f14708",
       "snapshot": {
-        "commit": "10cf4b1edaee08df8578e4fe84a60e9a42dfcd12",
-        "version": "v12.30.1",
-        "sha256": "367a808be15beb4f169fd26c3a8a9d02495e2b2aae412d7c4f5d58cb28d8f7a6",
+        "commit": "ba4752a02a0f2d7a7f28dc3faa09b410ba2706ad",
+        "version": "v12.31.0",
+        "sha256": "34bf44c7b79fd1f1f86f3359a32e5e9d53962847b650af1a60ed772006264ec9",
         "paths": {}
       },
       "pins": {
         "package.json#packageManager": "pnpm@12.25.1"
       },
-      "reviewedAt": "2026-12-18T10:41:42.439Z",
-      "reviewNote": "Retain exact pnpm 12.25.1. No semantic change was found in 12.29.0 to 12.30.1 for FortiPi's minimumReleaseAge/strict filtering, trustPolicy: no-downgrade, trustLockfile: false, strict build controls, or current exact parent-scoped overrides. The release otherwise rewrites lockfile candidate verification and changes tool/runtime installs, optional direct-dependency failures, lifecycle/process handling, shims, and native executables. get-pnpm's trusted-credential API targets external installers; the underlying GHSA bootstrap hardening predates 12.25.1, and FortiPi's pinned action/wrapper would not gain that API merely from this pin change. SAFE_RETAIN; requalify lock determinism, release-age/trust policy, lifecycle denial, native identity and all six platforms before adoption."
+      "reviewedAt": "2026-12-26T18:16:20.000Z",
+      "reviewNote": "Reviewed pnpm 10cf4b1e..ba4752a0 across the complete 2,847-file source diff and official 12.31.0 release. Retain exact pnpm 12.25.1. The release hardens minimumReleaseAge for partial and overflowed time maps, frozen install/deploy nonmutation and currentness, shell-unsafe bin shebangs, get-pnpm plain-HTTP URL credentials, lifecycle signal forwarding, permissions/pruning, lock handling and peer resolution. FortiPi performs no active-release lock refresh, installs an exact immutable lock with minimumReleaseAge 1440 strict, trustPolicy no-downgrade, trustLockfile false, strict allowBuilds, HTTPS registry access and a source-built pnpm rather than get-pnpm; exact package bins are already qualified. No semantic change affects current no-downgrade, trustLockfile or exact parent-scoped override behavior, and no reachable defect requires a release-time backport. SAFE_RETAIN; adoption requires fresh lock/trust/build/lifecycle and six-platform native qualification."
     },
     "typescript": {
       "catalogSha256": "281424da318292a0ed0449e4fe3cc2b3be9e207251b80380700eb539925f768c",
