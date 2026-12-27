@@ -15,6 +15,7 @@ import {
   deployRecoveryProviderPhase,
   listRecoveryRunArtifacts,
   priorRecoveryIntent,
+  readHistoricalCutoverArtifacts,
   recoveryPhaseAResumeMode,
   rejectPriorTerminalRecovery,
   restorePriorRecoveryCheckpoints,
@@ -156,6 +157,31 @@ const failedSelectionShape = () => ({
     mode: "perform",
     nativeClosure: "closed",
   },
+});
+
+test("historical cutover authentication uses the exact selection-scoped archive layout", async () => {
+  const intentBytes = Buffer.from(`${canonicalJson({ kind: "cutover-intent" })}\n`);
+  const receiptBytes = Buffer.from(`${canonicalJson({ kind: "cutover-receipt" })}\n`);
+  let requested: string[] = [];
+  const request = Object.assign(async () => ({}), {
+    verifyArtifact: async () => undefined,
+    verifyArtifactMembers: async (_reference: unknown, bounds: Record<string, number>) => {
+      requested = Object.keys(bounds);
+      return {
+        names: requested,
+        members: {
+          "selection/cutover-intent.json": intentBytes,
+          "selection/cutover-receipt.json": receiptBytes,
+        },
+      };
+    },
+  });
+  const cutover = await readHistoricalCutoverArtifacts(request as never, {} as never);
+  assert.deepEqual(requested, ["selection/cutover-intent.json", "selection/cutover-receipt.json"]);
+  assert.deepEqual(cutover.intent, { kind: "cutover-intent" });
+  assert.deepEqual(cutover.receipt, { kind: "cutover-receipt" });
+  assert.deepEqual(cutover.intentBytes, intentBytes);
+  assert.deepEqual(cutover.receiptBytes, receiptBytes);
 });
 
 test("historical failed selection requires the perform-mode native lifecycle to be closed", () => {
