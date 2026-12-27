@@ -684,6 +684,23 @@ export async function priorRecoveryIntent(
   return proposed;
 }
 
+export async function readHistoricalCutoverArtifacts(
+  request: ReturnType<typeof githubRequest>,
+  reference: ArtifactReference,
+) {
+  const members = await request.verifyArtifactMembers(reference, {
+    "selection/cutover-intent.json": 1_048_576,
+    "selection/cutover-receipt.json": 1_048_576,
+  });
+  const intentBytes = members.members["selection/cutover-intent.json"];
+  const receiptBytes = members.members["selection/cutover-receipt.json"];
+  assert.ok(intentBytes && receiptBytes);
+  const intent = canonicalMember(intentBytes);
+  const receipt = canonicalMember(receiptBytes);
+  assert.equal(string(receipt.intentSha256), sha256(canonicalJson(intent)));
+  return { intentBytes, receiptBytes, intent, receipt };
+}
+
 async function publicProtocol(origin: string, transport: typeof fetch = fetch) {
   const response = await transport(`${origin}/v1/protocol`, {
     method: "GET",
@@ -774,25 +791,14 @@ export async function authenticatePostCutoverRecovery(input: {
   const cleanupJob = exactHistoricalJob(jobs, exactHistorical.cleanupJobId, "live-device-cleanup");
   await authenticateArtifactWindow(request, input.descriptor.cutover, failedJob);
   await authenticateArtifactWindow(request, input.descriptor.cleanup, cleanupJob);
-  const cutoverMembers = await request.verifyArtifactMembers(input.descriptor.cutover, {
-    "cutover-intent.json": 1_048_576,
-    "cutover-receipt.json": 1_048_576,
-    "selection/cutover-intent.json": 1_048_576,
-    "selection/cutover-receipt.json": 1_048_576,
-  });
-  const cutoverBytes = cutoverMembers.members["cutover-receipt.json"];
-  const selectionCutoverBytes = cutoverMembers.members["selection/cutover-receipt.json"];
-  assert.ok(cutoverBytes && selectionCutoverBytes);
-  const cutoverReceipt = canonicalMember(cutoverBytes);
-  const selectionCutoverReceipt = canonicalMember(selectionCutoverBytes);
-  assert.deepEqual(cutoverReceipt, selectionCutoverReceipt);
-  assertCutoverReceipt(cutoverReceipt, {
+  const cutover = await readHistoricalCutoverArtifacts(request, input.descriptor.cutover);
+  assertCutoverReceipt(cutover.receipt, {
     sourceCommit: exactHistorical.sourceCommit,
     candidateSha256: exactHistorical.candidateSha256,
     runId: exactHistorical.runId,
     runAttempt: exactHistorical.runAttempt,
   });
-  const historicalCutover = cutoverReceipt;
+  const historicalCutover = cutover.receipt;
   const cleanupMembers = await request.verifyArtifactMembers(input.descriptor.cleanup, {
     "selection-cleanup.json": 1_048_576,
   });
@@ -2276,27 +2282,12 @@ export async function authenticatePostCutoverRecoveryArtifacts(input: {
   );
   await authenticateArtifactWindow(request, receipt.intent.historical.cutover, failedJob);
   await authenticateArtifactWindow(request, receipt.intent.historical.cleanup, cleanupJob);
-  const cutoverMembers = await request.verifyArtifactMembers(receipt.intent.historical.cutover, {
-    "cutover-intent.json": 1_048_576,
-    "cutover-receipt.json": 1_048_576,
-    "selection/cutover-intent.json": 1_048_576,
-    "selection/cutover-receipt.json": 1_048_576,
-  });
-  const cutoverIntentBytes = cutoverMembers.members["cutover-intent.json"];
-  const selectionCutoverIntentBytes = cutoverMembers.members["selection/cutover-intent.json"];
-  const cutoverBytes = cutoverMembers.members["cutover-receipt.json"];
-  const selectionCutoverBytes = cutoverMembers.members["selection/cutover-receipt.json"];
-  assert.ok(
-    cutoverIntentBytes && selectionCutoverIntentBytes && cutoverBytes && selectionCutoverBytes,
-  );
-  assert.deepEqual(cutoverIntentBytes, selectionCutoverIntentBytes);
-  canonicalMember(cutoverIntentBytes);
-  assert.deepEqual(cutoverBytes, selectionCutoverBytes);
+  const cutover = await readHistoricalCutoverArtifacts(request, receipt.intent.historical.cutover);
   assert.equal(
-    sha256(canonicalJson(canonicalMember(cutoverBytes))),
+    sha256(canonicalJson(cutover.receipt)),
     receipt.intent.historical.cutoverReceiptSha256,
   );
-  assert.deepEqual(canonicalMember(cutoverBytes), receipt.historicalCutover);
+  assert.deepEqual(cutover.receipt, receipt.historicalCutover);
   const cleanupBytes = await request.verifyArtifact(
     receipt.intent.historical.cleanup,
     "selection-cleanup.json",

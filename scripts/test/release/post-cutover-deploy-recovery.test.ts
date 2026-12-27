@@ -15,6 +15,7 @@ import {
   deployRecoveryProviderPhase,
   listRecoveryRunArtifacts,
   priorRecoveryIntent,
+  readHistoricalCutoverArtifacts,
   recoveryPhaseAResumeMode,
   rejectPriorTerminalRecovery,
   restorePriorRecoveryCheckpoints,
@@ -156,6 +157,39 @@ const failedSelectionShape = () => ({
     mode: "perform",
     nativeClosure: "closed",
   },
+});
+
+test("historical cutover authentication uses the exact selection-scoped archive layout", async () => {
+  const intent = { kind: "cutover-intent" };
+  const intentBytes = Buffer.from(`${canonicalJson(intent)}\n`);
+  const intentSha256 = createHash("sha256").update(canonicalJson(intent)).digest("hex");
+  const receipt = { intentSha256, kind: "cutover-receipt" };
+  const receiptBytes = Buffer.from(`${canonicalJson(receipt)}\n`);
+  let selectedReceiptBytes = receiptBytes;
+  let requested: string[] = [];
+  const request = Object.assign(async () => ({}), {
+    verifyArtifact: async () => undefined,
+    verifyArtifactMembers: async (_reference: unknown, bounds: Record<string, number>) => {
+      requested = Object.keys(bounds);
+      return {
+        names: requested,
+        members: {
+          "selection/cutover-intent.json": intentBytes,
+          "selection/cutover-receipt.json": selectedReceiptBytes,
+        },
+      };
+    },
+  });
+  const cutover = await readHistoricalCutoverArtifacts(request as never, {} as never);
+  assert.deepEqual(requested, ["selection/cutover-intent.json", "selection/cutover-receipt.json"]);
+  assert.deepEqual(cutover.intent, intent);
+  assert.deepEqual(cutover.receipt, receipt);
+  assert.deepEqual(cutover.intentBytes, intentBytes);
+  assert.deepEqual(cutover.receiptBytes, receiptBytes);
+  selectedReceiptBytes = Buffer.from(
+    `${canonicalJson({ ...receipt, intentSha256: "0".repeat(64) })}\n`,
+  );
+  await assert.rejects(readHistoricalCutoverArtifacts(request as never, {} as never));
 });
 
 test("historical failed selection requires the perform-mode native lifecycle to be closed", () => {
