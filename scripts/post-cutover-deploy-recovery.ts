@@ -695,12 +695,10 @@ export async function readHistoricalCutoverArtifacts(
   const intentBytes = members.members["selection/cutover-intent.json"];
   const receiptBytes = members.members["selection/cutover-receipt.json"];
   assert.ok(intentBytes && receiptBytes);
-  return {
-    intentBytes,
-    receiptBytes,
-    intent: canonicalMember(intentBytes),
-    receipt: canonicalMember(receiptBytes),
-  };
+  const intent = canonicalMember(intentBytes);
+  const receipt = canonicalMember(receiptBytes);
+  assert.equal(string(receipt.intentSha256), sha256(canonicalJson(intent)));
+  return { intentBytes, receiptBytes, intent, receipt };
 }
 
 async function publicProtocol(origin: string, transport: typeof fetch = fetch) {
