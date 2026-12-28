@@ -2,6 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { once } from "node:events";
+import type { Dirent } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -12,6 +13,8 @@ import {
   readFile,
   realpath,
   rm,
+  rmdir,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -262,22 +265,27 @@ export async function actualCapsule(directory: string): Promise<string> {
   await saveJson(resolve(directory, "candidate.json"), c);
   return resolve(directory, "candidate.json");
 }
+/** Remove a private fixture tree after its writers have stopped. */
 export async function discard(directory: string): Promise<void> {
-  try {
-    const stat = await lstat(directory);
-    if (stat.isSymbolicLink()) {
-      await rm(directory);
-      return;
+  async function remove(
+    path: string,
+    type?: Pick<Dirent, "isDirectory" | "isFile">,
+  ): Promise<void> {
+    try {
+      const entry = type ?? (await lstat(path));
+      if (entry.isDirectory()) {
+        await chmod(path, 0o700);
+        for (const child of await readdir(path, { withFileTypes: true }))
+          await remove(resolve(path, child.name), child);
+        await rmdir(path);
+      } else {
+        // POSIX unlink needs write access to the parent, not the file.
+        if (process.platform === "win32" && entry.isFile()) await chmod(path, 0o600);
+        await unlink(path);
+      }
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
-    if (stat.isDirectory()) {
-      await chmod(directory, 0o700);
-      for (const name of await readdir(directory)) await discard(resolve(directory, name));
-      await rm(directory, { recursive: true, force: true });
-    } else {
-      await chmod(directory, 0o600);
-      await rm(directory);
-    }
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
+  await remove(directory);
 }
