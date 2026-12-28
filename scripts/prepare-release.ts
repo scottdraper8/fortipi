@@ -793,7 +793,7 @@ export function evidenceEnvironment(
           FORTIPI_RUNNER_IMAGE_VERSION: string(process.env.ImageVersion),
         }
       : {}),
-    ...(context
+    ...(context && "reference" in context
       ? {
           ...(!nativeCurrent ? { GITHUB_TOKEN: process.env.GITHUB_TOKEN } : {}),
           FORTIPI_CANDIDATE_REFERENCE: canonicalJson(context.reference),
@@ -1389,10 +1389,11 @@ async function sourceCandidatePlans(
 export type CandidateReadContext =
   | { kind: "current" | "retained"; reference: ArtifactReference; request: GitHubRequest }
   | { kind: "preauthenticated"; reference: ArtifactReference }
+  | { kind: "authenticated-digest"; candidateSha256: string }
   | { kind?: undefined; reference: ArtifactReference; request: GitHubRequest };
 
 /** Metadata is data only; this function grants no package archive authority. */
-async function candidateMetadata(
+export async function candidateMetadata(
   path: string,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
   const data = await regularBytes(path, 8_000_000);
@@ -1467,6 +1468,14 @@ async function authenticateCandidateRead(
     );
     return;
   }
+  if (context?.kind === "authenticated-digest") {
+    assert.equal(
+      loaded.hash,
+      digest(context.candidateSha256),
+      "Authenticated candidate digest differs",
+    );
+    return;
+  }
   if (context?.kind === "current")
     await verifyCurrentCandidateRead(
       loaded.candidate,
@@ -1483,6 +1492,16 @@ async function authenticateCandidateRead(
     );
 }
 
+export async function loadCandidateFromAuthenticatedDigest(
+  path: string,
+  candidateSha256: string,
+): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
+  return loadCandidate(path, {
+    kind: "authenticated-digest",
+    candidateSha256: digest(candidateSha256),
+  });
+}
+
 export async function loadCandidate(
   path: string,
   context?: CandidateReadContext,
@@ -1493,7 +1512,11 @@ export async function loadCandidate(
     try {
       return await action();
     } catch (error) {
-      if (context?.kind === "current" || context?.kind === "preauthenticated")
+      if (
+        context?.kind === "current" ||
+        context?.kind === "preauthenticated" ||
+        context?.kind === "authenticated-digest"
+      )
         observeNativeEvidenceFailure(phase, error);
       throw error;
     }

@@ -674,6 +674,9 @@ async function controlled() {
       GITHUB_JOB: "operate",
       GITHUB_RUN_ID: "91",
       GITHUB_RUN_ATTEMPT: "1",
+      RUNNER_NAME: "GitHub Actions 1",
+      RUNNER_ENVIRONMENT: "github-hosted",
+      RUNNER_OS: "Linux",
       OPERATION: "deploy",
       SOURCE_SHA: sourceCommit,
       EXPECTED_TAG: c.tag,
@@ -681,7 +684,27 @@ async function controlled() {
       RELEASE_SCOPE: c.scope,
       CONFIRM: `deploy ${c.tag} ${sourceCommit} ${c.scope} final-v0.1-control-cutover`,
       FORTIPI_ADMIN_TOKEN: admin,
+      FORTIPI_CURRENT_DEVICE_JOB_PATH: resolve(root, "current-device-job.json"),
     };
+    await saveJson(frame.FORTIPI_CURRENT_DEVICE_JOB_PATH, {
+      producer: {
+        workflowPath: ".github/workflows/deploy.yml",
+        workflowSha256: sha256(workflow),
+        workflowId: 71,
+        runId: Number(frame.GITHUB_RUN_ID),
+        runAttempt: Number(frame.GITHUB_RUN_ATTEMPT),
+      },
+      job: {
+        id: 72,
+        name: "operate",
+        runnerId: 73,
+        runnerName: frame.RUNNER_NAME,
+        labels: ["ubuntu-24.04"],
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      },
+      checkedAt: new Date().toISOString(),
+    });
     Object.assign(process.env, frame);
     process.env = new Proxy(ordinaryEnvironment, {
       get(value, key) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types as utilTypes } from "node:util";
@@ -58,7 +58,6 @@ import {
   assertApplicationAuthorityOnly,
   assertProviderAuthorityOnly,
 } from "./credential-authority.ts";
-import { assertCurrentDeviceJobObservation } from "./current-device-job-observation.ts";
 import {
   assertApplicationDeploymentCheckpoint,
   assertTarget,
@@ -67,7 +66,6 @@ import {
   type TargetDescriptor,
 } from "./deploy-smoke.ts";
 import {
-  authorizeCurrentDeviceJob,
   currentDeviceJobContext,
   type DeviceJobObservation,
   deviceTargetIdentitySha256,
@@ -1698,24 +1696,9 @@ async function selectionSetup(
   installationPath: string,
   expected: "initial" | "cleanup" | "operate",
 ) {
-  const state = await loadLiveDeviceInstallation(installationPath),
-    context = currentDeviceJobContext();
-  assert.equal(context.job, expected);
-  const loaded = { candidate: state.installed.candidate, hash: state.installed.hash };
-  const job = process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH
-    ? assertCurrentDeviceJobObservation(
-        await readJson(resolve(process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH)),
-        loaded,
-        context,
-      )
-    : await (async () => {
-        assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
-        return authorizeCurrentDeviceJob(
-          { loaded, context },
-          githubRequest(process.env.GITHUB_TOKEN),
-        );
-      })();
-  return { ...state, loaded, context, job };
+  const state = await loadLiveDeviceInstallation(installationPath);
+  assert.equal(state.context.job, expected);
+  return state;
 }
 type Setup = Awaited<ReturnType<typeof selectionSetup>>;
 function adminKey() {
@@ -2143,8 +2126,8 @@ export async function operateSelectionProvider(input: {
   phase: StagedSelectionProviderCheckpoint["phase"];
   previous?: string;
 }) {
-  assertProviderAuthorityOnly();
   const state = await selectionSetup(input.installationPath, "initial");
+  assertProviderAuthorityOnly();
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
   const phase = input.phase;
   const plan = await stagedSelectionPlan(
@@ -2201,7 +2184,7 @@ async function loadStagedSelectionRuntime(state: Setup, directory: string) {
   return { directory, plan, read };
 }
 async function authenticateStagedSelectionPhase(
-  state: Setup,
+  _state: Setup,
   checkpoint: StagedSelectionProviderCheckpoint,
   admin: string,
 ) {
@@ -2215,11 +2198,9 @@ async function authenticateStagedSelectionPhase(
 }
 
 async function loadPostCutoverRecoveryRuntime(state: Setup) {
-  const directory = process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY;
-  assert.ok(directory, failure);
-  const intent = (await readJson(
-    resolve(directory, "recovery-intent.json"),
-  )) as PostCutoverRecoveryIntent;
+  assert.ok(state.recovery, failure);
+  const directory = resolve(dirname(state.recovery.path));
+  const intent = state.recovery.intent;
   const historicalCutover = await readJson(resolve(directory, "historical-cutover-receipt.json"));
   assertCutoverReceipt(historicalCutover);
   const preDeployCustody = (await readJson(
@@ -2274,8 +2255,8 @@ export async function operateSelection(input: {
   recoveryStage?: "application-effects" | "finalize";
   stagedStage?: "application-effects" | "finalize" | "verify";
 }) {
-  const key = adminKey();
   const state = await selectionSetup(input.installationPath, "initial");
+  const key = adminKey();
   assert.ok(
     state.context.operation === "deploy" ||
       state.context.operation === "verify" ||

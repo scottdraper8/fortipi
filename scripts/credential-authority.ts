@@ -7,6 +7,16 @@ function present(key: string): boolean {
   return Object.hasOwn(process.env, key);
 }
 
+export function assertExclusiveCredentialBoundary(): void {
+  const provider = providerKeys.map(present);
+  assert.equal(provider[0], provider[1], "Incomplete Cloudflare provider authority");
+  assert.equal(
+    provider.every(Boolean) && present(applicationKey),
+    false,
+    "Provider and application authority must remain separate",
+  );
+}
+
 export function assertProviderAuthorityOnly(): {
   account: string;
   token: string;

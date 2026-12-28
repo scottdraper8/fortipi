@@ -29,7 +29,6 @@ import {
 } from "./credential-authority.ts";
 import {
   assertApplicationDeploymentCheckpoint,
-  assertTarget,
   authenticateApplicationDeployment,
   cloudflareRequest,
 } from "./deploy-smoke.ts";
@@ -37,7 +36,7 @@ import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
 import { readLocalInfrastructureProof } from "./live-infrastructure-local.ts";
 import { authenticateSelectionEvidence } from "./live-selection-evidence.ts";
 import { type ProviderPhaseResult, recoverProvider } from "./platform-recovery.ts";
-import { evidenceProducer, loadWorkflowCandidate, runEvidence } from "./prepare-release.ts";
+import { evidenceProducer, runEvidence } from "./prepare-release.ts";
 import type { AuthenticatedLiveClaim } from "./release-resource-identities.ts";
 import {
   assertDeployment,
@@ -459,8 +458,8 @@ export async function prepareLiveRecoveryApplication(input: {
   devicesPath: string;
   directory: string;
 }) {
-  const { admin } = assertApplicationAuthorityOnly();
   const local = await loadLiveDeviceInstallation(input.installationPath);
+  const { admin } = assertApplicationAuthorityOnly();
   const deployment = await readJson(input.deploymentPath);
   assertDeployment(deployment);
   const application = await authenticateApplicationDeployment(deployment, local.target, admin);
@@ -504,10 +503,10 @@ export async function observeLiveRecoveryProvider(input: {
   proofsPath: string;
   directory: string;
 }) {
-  const provider = assertProviderAuthorityOnly();
-  const loaded = await loadWorkflowCandidate(input.candidatePath);
   const local = await loadLiveDeviceInstallation(input.installationPath);
-  assert.equal(local.installed.hash, loaded.hash);
+  const provider = assertProviderAuthorityOnly();
+  const loaded = local.loaded;
+  assert.equal(local.candidatePath, input.candidatePath);
   const deployment = await readJson(input.deploymentPath);
   assertDeployment(deployment);
   const read = cloudflareRequest(
@@ -655,7 +654,9 @@ export async function runLiveRecoveryEvidence(
       assert.ok(path !== bound.out && !path.startsWith(`${bound.out}${sep}`));
     const request = githubRequest(process.env.GITHUB_TOKEN);
     observeStep("candidate-load", "enter");
-    const loaded = await loadWorkflowCandidate(bound.candidatePath);
+    const local = await loadLiveDeviceInstallation(bound.installationPath);
+    const loaded = local.loaded;
+    assert.equal(local.candidatePath, bound.candidatePath);
     observeStep("candidate-load", "exit");
     observeStep("authorize", "enter");
     await authorize(loaded.candidate, request);
@@ -665,9 +666,8 @@ export async function runLiveRecoveryEvidence(
     assert.equal(installed.schemaVersion, 1);
     assert.equal(installed.candidatePath, bound.candidatePath);
     assert.equal(installed.candidateSha256, loaded.hash);
-    const target = installed.target;
-    assertTarget(target);
-    const prepared = string(installed.prepared);
+    const target = local.target;
+    const prepared = local.installed.prepared;
     assert.equal(await realpath(prepared), prepared);
     const fixture = resolve(repository, "tests/clients/fixtures/local.json");
     assert.equal(bound.fixture, fixture);
@@ -793,7 +793,6 @@ export async function runLiveRecoveryEvidence(
       const provider = providerCheckpoint.perform;
       assert.ok(provider);
       assert.deepEqual(provider.transition.before, before);
-      const local = await loadLiveDeviceInstallation(bound.installationPath);
       const module = (await import(
         pathToFileURL(
           local.installed.resolveExport(`@${local.installed.candidate.scope}/fortipi-client/node`),

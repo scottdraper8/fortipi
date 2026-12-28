@@ -9,6 +9,10 @@ import {
   failedWorkspaceReclaimDigest,
 } from "../packages/fortipi-contract/dist/index.js";
 import { RoleContext } from "../tests/clients/roles.ts";
+import {
+  assertApplicationAuthorityOnly,
+  assertProviderAuthorityOnly,
+} from "./credential-authority.ts";
 import { cloudflareRequest } from "./deploy-smoke.ts";
 import {
   authorizeCurrentDeviceJob,
@@ -16,6 +20,7 @@ import {
   type LoadedDeviceCandidate,
   readHistoricalSelectionOwnershipArtifacts,
 } from "./device-phase-artifacts.ts";
+import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
 import {
   assertCutoverReceipt,
   assertPreparedCutoverMigrations,
@@ -40,7 +45,13 @@ import {
   recoveryCheckpointEvidenceSha256,
   recoveryProviderBinding,
 } from "./post-cutover-recovery-evidence.ts";
-import { childEnvironment, execute, loadWorkflowCandidate } from "./prepare-release.ts";
+import { childEnvironment, execute } from "./prepare-release.ts";
+import {
+  freezeRecoveryIntentDigest,
+  publishRecoveryIntentEnvironment,
+  readAuthenticatedRecoveryIntent,
+  recoveryIntentEnvironment,
+} from "./recovery-intent-authority.ts";
 import {
   exactPostCutoverRecoveryAuthority,
   type PostCutoverRecoveryConfirmation,
@@ -1328,18 +1339,28 @@ export async function deployRecoveryPhaseA(input: {
   targetPath: string;
   out: string;
 }) {
+  assert.equal(
+    process.env.FORTIPI_ADMIN_TOKEN ?? "",
+    "",
+    "Provider phase cannot receive application authority",
+  );
+  assert.equal(
+    process.env.GITHUB_TOKEN ?? "",
+    "",
+    "Provider phase cannot receive GitHub authority",
+  );
+  recoveryIntentEnvironment();
+  const local = await loadLiveDeviceInstallation(input.installationPath);
+  assertProviderAuthorityOnly();
+  assert.ok(local.recovery);
+  assert.equal(local.recovery.path, resolve(input.intentPath));
+  const intent = local.recovery.intent;
   let retained: RecoveryPhaseAObservation | undefined;
   try {
     retained = (await readJson(input.out)) as RecoveryPhaseAObservation;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const installed = object(await readJson(input.installationPath));
-  const candidatePath = string(installed.candidatePath);
-  const loaded = await loadWorkflowCandidate(candidatePath);
-  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
-  assert.equal(intent.sourceCommit, loaded.candidate.sourceCommit);
-  assert.equal(intent.candidateSha256, loaded.hash);
   const before = (await readJson(input.custodyPath)) as CutoverBeforeState & {
     retiredPreviewId?: string;
   };
@@ -1354,7 +1375,7 @@ export async function deployRecoveryPhaseA(input: {
   const preparedResult = await execute(
     process.execPath,
     [
-      string(installed.cliBin),
+      local.installed.cliBin,
       "prepare",
       "--config",
       operatorPath,
@@ -1363,7 +1384,7 @@ export async function deployRecoveryPhaseA(input: {
       "--non-interactive",
       "--json",
     ],
-    string(installed.consumer),
+    local.installed.consumer,
     childEnvironment(),
     120000,
   );
@@ -1464,7 +1485,7 @@ export async function deployRecoveryPhaseA(input: {
   let deploymentError: unknown;
   try {
     const wranglerModule = (await import(
-      pathToFileURL(resolve(dirname(string(installed.cliBin)), "wrangler.js")).href
+      pathToFileURL(resolve(dirname(local.installed.cliBin), "wrangler.js")).href
     )) as {
       wrangler: {
         run(input: {
@@ -1528,7 +1549,16 @@ export async function authenticateCurrentV5Custody(input: {
   targetPath: string;
   out: string;
 }) {
-  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
+  assert.equal(
+    process.env.FORTIPI_ADMIN_TOKEN ?? "",
+    "",
+    "Custody cannot receive application authority",
+  );
+  assert.equal(process.env.GITHUB_TOKEN ?? "", "", "Custody cannot receive GitHub authority");
+  recoveryIntentEnvironment();
+  const authenticated = await readAuthenticatedRecoveryIntent({ intentPath: input.intentPath });
+  assertProviderAuthorityOnly();
+  const intent = authenticated.intent;
   const historical = await readJson(input.historicalCutoverPath);
   const target = await readJson(input.targetPath);
   assertTarget(target);
@@ -1689,27 +1719,28 @@ export async function deployRecoveryProviderPhase(input: {
   out: string;
 }) {
   assert.equal(
-    process.env.GITHUB_TOKEN ?? "",
-    "",
-    "Provider phase cannot receive GitHub authority",
-  );
-  assert.equal(
     process.env.FORTIPI_ADMIN_TOKEN ?? "",
     "",
     "Provider phase cannot receive application authority",
   );
+  assert.equal(
+    process.env.GITHUB_TOKEN ?? "",
+    "",
+    "Provider phase cannot receive GitHub authority",
+  );
+  recoveryIntentEnvironment();
+  const local = await loadLiveDeviceInstallation(input.installationPath);
+  assertProviderAuthorityOnly();
+  assert.ok(local.recovery);
+  assert.equal(local.recovery.path, resolve(input.intentPath));
+  const loaded = local.loaded;
+  const intent = local.recovery.intent;
   let retained: RecoveryProviderPhaseObservation | undefined;
   try {
     retained = (await readJson(input.out)) as RecoveryProviderPhaseObservation;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const installed = object(await readJson(input.installationPath));
-  const loaded = await loadWorkflowCandidate(string(installed.candidatePath));
-  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
-  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
-  assert.equal(intent.sourceCommit, loaded.candidate.sourceCommit);
-  assert.equal(intent.candidateSha256, loaded.hash);
   const target =
     input.phase === "b"
       ? selectionTarget(intent.target, [...intent.selection.executorIds].reverse())
@@ -1727,7 +1758,7 @@ export async function deployRecoveryProviderPhase(input: {
   const preparedResult = await execute(
     process.execPath,
     [
-      string(installed.cliBin),
+      local.installed.cliBin,
       "prepare",
       "--config",
       operatorPath,
@@ -1736,7 +1767,7 @@ export async function deployRecoveryProviderPhase(input: {
       "--non-interactive",
       "--json",
     ],
-    string(installed.consumer),
+    local.installed.consumer,
     childEnvironment(),
     120000,
   );
@@ -1808,7 +1839,7 @@ export async function deployRecoveryProviderPhase(input: {
     let deploymentError: unknown;
     try {
       const wranglerModule = (await import(
-        pathToFileURL(resolve(dirname(string(installed.cliBin)), "wrangler.js")).href
+        pathToFileURL(resolve(dirname(local.installed.cliBin), "wrangler.js")).href
       )) as {
         wrangler: {
           run(input: {
@@ -2354,25 +2385,25 @@ export async function executeFailedWorkspaceReclaim(input: {
   targetPath: string;
   out: string;
 }) {
+  assert.equal(process.env.GITHUB_TOKEN ?? "", "", "Reclaim cannot receive GitHub authority");
+  recoveryIntentEnvironment();
+  const local = await loadLiveDeviceInstallation(input.installationPath);
+  const { admin } = assertApplicationAuthorityOnly();
+  assert.ok(local.recovery);
+  assert.equal(local.recovery.path, resolve(input.intentPath));
+  const loaded = local.loaded;
+  const intent = local.recovery.intent;
   let retained: Record<string, unknown> | undefined;
   try {
     retained = object(await readJson(input.out));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const intent = (await readJson(input.intentPath)) as PostCutoverRecoveryIntent;
-  assert.equal(intent.kind, "post-cutover-deploy-recovery-intent");
   const phaseA = object(await readJson(input.phaseACheckpointPath));
   assert.equal(phaseA.state, "phase-a-observed");
   assert.equal(phaseA.recoveryId, intent.recoveryId);
-  const installed = object(await readJson(input.installationPath));
-  const loaded = await loadWorkflowCandidate(string(installed.candidatePath));
-  assert.equal(loaded.hash, intent.candidateSha256);
-  assert.equal(loaded.candidate.sourceCommit, intent.sourceCommit);
   const target = await readJson(input.targetPath);
   assertTarget(target);
-  const admin = process.env.FORTIPI_ADMIN_TOKEN;
-  assert.ok(typeof admin === "string" && admin.length >= 32);
   const origin = string(object(object(target.operator).deployment).origin);
   const roles = new RoleContext(origin, admin);
   const phaseADeployment = await completeRecoveryProviderPhase({
@@ -2619,6 +2650,17 @@ if (import.meta.main) {
         artifactName: string(args["artifact-name"]),
         artifactDigest: string(args["artifact-digest"]),
         out: string(args.out),
+      });
+    else if (operation === "intent-digest")
+      await freezeRecoveryIntentDigest({
+        intentPath: string(args.intent),
+        githubEnvironmentPath: string(args["github-environment"]),
+      });
+    else if (operation === "intent-environment")
+      await publishRecoveryIntentEnvironment({
+        intentPath: string(args.intent),
+        referencePath: string(args.reference),
+        githubEnvironmentPath: string(args["github-environment"]),
       });
     else if (operation === "bind-artifacts")
       await bindRecoveryArtifactReferences({
