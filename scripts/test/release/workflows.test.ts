@@ -774,6 +774,15 @@ test("post-cutover recovery executes stage-safe commands with immediate authenti
   const preflight = command("post-cutover-deploy-recovery.ts preflight");
   assert.deepEqual(object(preflight.step.env), { GITHUB_TOKEN: "$" + "{{ github.token }}" });
   assert.ok(String(preflight.step.run).includes("--proofs"));
+  const artifactReferences = steps.filter(({ run }) =>
+    String(run ?? "").includes("post-cutover-deploy-recovery.ts artifact-reference"),
+  );
+  assert.equal(artifactReferences.length, 7);
+  for (const step of artifactReferences)
+    assert.match(
+      String(step.run),
+      /--artifact-digest 'sha256:\$\{\{ steps\.[^}]+\.outputs\.artifact-digest \}\}'/,
+    );
   const phaseB = command("provider-phase --phase b");
   const application = command("recovery-application");
   const phaseF = command("provider-phase --phase f");
