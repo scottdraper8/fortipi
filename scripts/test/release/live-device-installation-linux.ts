@@ -278,7 +278,28 @@ async function worker(binding: Boundary) {
   const { canonicalJson, saveJson, sha256 } = await import("../../verify-release-gates.ts");
   const work = await realpath(await mkdtemp(join(tmpdir(), "fortipi-device-install-case-")));
   const targetPath = join(work, "target.json"),
-    descriptor = join(work, "installation.json");
+    descriptor = join(work, "installation.json"),
+    currentJobPath = join(work, "current-device-job.json");
+  process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH = currentJobPath;
+  await saveJson(currentJobPath, {
+    producer: {
+      workflowPath: ".github/workflows/deploy.yml",
+      workflowSha256: "a".repeat(64),
+      workflowId: 1,
+      runId: Number(process.env.GITHUB_RUN_ID),
+      runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+    },
+    job: {
+      id: 2,
+      name: "initial-installed-deployment",
+      runnerId: 3,
+      runnerName: process.env.RUNNER_NAME,
+      labels: ["ubuntu-24.04"],
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+    },
+    checkedAt: new Date().toISOString(),
+  });
   const operator = JSON.parse(
     await readFile(
       join(checkout, "packages/fortipi-cli/templates/operator-config.example.json"),
@@ -300,6 +321,7 @@ async function worker(binding: Boundary) {
   assert.equal((await lstat(descriptor)).mode & 0o777, 0o600);
   const originalDescriptor = await readFile(descriptor);
   const value = JSON.parse(originalDescriptor.toString());
+  process.env.FORTIPI_FORBID_GITHUB_REQUESTS = "true";
   phase = "reload-positive";
   const loaded = await loadLiveDeviceInstallation(descriptor);
   assert.equal(loaded.installed.hash, binding.candidateSha256);
@@ -447,6 +469,19 @@ async function namespace(binding: Boundary, framePath: string) {
     WRANGLER_SEND_METRICS: "false",
     CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
     GITHUB_ACTIONS: binding.githubActions,
+    GITHUB_JOB: "initial-installed-deployment",
+    GITHUB_RUN_ID: "77",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_REPOSITORY: "scottdraper8/fortipi",
+    GITHUB_REPOSITORY_ID: "1453249080",
+    GITHUB_SHA: binding.sourceCommit,
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_WORKFLOW_REF: "scottdraper8/fortipi/.github/workflows/deploy.yml@refs/heads/main",
+    RUNNER_NAME: "GitHub Actions 1",
+    RUNNER_ENVIRONMENT: "github-hosted",
+    RUNNER_OS: "Linux",
+    OPERATION: "deploy",
     FORTIPI_CANDIDATE_REFERENCE: JSON.stringify(componentReference(binding)),
   };
   const result = await run(

@@ -572,7 +572,19 @@ async function controlled(which: string) {
     exports: {
       async loadLiveDeviceInstallation() {
         events.push("installed-loaded");
-        return { installed, target, candidatePath: resolve(root, "candidate.json") };
+        const loaded = { candidate: c, hash: candidateHash };
+        const current = context();
+        return {
+          installed,
+          target,
+          candidatePath: resolve(root, "candidate.json"),
+          loaded,
+          context: current,
+          job: await authority({ loaded, context: current }),
+        };
+      },
+      async loadLiveDeviceInstallationForAuthorization() {
+        return { loaded: { candidate: c, hash: candidateHash } };
       },
       async installLiveDeviceCandidate() {
         throw Error("Installation is outside this test");

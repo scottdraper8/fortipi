@@ -1,18 +1,29 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import type { RoleContext } from "../../../tests/clients/roles.ts";
 import { repository } from "../../build-workspaces.ts";
-import { reconstructRecoveryTerminalDevice } from "../../live-device-evidence.ts";
+import { readCurrentDeviceJobObservation } from "../../current-device-job-observation.ts";
+import {
+  initializeLiveDevices,
+  reconstructRecoveryTerminalDevice,
+} from "../../live-device-evidence.ts";
+import {
+  loadLiveDeviceInstallation,
+  loadLiveDeviceInstallationForAuthorization,
+} from "../../live-device-installation.ts";
+import { operateSelection } from "../../live-selection-evidence.ts";
 import {
   assertPostCutoverFailedSelectionShape,
   completeRecoveryProviderPhase,
+  deployRecoveryPhaseA,
   deployRecoveryProviderPhase,
+  executeFailedWorkspaceReclaim,
   listRecoveryRunArtifacts,
   priorRecoveryIntent,
   readHistoricalCutoverArtifacts,
@@ -26,9 +37,21 @@ import {
   authenticateRecoveryProviderVersion,
   recoveryProviderBinding,
 } from "../../post-cutover-recovery-evidence.ts";
+import {
+  assertRecoveryIntentCandidate,
+  freezeRecoveryIntentDigest,
+  publishRecoveryIntentEnvironment,
+  readAuthenticatedRecoveryIntent,
+} from "../../recovery-intent-authority.ts";
 import { postCutoverRecoveryConfirmation } from "../../release-operation-confirmation.ts";
 import { releaseWorkspaceCreateBody } from "../../release-resource-identities.ts";
-import { canonicalJson, githubRequest } from "../../verify-release-gates.ts";
+import {
+  canonicalJson,
+  githubRequest,
+  REPOSITORY,
+  REPOSITORY_ID,
+  sha256,
+} from "../../verify-release-gates.ts";
 
 const intent = {
   recoveryId: "12345678-1234-8123-8123-123456789abc",
@@ -330,6 +353,309 @@ test("provider and application recovery commands reject credential coexistence b
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test("direct recovery effects require the current-job handoff before file I/O", async () => {
+  const keys = [
+    "GITHUB_ACTIONS",
+    "GITHUB_TOKEN",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "FORTIPI_ADMIN_TOKEN",
+    "FORTIPI_CURRENT_DEVICE_JOB_PATH",
+    "FORTIPI_REQUIRE_RECOVERY_INTENT",
+    "FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY",
+    "FORTIPI_RECOVERY_INTENT_SHA256",
+  ] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const beforeIo = (error: unknown) => {
+    assert.notEqual((error as NodeJS.ErrnoException).code, "ENOENT");
+    return true;
+  };
+  try {
+    process.env.GITHUB_ACTIONS = "true";
+    process.env.GITHUB_TOKEN = "";
+    process.env.CLOUDFLARE_API_TOKEN = "provider";
+    process.env.CLOUDFLARE_ACCOUNT_ID = "a".repeat(32);
+    delete process.env.FORTIPI_ADMIN_TOKEN;
+    delete process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH;
+    process.env.FORTIPI_REQUIRE_RECOVERY_INTENT = "true";
+    process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY = "/does-not-exist";
+    process.env.FORTIPI_RECOVERY_INTENT_SHA256 = "0".repeat(64);
+    await assert.rejects(
+      deployRecoveryPhaseA({
+        installationPath: "/does-not-exist",
+        intentPath: "/does-not-exist",
+        custodyPath: "/does-not-exist",
+        targetPath: "/does-not-exist",
+        out: "/does-not-exist",
+      }),
+      beforeIo,
+    );
+    await assert.rejects(
+      deployRecoveryProviderPhase({
+        phase: "b",
+        installationPath: "/does-not-exist",
+        intentPath: "/does-not-exist",
+        previousPath: "/does-not-exist",
+        out: "/does-not-exist",
+      }),
+      beforeIo,
+    );
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    process.env.FORTIPI_ADMIN_TOKEN = "x".repeat(32);
+    await assert.rejects(
+      executeFailedWorkspaceReclaim({
+        installationPath: "/does-not-exist",
+        intentPath: "/does-not-exist",
+        phaseACheckpointPath: "/does-not-exist",
+        targetPath: "/does-not-exist",
+        out: "/does-not-exist",
+      }),
+      beforeIo,
+    );
+    await assert.rejects(
+      operateSelection({
+        installationPath: "/does-not-exist",
+        out: "/does-not-exist",
+        proofsPath: "/does-not-exist",
+        confirmation: "synthetic",
+        directory: "/does-not-exist",
+        recoveryStage: "finalize",
+      }),
+      beforeIo,
+    );
+    await assert.rejects(
+      initializeLiveDevices({
+        installationPath: "/does-not-exist",
+        deploymentPath: "/does-not-exist",
+        proofsPath: "/does-not-exist",
+        selectionPath: "/does-not-exist",
+        out: "/does-not-exist",
+      }),
+      beforeIo,
+    );
+  } finally {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("installation loading requires a current-job handoff before descriptor I/O", async () => {
+  const previous = process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH;
+  delete process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH;
+  try {
+    await assert.rejects(loadLiveDeviceInstallation("/does-not-exist"), (error: unknown) => {
+      assert.notEqual((error as NodeJS.ErrnoException).code, "ENOENT");
+      return true;
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH;
+    else process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH = previous;
+  }
+});
+
+test("installation and current-job handoffs require canonical owner-only bytes", async () => {
+  const directory = await realpath(await mkdtemp(resolve(tmpdir(), "fortipi-candidate-digest-")));
+  try {
+    const descriptor = resolve(directory, "installation.json");
+    await writeFile(descriptor, `${canonicalJson({ schemaVersion: 1 })}\n`, { mode: 0o600 });
+    await chmod(descriptor, 0o644);
+    await assert.rejects(loadLiveDeviceInstallationForAuthorization(descriptor), /mode differs/);
+    await chmod(descriptor, 0o600);
+    await writeFile(descriptor, `${JSON.stringify({ schemaVersion: 1 }, null, 2)}\n`);
+    await assert.rejects(loadLiveDeviceInstallationForAuthorization(descriptor));
+
+    const sourceCommit = "a".repeat(40);
+    const context = {
+      job: "initial" as const,
+      runId: 77,
+      runAttempt: 1,
+      repository: REPOSITORY,
+      repositoryId: REPOSITORY_ID,
+      sourceCommit,
+      ref: "refs/heads/main",
+      event: "workflow_dispatch",
+      workflowRef: `${REPOSITORY}/.github/workflows/deploy.yml@refs/heads/main`,
+      runnerName: "GitHub Actions 1",
+      runnerEnvironment: "github-hosted",
+      runnerOs: "Linux",
+      operation: "deploy" as const,
+    };
+    const observationPath = resolve(directory, "current-device-job.json");
+    const observation = {
+      producer: {
+        workflowPath: ".github/workflows/deploy.yml",
+        workflowSha256: "b".repeat(64),
+        workflowId: 1,
+        runId: context.runId,
+        runAttempt: context.runAttempt,
+      },
+      job: {
+        id: 2,
+        name: "initial-installed-deployment",
+        runnerId: 3,
+        runnerName: context.runnerName,
+        labels: ["ubuntu-24.04"],
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      },
+      checkedAt: new Date().toISOString(),
+    };
+    await writeFile(observationPath, `${canonicalJson(observation)}\n`, { mode: 0o600 });
+    const loaded = { candidate: { sourceCommit } as never, hash: "c".repeat(64) };
+    await assert.doesNotReject(readCurrentDeviceJobObservation(observationPath, loaded, context));
+    await chmod(observationPath, 0o644);
+    await assert.rejects(
+      readCurrentDeviceJobObservation(observationPath, loaded, context),
+      /mode differs/,
+    );
+    await chmod(observationPath, 0o600);
+    await assert.rejects(
+      readCurrentDeviceJobObservation(
+        observationPath,
+        { candidate: { sourceCommit: "d".repeat(40) } as never, hash: loaded.hash },
+        context,
+      ),
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("recovery intent authority requires the bound digest and candidate source", async () => {
+  const directory = await realpath(await mkdtemp(resolve(tmpdir(), "fortipi-recovery-intent-")));
+  const keys = [
+    "GITHUB_ACTIONS",
+    "GITHUB_SHA",
+    "GITHUB_ENV",
+    "FORTIPI_REQUIRE_RECOVERY_INTENT",
+    "FORTIPI_EXPECTED_RECOVERY_INTENT_SHA256",
+    "FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY",
+    "FORTIPI_RECOVERY_INTENT_SHA256",
+  ] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const intentPath = resolve(directory, "recovery-intent.json");
+    const value = {
+      schemaVersion: 2,
+      kind: "post-cutover-deploy-recovery-intent",
+      sourceCommit: "a".repeat(40),
+      candidateSha256: "b".repeat(64),
+      scope: "fortipi",
+      runId: 77,
+      runAttempt: 1,
+    };
+    const bytes = Buffer.from(`${canonicalJson(value)}\n`);
+    await writeFile(intentPath, bytes, { mode: 0o600 });
+    process.env.GITHUB_ACTIONS = "true";
+    process.env.GITHUB_SHA = value.sourceCommit;
+    process.env.FORTIPI_REQUIRE_RECOVERY_INTENT = "true";
+    process.env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY = directory;
+
+    delete process.env.FORTIPI_RECOVERY_INTENT_SHA256;
+    await assert.rejects(
+      readAuthenticatedRecoveryIntent({ directory: "/does-not-exist" }),
+      (error: unknown) => {
+        assert.notEqual((error as NodeJS.ErrnoException).code, "ENOENT");
+        return true;
+      },
+    );
+    process.env.FORTIPI_RECOVERY_INTENT_SHA256 = "0".repeat(64);
+    await assert.rejects(
+      readAuthenticatedRecoveryIntent({ directory, intentPath }),
+      /digest differs/,
+    );
+    process.env.FORTIPI_RECOVERY_INTENT_SHA256 = sha256(bytes);
+    const authenticated = await readAuthenticatedRecoveryIntent({ directory, intentPath });
+    assert.deepEqual(authenticated.intent, value);
+    const referencePath = resolve(directory, "artifact-intent.json");
+    await writeFile(
+      referencePath,
+      `${canonicalJson({
+        runId: value.runId,
+        runAttempt: value.runAttempt,
+        artifactId: 9,
+        artifactName: `post-cutover-recovery-intent-${value.sourceCommit}-${value.scope}-${value.runId}-${value.runAttempt}`,
+        artifactDigest: `sha256:${"e".repeat(64)}`,
+        candidateSha256: value.candidateSha256,
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const githubEnvironmentPath = resolve(directory, "github-environment");
+    await writeFile(githubEnvironmentPath, "", { mode: 0o600 });
+    process.env.GITHUB_ENV = githubEnvironmentPath;
+    const frozenDigest = await freezeRecoveryIntentDigest({
+      intentPath,
+      githubEnvironmentPath,
+    });
+    process.env.FORTIPI_EXPECTED_RECOVERY_INTENT_SHA256 = frozenDigest;
+    assert.equal(
+      await publishRecoveryIntentEnvironment({
+        intentPath,
+        referencePath,
+        githubEnvironmentPath,
+      }),
+      sha256(bytes),
+    );
+    assert.equal(
+      await readFile(githubEnvironmentPath, "utf8"),
+      `FORTIPI_EXPECTED_RECOVERY_INTENT_SHA256=${sha256(bytes)}\nFORTIPI_REQUIRE_RECOVERY_INTENT=true\nFORTIPI_RECOVERY_INTENT_SHA256=${sha256(bytes)}\n`,
+    );
+    await writeFile(
+      intentPath,
+      `${canonicalJson({ ...value, recordedAt: "2026-12-28T00:00:00.000Z" })}\n`,
+    );
+    await assert.rejects(
+      publishRecoveryIntentEnvironment({ intentPath, referencePath, githubEnvironmentPath }),
+      /changed after upload digest freeze/,
+    );
+    await writeFile(intentPath, bytes);
+    assert.doesNotThrow(() =>
+      assertRecoveryIntentCandidate(authenticated.intent, {
+        candidate: { sourceCommit: value.sourceCommit } as never,
+        hash: value.candidateSha256,
+      }),
+    );
+    assert.throws(() =>
+      assertRecoveryIntentCandidate(authenticated.intent, {
+        candidate: { sourceCommit: "c".repeat(40) } as never,
+        hash: value.candidateSha256,
+      }),
+    );
+    assert.throws(() =>
+      assertRecoveryIntentCandidate(authenticated.intent, {
+        candidate: { sourceCommit: value.sourceCommit } as never,
+        hash: "d".repeat(64),
+      }),
+    );
+
+    await writeFile(intentPath, `${JSON.stringify(value, null, 2)}\n`);
+    process.env.FORTIPI_RECOVERY_INTENT_SHA256 = sha256(await readFile(intentPath));
+    await assert.rejects(
+      readAuthenticatedRecoveryIntent({ directory, intentPath }),
+      /Noncanonical/,
+    );
+    await writeFile(intentPath, bytes);
+    await chmod(intentPath, 0o644);
+    process.env.FORTIPI_RECOVERY_INTENT_SHA256 = sha256(bytes);
+    await assert.rejects(
+      readAuthenticatedRecoveryIntent({ directory, intentPath }),
+      /mode differs/,
+    );
+  } finally {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

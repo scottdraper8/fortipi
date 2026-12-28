@@ -217,6 +217,10 @@ jobs:
           "$RUNNER_TEMP/candidate/candidate.json" --recovery "$RUNNER_TEMP/recovery.json" --target
           "$RUNNER_TEMP/target.json" --proofs "$RUNNER_TEMP/proofs.json" --confirm "$CONFIRM" --out
           "$RUNNER_TEMP/post-cutover-recovery"
+      - name: Freeze canonical recovery intent digest before upload
+        if: inputs.operation == 'recover'
+        run: node scripts/post-cutover-deploy-recovery.ts intent-digest --intent
+          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --github-environment "$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.operation == 'recover'
         id: recovery-intent
@@ -227,16 +231,15 @@ jobs:
           retention-days: 30
       - name: Bind uploaded immutable recovery intent reference
         if: inputs.operation == 'recover'
-        run: node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent
-          "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind intent --artifact-id
-          '${{ steps.recovery-intent.outputs.artifact-id }}' --artifact-name
-          'post-cutover-recovery-intent-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest 'sha256:${{ steps.recovery-intent.outputs.artifact-digest }}' --out
-          "$RUNNER_TEMP/post-cutover-recovery/artifact-intent.json"
+        run: |-
+          node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind intent --artifact-id '${{ steps.recovery-intent.outputs.artifact-id }}' --artifact-name 'post-cutover-recovery-intent-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}' --artifact-digest 'sha256:${{ steps.recovery-intent.outputs.artifact-digest }}' --out "$RUNNER_TEMP/post-cutover-recovery/artifact-intent.json"
+          node scripts/post-cutover-deploy-recovery.ts intent-environment --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --reference "$RUNNER_TEMP/post-cutover-recovery/artifact-intent.json" --github-environment "$GITHUB_ENV"
       - name: Authenticate current v5 custody with Cloudflare-only credentials
         if: inputs.operation == 'recover'
         env:
+          GITHUB_TOKEN: ""
           FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/post-cutover-deploy-recovery.ts custody --intent
@@ -246,7 +249,10 @@ jobs:
       - name: Deploy and observe ordinary phase A without application credentials
         if: inputs.operation == 'recover'
         env:
+          GITHUB_TOKEN: ""
           FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/post-cutover-deploy-recovery.ts phase-a --installation
@@ -278,6 +284,8 @@ jobs:
           GITHUB_TOKEN: ""
           FORTIPI_FORBID_GITHUB_REQUESTS: "true"
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
         run: node scripts/post-cutover-deploy-recovery.ts reclaim --installation
           "$RUNNER_TEMP/installation.json" --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --phase-a
           "$RUNNER_TEMP/post-cutover-recovery/phase-a-checkpoint.json" --target "$RUNNER_TEMP/target.json"
@@ -394,7 +402,10 @@ jobs:
       - name: Deploy and authenticate recovery provider phase B
         if: inputs.operation == 'recover'
         env:
+          GITHUB_TOKEN: ""
           FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/post-cutover-deploy-recovery.ts provider-phase --phase b --installation
@@ -447,7 +458,10 @@ jobs:
       - name: Deploy and authenticate recovery provider phase F
         if: inputs.operation == 'recover'
         env:
+          GITHUB_TOKEN: ""
           FORTIPI_FORBID_GITHUB_REQUESTS: "true"
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ runner.temp }}/post-cutover-recovery
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/post-cutover-deploy-recovery.ts provider-phase --phase f --installation
@@ -567,6 +581,8 @@ jobs:
       - name: Bind uploaded custody artifact to public initial metadata
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
+          FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY: ${{ inputs.operation == 'recover' && format('{0}/post-cutover-recovery', runner.temp) || '' }}
         run:
           node scripts/live-device-evidence.ts initial-metadata --installation "$RUNNER_TEMP/installation.json"
           --out "$RUNNER_TEMP/devices" --custody-id '${{ steps.custody.outputs.artifact-id }}'
@@ -891,10 +907,17 @@ jobs:
         run:
           node scripts/live-device-evidence.ts install --candidate "$RUNNER_TEMP/candidate/candidate.json" --target
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
+      - name: Authenticate the current cleanup job before application credentials enter
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job.json"
       - name: Revoke public device ownership references and record actual cleanup
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-device-evidence.ts cleanup --installation "$RUNNER_TEMP/installation.json" --out
           "$RUNNER_TEMP/devices"
@@ -903,6 +926,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-selection-evidence.ts cleanup --installation "$RUNNER_TEMP/installation.json" --out
           "$RUNNER_TEMP/selection-cleanup"
@@ -1001,9 +1025,16 @@ jobs:
           "$RUNNER_TEMP/target.json" --out "$RUNNER_TEMP/installation.json"
       - name: Provision pinned Chromium for public browser evidence
         run: printf '%s\n' 'http://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null && timeout --signal=TERM --kill-after=30s 10m pnpm exec playwright install --with-deps chromium
+      - name: Authenticate the current operate job before deployment credentials enter
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job.json"
       - name: Observe initial current version with provider authority only
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run:
@@ -1012,6 +1043,7 @@ jobs:
       - name: Authenticate completed device phases and cleanup for evidence composition
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job.json
         run:
           node scripts/live-device-evidence.ts collect --installation "$RUNNER_TEMP/installation.json" --deployment
           "$RUNNER_TEMP/deployment.json" --proofs "$RUNNER_TEMP/proofs.json" --out
@@ -1022,10 +1054,17 @@ jobs:
         run:
           node scripts/deploy-smoke.ts authenticate-installed --installation "$RUNNER_TEMP/installation.json"
           --deployment "$RUNNER_TEMP/deployment.json" --out "$RUNNER_TEMP/deployment.application.json"
+      - name: Refresh current operate job before recovery qualification credentials enter
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job-recovery.json"
       - name: Prepare application recovery canary without provider authority
         if: inputs.operation != 'verify'
         env:
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job-recovery.json
         run:
           node scripts/live-recovery-evidence.ts prepare --installation "$RUNNER_TEMP/installation.json"
           --deployment "$RUNNER_TEMP/deployment.json" --devices "$RUNNER_TEMP/device-evidence.json"
@@ -1033,16 +1072,24 @@ jobs:
       - name: Perform or authenticate recovery transition with provider authority only
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job-recovery.json
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run:
           node scripts/live-recovery-evidence.ts provider --candidate "$RUNNER_TEMP/candidate/candidate.json"
           --installation "$RUNNER_TEMP/installation.json" --deployment "$RUNNER_TEMP/deployment.json"
           --proofs "$RUNNER_TEMP/proofs.json" --directory "$RUNNER_TEMP/recovery-provider"
+      - name: Refresh current operate job before application evidence credentials enter
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run:
+          node scripts/live-device-evidence.ts authorize --installation "$RUNNER_TEMP/installation.json"
+          --out "$RUNNER_TEMP/current-device-job-evidence.json"
       - name: Coordinate application recovery behavior from provider checkpoints
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FORTIPI_ADMIN_TOKEN: ${{ secrets.FORTIPI_ADMIN_TOKEN }}
+          FORTIPI_CURRENT_DEVICE_JOB_PATH: ${{ runner.temp }}/current-device-job-evidence.json
         run:
           node scripts/deploy-smoke.ts evidence --candidate "$RUNNER_TEMP/candidate/candidate.json" --fixture
           "$FORTIPI_EVIDENCE_FIXTURE" --out "$RUNNER_TEMP/claims" --deployment "$RUNNER_TEMP/deployment.json"

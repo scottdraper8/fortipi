@@ -413,6 +413,36 @@ test("fresh deployment operate provisions pinned Chromium before credentials wit
       );
     });
     assert.ok(credentials > browser, "Chromium must be provisioned before credentials");
+    const authorizations = steps
+      .map((step, index) => ({ index, step }))
+      .filter(({ step }) => String(step.run ?? "").includes("live-device-evidence.ts authorize"));
+    assert.equal(authorizations.length, 3);
+    const firstAuthorization = authorizations[0];
+    assert.ok(firstAuthorization);
+    assert.ok(firstAuthorization.index > browser);
+    for (const { step } of authorizations) {
+      const env = object(step.env);
+      assert.ok(env.GITHUB_TOKEN);
+      assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
+      assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined);
+      assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined);
+    }
+    const providerRecovery = steps.find((step) =>
+      String(step.run ?? "").includes("live-recovery-evidence.ts provider"),
+    );
+    assert.ok(providerRecovery);
+    assert.equal(
+      object(providerRecovery.env).FORTIPI_CURRENT_DEVICE_JOB_PATH,
+      "$" + "{{ runner.temp }}/current-device-job-recovery.json",
+    );
+    const applicationEvidence = steps.find((step) =>
+      String(step.run ?? "").includes("deploy-smoke.ts evidence"),
+    );
+    assert.ok(applicationEvidence);
+    assert.equal(
+      object(applicationEvidence.env).FORTIPI_CURRENT_DEVICE_JOB_PATH,
+      "$" + "{{ runner.temp }}/current-device-job-evidence.json",
+    );
     assert.match(String(steps[0]?.uses), /^step-security\/harden-runner@[a-f0-9]{40}$/);
     const hardener = object(steps[0]?.with);
     assert.equal(hardener["egress-policy"], "block");
@@ -783,6 +813,18 @@ test("post-cutover recovery executes stage-safe commands with immediate authenti
       String(step.run),
       /--artifact-digest 'sha256:\$\{\{ steps\.[^}]+\.outputs\.artifact-digest \}\}'/,
     );
+  const intentDigest = command("post-cutover-deploy-recovery.ts intent-digest");
+  const intentUpload = upload("post-cutover-recovery-intent-");
+  const intentBind = command("--kind intent");
+  assert.ok(preflight.index < intentDigest.index);
+  assert.ok(intentDigest.index < intentUpload.index);
+  assert.ok(intentUpload.index < intentBind.index);
+  assert.match(String(intentBind.step.run), /post-cutover-deploy-recovery\.ts intent-environment/);
+  assert.match(String(intentBind.step.run), /--reference .*artifact-intent\.json/);
+  assert.match(String(intentBind.step.run), /--github-environment "\$GITHUB_ENV"/);
+  const custody = command("post-cutover-deploy-recovery.ts custody");
+  const phaseA = command("post-cutover-deploy-recovery.ts phase-a");
+  const reclaim = command("post-cutover-deploy-recovery.ts reclaim");
   const phaseB = command("provider-phase --phase b");
   const application = command("recovery-application");
   const phaseF = command("provider-phase --phase f");
@@ -792,13 +834,21 @@ test("post-cutover recovery executes stage-safe commands with immediate authenti
     stageCommands.map(({ index }) => index),
     stageCommands.map(({ index }) => index).toSorted((a, b) => a - b),
   );
-  const providerStages = [phaseB, phaseF];
+  const providerStages = [phaseA, phaseB, phaseF];
   for (const { step } of providerStages) {
     const env = object(step.env);
     assert.ok(env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID);
     assert.equal(env.FORTIPI_ADMIN_TOKEN, undefined);
-    assert.equal(env.GITHUB_TOKEN, undefined);
+    assert.equal(env.GITHUB_TOKEN, "");
     assert.equal(env.FORTIPI_FORBID_GITHUB_REQUESTS, "true");
+    assert.equal(
+      env.FORTIPI_CURRENT_DEVICE_JOB_PATH,
+      "$" + "{{ runner.temp }}/current-device-job.json",
+    );
+    assert.equal(
+      env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY,
+      "$" + "{{ runner.temp }}/post-cutover-recovery",
+    );
   }
   const applicationStages = [application, finalization];
   for (const { step } of applicationStages) {
@@ -808,7 +858,31 @@ test("post-cutover recovery executes stage-safe commands with immediate authenti
     assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined);
     assert.equal(env.GITHUB_TOKEN, "");
     assert.equal(env.FORTIPI_FORBID_GITHUB_REQUESTS, "true");
+    assert.equal(
+      env.FORTIPI_CURRENT_DEVICE_JOB_PATH,
+      "$" + "{{ runner.temp }}/current-device-job.json",
+    );
+    assert.equal(
+      env.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY,
+      "$" + "{{ runner.temp }}/post-cutover-recovery",
+    );
   }
+  assert.equal(object(custody.step.env).GITHUB_TOKEN, "");
+  assert.equal(
+    object(custody.step.env).FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY,
+    "$" + "{{ runner.temp }}/post-cutover-recovery",
+  );
+  const reclaimEnv = object(reclaim.step.env);
+  assert.equal(reclaimEnv.GITHUB_TOKEN, "");
+  assert.ok(reclaimEnv.FORTIPI_ADMIN_TOKEN);
+  assert.equal(
+    reclaimEnv.FORTIPI_CURRENT_DEVICE_JOB_PATH,
+    "$" + "{{ runner.temp }}/current-device-job.json",
+  );
+  assert.equal(
+    reclaimEnv.FORTIPI_POST_CUTOVER_RECOVERY_DIRECTORY,
+    "$" + "{{ runner.temp }}/post-cutover-recovery",
+  );
   const phaseBUpload = upload("post-cutover-recovery-phase-b-");
   const partialUpload = upload("post-cutover-recovery-application-partial-");
   const phaseFUpload = upload("post-cutover-recovery-phase-f-");
@@ -863,4 +937,10 @@ test("post-cutover recovery executes stage-safe commands with immediate authenti
     .find(({ step }) => step.name === "Persist token-free recovery terminal status");
   assert.ok(terminalStatus && terminalStatus.index > terminalBind.index);
   assert.equal(terminalStatus.step.if, "always() && inputs.operation == 'recover'");
+  const recoverySource = await readFile(
+    resolve(repository, "scripts/post-cutover-deploy-recovery.ts"),
+    "utf8",
+  );
+  assert.doesNotMatch(recoverySource, /loadWorkflowCandidate/);
+  assert.match(recoverySource, /loadLiveDeviceInstallation/);
 });

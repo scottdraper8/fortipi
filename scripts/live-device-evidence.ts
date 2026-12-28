@@ -21,7 +21,6 @@ import {
   assertProviderAuthorityOnly,
   assertTokenFreeAuthority,
 } from "./credential-authority.ts";
-import { assertCurrentDeviceJobObservation } from "./current-device-job-observation.ts";
 import {
   assertApplicationDeploymentCheckpoint,
   authenticateApplicationDeployment,
@@ -59,6 +58,7 @@ import {
 import {
   installLiveDeviceCandidate,
   loadLiveDeviceInstallation,
+  loadLiveDeviceInstallationForAuthorization,
 } from "./live-device-installation.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
 import type {
@@ -119,25 +119,8 @@ async function durableExclusive(path: string, data: Buffer): Promise<void> {
 type Setup = Awaited<ReturnType<typeof setup>>;
 async function setup(installationPath: string, expected: DeviceJob) {
   const local = await loadLiveDeviceInstallation(installationPath);
-  const loaded: LoadedDeviceCandidate = {
-    candidate: local.installed.candidate,
-    hash: local.installed.hash,
-  };
-  const context = currentDeviceJobContext();
+  const { loaded, context, job } = local;
   assert.equal(context.job, expected);
-  const job = process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH
-    ? assertCurrentDeviceJobObservation(
-        await readJson(resolve(process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH)),
-        loaded,
-        context,
-      )
-    : await (async () => {
-        assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
-        return authorizeCurrentDeviceJob(
-          { loaded, context },
-          githubRequest(process.env.GITHUB_TOKEN),
-        );
-      })();
   const prepared = await verifyPrepared(local.installed.prepared);
   assert.equal(prepared.sourceCommit, loaded.candidate.sourceCommit);
   assert.equal(prepared.assetManifestSha256, loaded.candidate.assetManifestSha256);
@@ -150,18 +133,10 @@ async function setup(installationPath: string, expected: DeviceJob) {
     mode: context.operation === "verify" ? ("verify-existing" as const) : ("perform" as const),
   };
 }
-async function reauthorize(state: Setup) {
-  if (!process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH) {
-    assert.ok(process.env.GITHUB_TOKEN, "Preauthenticated current-job artifact required");
-    await authorizeCurrentDeviceJob(state, githubRequest(process.env.GITHUB_TOKEN));
-  }
-}
-async function applicationAuthority(state: Setup) {
-  await reauthorize(state);
+async function applicationAuthority(_state: Setup) {
   return assertApplicationAuthorityOnly().admin;
 }
 async function providerAuthority(state: Setup) {
-  await reauthorize(state);
   const provider = assertProviderAuthorityOnly();
   assert.ok(
     /^[a-f0-9]{32}$/.test(provider.account) &&
@@ -609,8 +584,8 @@ export async function initializeLiveDevices(input: {
   out: string;
   selectionPath?: string;
 }) {
-  assertApplicationAuthorityOnly();
   const state = await setup(input.installationPath, "initial");
+  assertApplicationAuthorityOnly();
   await mkdir(resolve(input.out), {
     mode: 0o700,
     recursive: state.context.operation === "recover",
@@ -637,6 +612,8 @@ export async function initializeLiveDevices(input: {
       recoveryControl.kind === "post-cutover-deploy-recovery-draft" ||
         recoveryControl.kind === "post-cutover-deploy-recovery-receipt",
     );
+    assert.ok(state.recovery);
+    assert.equal(canonicalJson(recoveryControl.intent), canonicalJson(state.recovery.intent));
     assert.equal(recoveryControl.intent.sourceCommit, state.loaded.candidate.sourceCommit);
     assert.equal(recoveryControl.intent.candidateSha256, state.loaded.hash);
     historicalCutover = recoveryControl.historicalCutover;
@@ -1482,11 +1459,7 @@ if (import.meta.main) {
     else {
       assert.ok(installationPath);
       if (operation === "authorize") {
-        const local = await loadLiveDeviceInstallation(installationPath);
-        const loaded: LoadedDeviceCandidate = {
-          candidate: local.installed.candidate,
-          hash: local.installed.hash,
-        };
+        const { loaded } = await loadLiveDeviceInstallationForAuthorization(installationPath);
         const context = currentDeviceJobContext();
         await saveJson(
           out,

@@ -1,25 +1,32 @@
 import assert from "node:assert/strict";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { runtimeImports } from "../tests/distribution/consumer-runtime.ts";
 import { type Installed, install } from "../tests/distribution/install.ts";
 import { installedPackageInventory } from "../tests/distribution/installed-inventory.ts";
 import { repository } from "./build-workspaces.ts";
+import { assertExclusiveCredentialBoundary } from "./credential-authority.ts";
+import { readCurrentDeviceJobObservation } from "./current-device-job-observation.ts";
 import { assertTarget, type TargetDescriptor } from "./deploy-smoke.ts";
 import {
+  currentDeviceJobContext,
+  type DeviceJobObservation,
+  type LoadedDeviceCandidate,
+} from "./device-phase-artifacts.ts";
+import {
+  candidateMetadata,
   childEnvironment,
   execute,
+  loadCandidateFromAuthenticatedDigest,
   loadWorkflowCandidate,
   resolveCandidateReadContext,
 } from "./prepare-release.ts";
 import {
-  canonicalJson,
-  object,
-  readJson,
-  regularBytes,
-  saveJson,
-  string,
-} from "./verify-release-gates.ts";
+  assertRecoveryIntentCandidate,
+  readAuthenticatedRecoveryIntent,
+  recoveryIntentEnvironment,
+} from "./recovery-intent-authority.ts";
+import { canonicalJson, object, readJson, saveJson, string } from "./verify-release-gates.ts";
 
 /** Separate credential-free Actions step. Nothing here reads deployment or
  * application credentials. Each host installs from its own exact candidate. */
@@ -69,18 +76,27 @@ export async function installLiveDeviceCandidate(input: {
   });
 }
 
-/** Re-open only this host's earlier private install. No path or installation
- * descriptor is transferred between jobs. Recheck installed bytes BEFORE
- * importing the modules and BEFORE the caller accesses any role/provider key. */
-export async function loadLiveDeviceInstallation(path: string): Promise<{
-  installed: Installed;
-  target: TargetDescriptor;
-  candidatePath: string;
-}> {
-  const bytes = await regularBytes(path, 65536);
+async function readInstallationDescriptor(path: string): Promise<Record<string, unknown>> {
+  assert.equal(resolve(path), path, "Installation descriptor path must be canonical");
+  assert.equal(await realpath(path), path, "Installation descriptor must not traverse links");
+  const handle = await open(path, "r");
+  let bytes: Buffer;
+  try {
+    const stat = await handle.stat();
+    assert.ok(stat.isFile() && stat.nlink === 1);
+    assert.equal(stat.uid, process.getuid?.() ?? stat.uid, "Installation descriptor owner differs");
+    assert.equal(stat.mode & 0o777, 0o600, "Installation descriptor mode differs");
+    assert.ok(stat.size > 0 && stat.size <= 65536, "Installation descriptor size differs");
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
+  }
   const value = object(JSON.parse(bytes.toString("utf8")));
   assert.equal(bytes.toString("utf8"), `${canonicalJson(value)}\n`);
-  assert.equal((await lstat(path)).mode & 0o777, 0o600);
+  return value;
+}
+
+function assertInstallationDescriptor(value: Record<string, unknown>): string {
   assert.deepEqual(Object.keys(value).sort(), [
     "candidatePath",
     "candidateSha256",
@@ -94,8 +110,63 @@ export async function loadLiveDeviceInstallation(path: string): Promise<{
   assert.equal(value.schemaVersion, 1);
   const candidatePath = string(value.candidatePath);
   assert.equal(resolve(candidatePath), candidatePath);
+  return candidatePath;
+}
+
+/** Pre-credential setup authenticates the current job through GitHub before the
+ * credential-isolated loader can consume the resulting local handoff. */
+export async function loadLiveDeviceInstallationForAuthorization(path: string): Promise<{
+  loaded: LoadedDeviceCandidate;
+}> {
+  const value = await readInstallationDescriptor(path);
+  const candidatePath = assertInstallationDescriptor(value);
   const loaded = await loadWorkflowCandidate(candidatePath);
   assert.equal(loaded.hash, value.candidateSha256);
+  return { loaded: { candidate: loaded.candidate, hash: loaded.hash } };
+}
+
+/** Re-open only this host's earlier private install. The current-job handoff and,
+ * during recovery, the bound intent digest are required before any file access.
+ * Installed bytes are rechecked before importing modules or reading credentials. */
+export async function loadLiveDeviceInstallation(path: string): Promise<{
+  installed: Installed;
+  target: TargetDescriptor;
+  candidatePath: string;
+  loaded: LoadedDeviceCandidate;
+  context: ReturnType<typeof currentDeviceJobContext>;
+  job: DeviceJobObservation;
+  recovery?: Awaited<ReturnType<typeof readAuthenticatedRecoveryIntent>>;
+}> {
+  assertExclusiveCredentialBoundary();
+  const currentJobPath = string(process.env.FORTIPI_CURRENT_DEVICE_JOB_PATH, 4096);
+  assert.equal(
+    resolve(currentJobPath),
+    currentJobPath,
+    "Current-job handoff path must be canonical",
+  );
+  const context = currentDeviceJobContext();
+  const recoveryRequired = process.env.FORTIPI_REQUIRE_RECOVERY_INTENT;
+  assert.ok(
+    recoveryRequired === undefined || recoveryRequired === "true",
+    "Recovery intent requirement differs",
+  );
+  const recoveryAuthority = recoveryRequired === "true" ? recoveryIntentEnvironment() : undefined;
+
+  const value = await readInstallationDescriptor(path);
+  const candidatePath = assertInstallationDescriptor(value);
+  const metadata = await candidateMetadata(candidatePath);
+  assert.equal(metadata.hash, value.candidateSha256);
+  const loaded: LoadedDeviceCandidate = {
+    candidate: metadata.candidate,
+    hash: metadata.hash,
+  };
+  const job = await readCurrentDeviceJobObservation(currentJobPath, loaded, context);
+  const recovery = recoveryAuthority
+    ? await readAuthenticatedRecoveryIntent({ directory: recoveryAuthority.directory })
+    : undefined;
+  if (recovery) assertRecoveryIntentCandidate(recovery.intent, loaded);
+  const authenticated = await loadCandidateFromAuthenticatedDigest(candidatePath, metadata.hash);
+  assert.equal(authenticated.hash, metadata.hash);
   const target = value.target;
   assertTarget(target);
   const directory = string(value.directory),
@@ -110,7 +181,7 @@ export async function loadLiveDeviceInstallation(path: string): Promise<{
   }
   assert.ok(consumer.startsWith(`${directory}${sep}`) && prepared.startsWith(`${directory}${sep}`));
   const verifyUnchanged = async () => {
-    for (const pkg of loaded.candidate.packages) {
+    for (const pkg of authenticated.candidate.packages) {
       const root = resolve(consumer, "node_modules", pkg.name);
       assert.equal(await realpath(root), root);
       assert.ok(root.startsWith(`${consumer}${sep}node_modules${sep}`));
@@ -123,15 +194,15 @@ export async function loadLiveDeviceInstallation(path: string): Promise<{
     }
   };
   await verifyUnchanged();
-  const ports = await runtimeImports(loaded.candidate, consumer);
+  const ports = await runtimeImports(authenticated.candidate, consumer);
   assert.equal(string(value.cliBin), resolve(ports.cliRoot, "dist/bin.js"));
   const installed: Installed = {
-    ...loaded,
+    ...authenticated,
     ...ports,
     directory,
     consumer,
     cliBin: resolve(ports.cliRoot, "dist/bin.js"),
-    candidateSha256: loaded.hash,
+    candidateSha256: authenticated.hash,
     manifestPath: candidatePath,
     prepared,
     verifyUnchanged,
@@ -145,5 +216,13 @@ export async function loadLiveDeviceInstallation(path: string): Promise<{
       genuineDryBuild: true,
     },
   };
-  return { installed, target, candidatePath };
+  return {
+    installed,
+    target,
+    candidatePath,
+    loaded,
+    context,
+    job,
+    ...(recovery ? { recovery } : {}),
+  };
 }
