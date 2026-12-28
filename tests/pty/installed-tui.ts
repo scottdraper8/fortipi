@@ -320,17 +320,24 @@ export async function keyboardTreeTui(installed: Installed, port: PublicTreeCana
     pty = launchPty();
     progress("initial-online");
     await pty.wait((s) => s.includes("online") && s.includes("focus composer"));
+    const rootsOnline = (s: string, focus: "list" | "composer") =>
+      s.includes(`focus ${focus} | tree online`) &&
+      s.includes(`${rootA}: open lifetime `) &&
+      s.includes(`${rootB}: open lifetime `);
     pty.write(`/tree ${rootA} ${rootB}\r`);
     progress("roots-online");
-    await pty.wait((s) => s.includes("tree online") && s.includes(rootA) && s.includes(rootB));
+    // Tree rows can render before /tree finishes and moves focus to the list.
+    await pty.wait((s) => rootsOnline(s, "list"));
     pty.write("\u001b[Z");
     progress("actions-composer");
-    await pty.wait((s) => s.includes("focus composer"));
+    await pty.wait((s) => rootsOnline(s, "composer"));
     pty.write(`/tree-actions ${publicTreeActions.join(",")}\r`);
     progress("actions-requested");
     await pty.wait(
       (s) =>
-        s.includes("tree online") && s.includes("Requested actions:") && s.includes("trees.launch"),
+        rootsOnline(s, "composer") &&
+        s.includes("Requested actions:") &&
+        s.includes("trees.launch"),
     );
     pty.write(`/focus ${rootA}\r`);
     progress("root-focus");
