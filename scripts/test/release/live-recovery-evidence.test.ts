@@ -987,8 +987,11 @@ async function controlled() {
       exports: {
         ...prepare,
         runEvidence: evidence,
-        loadWorkflowCandidate: async (path: string) => {
+        // The fixture install already verified the real archives. Leave the
+        // metadata, job handoff and installed-byte checks active on each reload.
+        loadCandidateFromAuthenticatedDigest: async (path: string, candidateSha256: string) => {
           assert.equal(path, manifestPath);
+          assert.equal(candidateSha256, manifestHash);
           return { candidate: c, hash: manifestHash, directory: dirname(manifestPath) };
         },
       },
@@ -1216,7 +1219,6 @@ async function controlled() {
         { artifact: integratedReference, directory: integratedDirectory },
       ],
     });
-    common.proofsPath = verifyProofsPath;
     const verifyDeployment = resolve(root, "verify-deployment.json");
     await saveJson(verifyDeployment, link.current);
     await copyFile(result.currentReceiptPath, `${verifyDeployment}.cli.json`);
@@ -1258,17 +1260,18 @@ async function controlled() {
         after: await privateRecord("application-after.json"),
       },
     });
-    common.providerDirectory = verifyProviderDirectory;
+    const verifyInput = {
+      ...common,
+      deploymentPath: verifyDeployment,
+      proofsPath: verifyProofsPath,
+      providerDirectory: verifyProviderDirectory,
+    };
     process.env.OPERATION = "verify";
     process.env.CONFIRM = `verify ${c.tag} ${sourceCommit} ${c.scope}`;
     const originalFiles = await inventory(originalDirectory);
     invocation = "positive";
     observeAwait("outer", "enter");
-    const verified = await successful({
-      ...common,
-      deploymentPath: verifyDeployment,
-      out: resolve(root, "verify-claims"),
-    });
+    const verified = await successful({ ...verifyInput, out: resolve(root, "verify-claims") });
     observeAwait("post-child", "exit");
     observeAwait("outer", "exit");
     assert.equal(f.calls.length, 2, "Verification must have no provider effects");
@@ -1303,7 +1306,7 @@ async function controlled() {
       observeAwait("outer", "enter");
       await assert.rejects(
         runLiveRecoveryEvidence({
-          ...common,
+          ...verifyInput,
           deploymentPath: tamperDeployment,
           out: resolve(root, "tampered-local"),
         }),
@@ -1329,17 +1332,13 @@ async function controlled() {
     process.env.CONFIRM = frame.CONFIRM;
     childMode = "omit-phases";
     invocation = "omitted";
+    const incomplete = resolve(root, "incomplete");
     observeAwait("outer", "enter");
-    await assert.rejects(
-      runLiveRecoveryEvidence({
-        ...common,
-        deploymentPath: verifyDeployment,
-        out: resolve(root, "incomplete"),
-      }),
-      /unavailable/,
-    );
+    await assert.rejects(runLiveRecoveryEvidence({ ...common, out: incomplete }), /unavailable/);
     observeAwait("post-child", "exit");
     observeAwait("outer", "exit");
+    assert.deepEqual(object(await readJson(resolve(incomplete, "gate.json"))).claims, []);
+    await assert.rejects(lstat(`${incomplete}.recovery-link.json`), { code: "ENOENT" });
     assert.equal(f.calls.length, 2, "Missing phases cannot invent another provider operation");
     process.stdout.write(
       "Controlled outer perform/verify, immutable inventory, pre-credential guards and incomplete-phase refusal passed.\n",
