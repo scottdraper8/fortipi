@@ -231,7 +231,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind intent --artifact-id
           '${{ steps.recovery-intent.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-intent-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-intent.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-intent.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-intent.json"
       - name: Authenticate current v5 custody with Cloudflare-only credentials
         if: inputs.operation == 'recover'
@@ -270,7 +270,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-a --artifact-id
           '${{ steps.recovery-phase-a.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-phase-a-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-phase-a.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-phase-a.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-a.json"
       - name: Reclaim only the incident-pinned failed Workspace after phase A
         if: inputs.operation == 'recover'
@@ -296,7 +296,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind reclaim --artifact-id
           '${{ steps.recovery-reclaim.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-reclaim-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-reclaim.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-reclaim.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-reclaim.json"
       - name: Resolve prior retained CLI receipt for verification
         if: inputs.operation == 'verify'
@@ -415,7 +415,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-b --artifact-id
           '${{ steps.recovery-phase-b.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-phase-b-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-phase-b.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-phase-b.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-b.json"
       - name: Run recovery application selection effects without provider or GitHub authority
         if: inputs.operation == 'recover'
@@ -468,7 +468,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind phase-f --artifact-id
           '${{ steps.recovery-phase-f.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-phase-f-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-phase-f.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-phase-f.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-phase-f.json"
       - name: Finalize and read back recovery application state without provider or GitHub authority
         if: inputs.operation == 'recover'
@@ -506,7 +506,7 @@ jobs:
       - name: Bind uploaded selection-complete state checkpoint reference
         if: inputs.operation == 'recover'
         run: |
-          node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind state --artifact-id '${{ steps.recovery-selection-state.outputs.artifact-id }}' --artifact-name 'post-cutover-recovery-selection-state-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}' --artifact-digest '${{ steps.recovery-selection-state.outputs.artifact-digest }}' --out "$RUNNER_TEMP/post-cutover-recovery/artifact-state.json"
+          node scripts/post-cutover-deploy-recovery.ts artifact-reference --intent "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind state --artifact-id '${{ steps.recovery-selection-state.outputs.artifact-id }}' --artifact-name 'post-cutover-recovery-selection-state-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}' --artifact-digest 'sha256:${{ steps.recovery-selection-state.outputs.artifact-digest }}' --out "$RUNNER_TEMP/post-cutover-recovery/artifact-state.json"
           node scripts/post-cutover-deploy-recovery.ts bind-artifacts --directory "$RUNNER_TEMP/post-cutover-recovery" --selection "$RUNNER_TEMP/selection/selection.json"
       - name: Provision bounded device roles from the authenticated deployment checkpoint
         if: inputs.operation != 'recover'
@@ -553,7 +553,7 @@ jobs:
           "$RUNNER_TEMP/post-cutover-recovery/recovery-intent.json" --kind terminal --artifact-id
           '${{ steps.recovery-terminal.outputs.artifact-id }}' --artifact-name
           'post-cutover-recovery-terminal-${{ inputs.commit_sha }}-${{ inputs.scope }}-${{ github.run_id }}-${{ github.run_attempt }}'
-          --artifact-digest '${{ steps.recovery-terminal.outputs.artifact-digest }}' --out
+          --artifact-digest 'sha256:${{ steps.recovery-terminal.outputs.artifact-digest }}' --out
           "$RUNNER_TEMP/post-cutover-recovery/artifact-terminal.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: custody
