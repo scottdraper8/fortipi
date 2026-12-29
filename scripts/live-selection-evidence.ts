@@ -2097,8 +2097,16 @@ async function preparePhase(
   assert.ok(result.code === 0 && !result.timedOut, failure);
   const receipt = object(JSON.parse(result.stdout));
   assert.equal(receipt.assetManifestSha256, state.loaded.candidate.assetManifestSha256);
-  const original = object(await readJson(resolve(directory, "original-installation.json")));
-  await saveJson(installation, { ...original, prepared, target });
+  await saveJson(installation, {
+    schemaVersion: 1,
+    candidatePath: state.candidatePath,
+    candidateSha256: state.loaded.hash,
+    cliBin: state.installed.cliBin,
+    directory: state.installed.directory,
+    consumer: state.installed.consumer,
+    prepared,
+    target,
+  });
   await state.installed.verifyUnchanged();
   return installation;
 }
@@ -2427,10 +2435,6 @@ export async function operateSelection(input: {
     return;
   }
   await mkdir(input.directory, { recursive: true, mode: 0o700 });
-  await saveJson(
-    resolve(input.directory, "original-installation.json"),
-    await readJson(input.installationPath),
-  );
   const recovery =
       state.context.operation === "recover"
         ? await loadPostCutoverRecoveryRuntime(state)
