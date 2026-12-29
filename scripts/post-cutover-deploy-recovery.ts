@@ -30,12 +30,7 @@ import {
   cutoverReleaseTag,
   readControlCutoverCustody,
 } from "./live-infrastructure-identity.ts";
-import {
-  assertSelectionOwnership,
-  type SelectionCleanup,
-  type SelectionOwnership,
-  selectionTarget,
-} from "./live-selection-evidence.ts";
+import type { SelectionCleanup, SelectionOwnership } from "./live-selection-evidence.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
 import {
   assertPostCutoverRecoveryControl,
@@ -790,7 +785,10 @@ export async function authenticatePostCutoverRecovery(input: {
   );
   assert.equal(ownershipArtifacts.conclusion, "failure");
   const ownership = ownershipArtifacts.ownership.value as unknown as SelectionOwnership;
-  assertSelectionOwnership(ownership);
+  const selection: typeof import("./live-selection-evidence.ts") = await import(
+    "./live-selection-evidence.ts"
+  );
+  selection.assertSelectionOwnership(ownership);
   assertPostCutoverFailedSelectionShape(ownership);
   const jobs = await jobsForRun(request);
   const failedJob = exactHistoricalJob(
@@ -945,7 +943,7 @@ export async function authenticatePostCutoverRecovery(input: {
       })),
     },
   };
-  const phaseATarget = selectionTarget(input.target, executorIds);
+  const phaseATarget = selection.selectionTarget(input.target, executorIds);
   const intent: PostCutoverRecoveryIntent = {
     schemaVersion: 2,
     kind: "post-cutover-deploy-recovery-intent",
@@ -1309,6 +1307,7 @@ export async function persistPostCutoverRecoveryIntent(input: {
     authenticated.intent,
     input.out,
   );
+  const { selectionTarget } = await import("./live-selection-evidence.ts");
   await saveJson(
     resolve(input.out, "phase-a-target.json"),
     selectionTarget(target, authenticated.intent.selection.executorIds),
@@ -1743,7 +1742,10 @@ export async function deployRecoveryProviderPhase(input: {
   }
   const target =
     input.phase === "b"
-      ? selectionTarget(intent.target, [...intent.selection.executorIds].reverse())
+      ? (await import("./live-selection-evidence.ts")).selectionTarget(
+          intent.target,
+          [...intent.selection.executorIds].reverse(),
+        )
       : intent.target;
   assertTarget(target);
   const previous = object(await readJson(input.previousPath));

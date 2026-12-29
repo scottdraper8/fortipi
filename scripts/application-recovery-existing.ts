@@ -7,14 +7,21 @@ import type {
   ExistingApplicationRecoveryBridge,
 } from "../tests/clients/platform-recovery.ts";
 import { validateApplicationRecoveryCheckpoints } from "./application-recovery-checkpoints.ts";
-import {
-  type ApplicationRecoveryProof,
-  applicationRecoveryProofFile,
-  type RecoveryPortsFactory,
+import type {
+  ApplicationRecoveryProof,
+  RecoveryPortsFactory,
 } from "./application-recovery-coordinator.ts";
-import { assertTarget, type TargetDescriptor } from "./deploy-smoke.ts";
+import { applicationRecoveryProofFile } from "./application-recovery-proof.ts";
+import {
+  assertLiveCheckpointRecord,
+  canonicalLiveJson,
+  inventoriedLiveMember,
+  liveMemberLimit,
+  originalLiveLayout,
+} from "./original-live-rollout.ts";
 import { type ProviderPhaseResult, recoverProvider } from "./platform-recovery.ts";
 import { loadWorkflowCandidate } from "./prepare-release.ts";
+import { assertTarget, type TargetDescriptor } from "./target-descriptor.ts";
 import {
   assertDeployment,
   assertGate,
@@ -22,7 +29,6 @@ import {
   commitPattern,
   type DeploymentIdentity,
   digest,
-  type FileRecord,
   freshness,
   type GitHubRequest,
   object,
@@ -49,17 +55,7 @@ export interface ExistingApplicationRecoveryCoordinator extends ExistingApplicat
 }
 
 const reason = "Original application recovery unavailable or inconsistent";
-const maximum = 1048576;
-const claims = "claims";
-const journal = `${claims}/provider-recovery`;
-const beforePath = "application-recovery/application-before.json";
-const afterPath = "application-recovery/application-after.json";
-const journalNames = [
-  "intent.json",
-  "upload-attempt.json",
-  "deployment-attempt.json",
-  "transition.json",
-] as const;
+const { claims, journal, beforePath, afterPath, journalNames } = originalLiveLayout;
 const withoutTime = ({ checkedAt: _time, ...value }: DeploymentIdentity) => value;
 function closed(value: object, keys: string[]) {
   assert.deepEqual(Object.keys(value).sort(), keys.toSorted());
@@ -73,18 +69,6 @@ function snapshot<T>(value: T): T {
   };
   freeze(copy);
   return copy;
-}
-function canonical(bytes: Buffer): unknown {
-  const value: unknown = JSON.parse(bytes.toString("utf8"));
-  assert.equal(bytes.toString("utf8"), `${canonicalJson(value)}\n`);
-  return value;
-}
-function checkpointRecord(file: FileRecord, path: string) {
-  closed(file, ["path", "size", "mode", "sha256"]);
-  assert.equal(file.path, path);
-  assert.equal(file.mode, 0o600);
-  assert.ok(Number.isSafeInteger(file.size) && file.size > 0 && file.size <= maximum);
-  digest(file.sha256);
 }
 
 /** Constructor data is not authority. Every successful call authenticates the
@@ -154,7 +138,7 @@ export function createExistingApplicationRecoveryCoordinator(
       const within = relative(bound.proofsRoot, bound.proof.directory);
       assert.ok(within && !isAbsolute(within) && within !== ".." && !within.startsWith(`..${sep}`));
       const gateBytes = await regularBytes(resolve(bound.proof.directory, "gate.json"), 8_000_000);
-      const gate = canonical(gateBytes);
+      const gate = canonicalLiveJson(gateBytes);
       assertGate(gate);
       assert.deepEqual(gate, bound.proof.receipt);
       assert.equal(gate.kind, "live");
@@ -179,18 +163,8 @@ export function createExistingApplicationRecoveryCoordinator(
       owns();
       await verifyPayload(bound.proof.directory, gate.files, ["gate.json"]);
       owns();
-      const member = async (path: string, limit = maximum) => {
-        const selected = gate.files.filter((file) => file.path === path);
-        assert.equal(selected.length, 1);
-        const record = selected[0];
-        assert.ok(record);
-        assert.ok(record.size > 0 && record.size <= limit);
-        const bytes = await regularBytes(resolve(bound.proof.directory, path), limit);
-        assert.equal(bytes.length, record.size);
-        assert.equal(sha256(bytes), record.sha256);
-        return bytes;
-      };
-      const proof = canonical(
+      const member = (path: string) => inventoriedLiveMember(bound.proof, path);
+      const proof = canonicalLiveJson(
         await member(`${journal}/${applicationRecoveryProofFile}`),
       ) as ApplicationRecoveryProof;
       closed(proof, [
@@ -207,8 +181,8 @@ export function createExistingApplicationRecoveryCoordinator(
       assert.equal(proof.candidateSha256, bound.candidateSha256);
       assert.match(proof.operationId, /^[a-f0-9]{32}$/);
       digest(proof.transitionSha256);
-      checkpointRecord(proof.before, beforePath);
-      checkpointRecord(proof.after, afterPath);
+      assertLiveCheckpointRecord(proof.before, beforePath);
+      assertLiveCheckpointRecord(proof.after, afterPath);
       const buffers = new Map<string, Buffer>();
       for (const name of journalNames)
         buffers.set(`provider-recovery/${name}`, await member(`${journal}/${name}`));
@@ -222,7 +196,7 @@ export function createExistingApplicationRecoveryCoordinator(
       const intentBytes = buffers.get("provider-recovery/intent.json");
       assert.ok(transitionBytes && intentBytes);
       assert.equal(sha256(transitionBytes), proof.transitionSha256);
-      const transition = canonical(transitionBytes) as ProviderPhaseResult["transition"];
+      const transition = canonicalLiveJson(transitionBytes) as ProviderPhaseResult["transition"];
       assert.equal(transition.operationId, proof.operationId);
       assert.equal(transition.candidateSha256, bound.candidateSha256);
       assert.equal(transition.beforeCheckpointSha256, proof.before.sha256);
@@ -282,7 +256,7 @@ export function createExistingApplicationRecoveryCoordinator(
       assert.deepEqual(withoutTime(provider.current), withoutTime(bound.current));
       await validate(provider);
       for (const [path, bytes] of buffers)
-        assert.deepEqual(await regularBytes(resolve(directory, path), maximum), bytes);
+        assert.deepEqual(await regularBytes(resolve(directory, path), liveMemberLimit), bytes);
       freshness(gate.checkedAt, 6);
       owns();
       const operation: ConfirmedPlatformRecovery = {

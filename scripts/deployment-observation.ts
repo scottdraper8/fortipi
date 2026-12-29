@@ -219,15 +219,8 @@ function projectedText(value: unknown, max: number): string | undefined {
     ? value
     : undefined;
 }
-/** Closed provider projection. Unknown fields, preview objects and credentials are dropped. */
-export function projectCutoverProvider(
-  workerName: string,
-  deploymentsBody: unknown,
-  versionBody: unknown,
-  inventoryBody: unknown,
-): CutoverProviderProjection | undefined {
-  const name = projectedText(workerName, 63);
-  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return;
+/** Project only the IDs of the current one-version, 100% rollout. */
+export function projectUnsplitRollout(deploymentsBody: unknown) {
   const rollouts = data(resultOf(deploymentsBody) ?? data(deploymentsBody));
   const deployments = list(rollouts?.deployments, 999);
   const active = data(deployments?.[0]);
@@ -248,6 +241,21 @@ export function projectCutoverProvider(
     !uuid.test(workerVersionId)
   )
     return;
+  return { deploymentId, workerVersionId };
+}
+
+/** Closed provider projection. Unknown fields, preview objects and credentials are dropped. */
+export function projectCutoverProvider(
+  workerName: string,
+  deploymentsBody: unknown,
+  versionBody: unknown,
+  inventoryBody: unknown,
+): CutoverProviderProjection | undefined {
+  const name = projectedText(workerName, 63);
+  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return;
+  const rollout = projectUnsplitRollout(deploymentsBody);
+  if (!rollout) return;
+  const { deploymentId, workerVersionId } = rollout;
   const version = data(resultOf(versionBody) ?? data(versionBody));
   const resources = data(version?.resources);
   const runtime = data(resources?.script_runtime);
