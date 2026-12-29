@@ -13,12 +13,15 @@ import {
   type DeploymentIdentity,
   digest,
   type FileRecord,
+  freshness,
   type GitHubRequest,
   object,
   type ProofInput,
   regularBytes,
   safePath,
   sha256,
+  verifyPayload,
+  verifyProducer,
 } from "./verify-release-gates.ts";
 
 export const liveMemberLimit = 1_048_576;
@@ -42,6 +45,35 @@ export function canonicalLiveJson(bytes: Buffer): unknown {
   const value: unknown = JSON.parse(json);
   assert.equal(json, `${canonicalJson(value)}\n`);
   return value;
+}
+
+export async function authenticateOriginalLiveArchive(input: {
+  candidate: CandidateManifest;
+  candidateSha256: string;
+  proof: ProofInput;
+  request: GitHubRequest;
+}): Promise<void> {
+  const { candidate, candidateSha256, proof, request } = input;
+  const { artifact, directory, receipt } = proof;
+  assertGate(receipt);
+  assert.equal(receipt.kind, "live");
+  assert.equal(receipt.sourceCommit, candidate.sourceCommit);
+  assert.equal(receipt.scope, candidate.scope);
+  assert.equal(receipt.candidateSha256, candidateSha256);
+  assert.equal(artifact.candidateSha256, candidateSha256);
+  freshness(receipt.checkedAt, 6);
+  const gateBytes = await regularBytes(resolve(directory, "gate.json"), 8_000_000);
+  assert.deepEqual(canonicalLiveJson(gateBytes), receipt);
+  await verifyProducer(
+    candidate,
+    "live",
+    receipt.producer,
+    artifact,
+    request,
+    Date.now(),
+    sha256(gateBytes),
+  );
+  await verifyPayload(directory, receipt.files, ["gate.json"]);
 }
 
 export async function inventoriedLiveMember(
@@ -99,6 +131,15 @@ export async function readOriginalLiveRollout(input: {
   const childBytes = await member(`${claims}/gate.json`, 8_000_000);
   const child = canonicalLiveJson(childBytes);
   assertGate(child);
+  // Compare complete inner and outer inventories, not the downloaded transport modes.
+  const byPath = (a: FileRecord, b: FileRecord) => a.path.localeCompare(b.path, "en");
+  assert.deepEqual(
+    proof.receipt.files
+      .filter(({ path }) => path.startsWith(`${claims}/`) && path !== `${claims}/gate.json`)
+      .sort(byPath),
+    child.files.map((file) => ({ ...file, path: `${claims}/${file.path}` })).sort(byPath),
+    "Recovery inventories disagree",
+  );
   const claim = child.claims.find(({ id }) => id === "platform-recovery");
   assert.ok(claim);
   assert.deepEqual(
@@ -110,11 +151,8 @@ export async function readOriginalLiveRollout(input: {
   const applicationProofBytes = await member(`${claims}/${applicationProofPath}`);
   const applicationProof = object(canonicalLiveJson(applicationProofBytes));
   const nestedMember = (path: string): FileRecord => {
-    const outerPath = `${claims}/${path}`;
     const nested = child.files.find((file) => file.path === path);
-    const outer = proof.receipt.files.find((file) => file.path === outerPath);
-    assert.ok(nested && outer, "Missing inventoried recovery member");
-    assert.deepEqual(outer, { ...nested, path: outerPath }, "Recovery inventories disagree");
+    assert.ok(nested, "Missing inventoried recovery member");
     return nested;
   };
   // Downloaded modes are transport metadata. Authenticate the logical modes before copying.
