@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
@@ -15,6 +14,7 @@ import {
   type PublicRecoveryCanary,
 } from "../tests/clients/platform-recovery.ts";
 import { RoleContext } from "../tests/clients/roles.ts";
+import type { Installed } from "../tests/distribution/install.ts";
 import { validateApplicationRecoveryCheckpoints } from "./application-recovery-checkpoints.ts";
 import {
   type ApplicationRecoveryProof,
@@ -319,15 +319,13 @@ async function canonicalFile(path: string, limit = maximum) {
   return { bytes, value };
 }
 
+type WranglerInstallation = Pick<Installed, "candidate" | "consumer" | "cliBin" | "prepared">;
+
 /** Import only the authenticated, readonly installed closure, never checkout Wrangler. */
-async function installedWrangler(
-  installed: Record<string, unknown>,
-  candidate: CandidateManifest,
-): Promise<{
+async function installedWrangler({ candidate, consumer, cliBin }: WranglerInstallation): Promise<{
   bin: string;
   environment: typeof import("../packages/fortipi-cli/dist/wrangler.js").wranglerEnvironment;
 }> {
-  const consumer = string(installed.consumer);
   assert.equal(await realpath(consumer), consumer);
   assert.ok(!consumer.startsWith(`${repository}${sep}`) && consumer !== repository);
   const verifyPackage = async (sourceName: "fortipi-cli" | "fortipi-contract") => {
@@ -361,7 +359,7 @@ async function installedWrangler(
   const { root, entries } = await verifyPackage("fortipi-cli");
   const entry = resolve(root, "dist/wrangler.js");
   assert.ok(entries.some((file) => file.path === "dist/wrangler.js"));
-  assert.equal(await realpath(string(installed.cliBin)), resolve(root, "dist/bin.js"));
+  assert.equal(await realpath(cliBin), resolve(root, "dist/bin.js"));
   const port = (await import(
     pathToFileURL(entry).href
   )) as typeof import("../packages/fortipi-cli/dist/wrangler.js");
@@ -374,14 +372,13 @@ async function installedWrangler(
 
 /** Release-only versions commands do not pass through the public CLI's deploy/secret allowlist. */
 export async function installedRecoveryWrangler(
-  installed: Record<string, unknown>,
-  candidate: CandidateManifest,
-  prepared: string,
+  installed: WranglerInstallation,
   operationId: string,
   phaseF?: PhaseFProviderEvidence,
 ): Promise<NonNullable<RecoveryPorts["wrangler"]>> {
+  const { prepared } = installed;
   const upload = recoveryUploadArgs(prepared, operationId, phaseF);
-  const { bin, environment } = await installedWrangler(installed, candidate);
+  const { bin, environment } = await installedWrangler(installed);
   return {
     async run(request, deployVersionId) {
       assert.equal(request.cwd, prepared);
@@ -514,13 +511,25 @@ export async function prepareLiveRecoveryApplication(input: {
   directory: string;
 }) {
   const local = await loadLiveDeviceInstallation(input.installationPath);
-  const { admin } = assertApplicationAuthorityOnly();
+  await local.preparedVerifier.read();
   const deployment = await readJson(input.deploymentPath);
   assertDeployment(deployment);
-  const application = await authenticateApplicationDeployment(deployment, local.target, admin);
-  assertApplicationDeploymentCheckpoint(application, deployment);
+  assert.equal(deployment.candidateSha256, local.loaded.hash, "Deployment candidate differs");
+  assert.equal(
+    deployment.sourceCommit,
+    local.loaded.candidate.sourceCommit,
+    "Deployment source differs",
+  );
+  assert.equal(
+    deployment.assetManifestSha256,
+    local.loaded.candidate.assetManifestSha256,
+    "Deployment asset manifest differs",
+  );
   const devices = (await readJson(input.devicesPath)) as DeviceEvidenceData;
   assertDeviceEvidenceData(devices, deployment);
+  const { admin } = assertApplicationAuthorityOnly();
+  const application = await authenticateApplicationDeployment(deployment, local.target, admin);
+  assertApplicationDeploymentCheckpoint(application, deployment);
   const roles = new RoleContext(deployment.origin, admin);
   const pending = await openRecoveryCanary({
     installed: local.installed,
@@ -570,7 +579,7 @@ export async function observeLiveRecoveryProvider(input: {
     provider.token,
   );
   const cli = await canonicalFile(`${input.deploymentPath}.cli.json`);
-  const readPorts = { read, publicTransport: fetch };
+  const readPorts = { read, publicTransport: fetch, preparedVerifier: local.preparedVerifier };
   if (local.context.operation === "verify") {
     const bundle = await readProofBundle(input.proofsPath);
     const matches = bundle.proofs.filter(({ receipt }) => {
@@ -711,13 +720,7 @@ export async function observeLiveRecoveryProvider(input: {
     },
     {
       ...readPorts,
-      wrangler: await installedRecoveryWrangler(
-        object(await readJson(input.installationPath)),
-        loaded.candidate,
-        local.installed.prepared,
-        context.operationId,
-        phaseF,
-      ),
+      wrangler: await installedRecoveryWrangler(local.installed, context.operationId, phaseF),
     },
   );
   const checkpoint: LiveRecoveryProviderCheckpoint = {
@@ -772,10 +775,6 @@ export async function runLiveRecoveryEvidence(
     await authorize(loaded.candidate, request);
     observeStep("authorize", "exit");
     const operation = process.env.OPERATION;
-    const installed = object((await canonicalFile(bound.installationPath)).value);
-    assert.equal(installed.schemaVersion, 1);
-    assert.equal(installed.candidatePath, bound.candidatePath);
-    assert.equal(installed.candidateSha256, loaded.hash);
     const target = local.target;
     const prepared = local.installed.prepared;
     assert.equal(await realpath(prepared), prepared);
@@ -824,13 +823,10 @@ export async function runLiveRecoveryEvidence(
         (receipt.targets[0] === before.origin || `https://${receipt.targets[0]}` === before.origin),
     );
     observeStep("prepared", "enter");
-    const preparedReceipt = await verifyPrepared(prepared);
+    await local.preparedVerifier.read();
     observeStep("prepared", "exit");
-    assert.equal(preparedReceipt.sourceCommit, loaded.candidate.sourceCommit);
-    assert.equal(preparedReceipt.assetManifestSha256, loaded.candidate.assetManifestSha256);
-    assert.deepEqual(preparedReceipt.operator, target.operator);
     observeStep("installed", "enter");
-    await installedWrangler(installed, loaded.candidate);
+    await installedWrangler(local.installed);
     observeStep("installed", "exit");
     const localInput = {
       candidate: loaded.candidate,

@@ -635,6 +635,11 @@ async function controlled(which: string) {
         const current = context();
         return {
           installed,
+          preparedVerifier: {
+            async read() {
+              events.push("prepared-rechecked");
+            },
+          },
           target,
           candidatePath: resolve(root, "candidate.json"),
           loaded,
@@ -664,19 +669,6 @@ async function controlled(which: string) {
         assert.equal(resources.agentRequestId, "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d");
         assert.equal(resources.agentId, "agent");
         assert.equal(resources.workspaceId, "selection-workspace");
-      },
-    },
-  });
-  mock.module(new URL("../../../packages/fortipi-cli/dist/assets.js", import.meta.url), {
-    exports: {
-      async verifyPrepared(path: string) {
-        assert.equal(path, installed.prepared);
-        events.push("prepared-rechecked");
-        return {
-          sourceCommit: c.sourceCommit,
-          assetManifestSha256: c.assetManifestSha256,
-          operator,
-        };
       },
     },
   });

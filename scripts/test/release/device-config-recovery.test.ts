@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { applicationRecoveryProofFile } from "../../application-recovery-proof.ts";
 import { repository } from "../../build-workspaces.ts";
-import type { TargetDescriptor } from "../../deploy-smoke.ts";
 import { operatorFreeDecision } from "../../operator-free-plan.ts";
 import { originalLiveLayout } from "../../original-live-rollout.ts";
 import * as recovery from "../../post-cutover-deploy-recovery.ts";
@@ -18,7 +17,6 @@ import {
 import * as prepare from "../../prepare-release.ts";
 import * as gates from "../../verify-release-gates.ts";
 import {
-  candidate,
   completedLiveArchive,
   continuedCanary,
   discard,
@@ -27,6 +25,7 @@ import {
   recoveryCanary,
   temporary,
 } from "./fixtures.ts";
+import { fixturePreparation, fixturePreparedVerifier } from "./prepared-fixture.ts";
 import { fixtureIntent, fixtureTerminalReceipt } from "./recovery-receipt-fixture.ts";
 
 const { canonicalJson, inventory, object, readJson, regularBytes, saveJson, sha256 } = gates;
@@ -38,84 +37,6 @@ const d0 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const d1 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const account = "a".repeat(32);
 const recoveredReceiptFile = "post-cutover-recovery-receipt.json";
-
-// Isolated synthetic asset distribution. The checkout's compiled prepare/verify code
-// is real; these bytes are not a release Worker, Linux image or publishable candidate.
-async function fixturePreparation(isolated: string, root: string) {
-  const cliDist = resolve(repository, "packages/fortipi-cli/dist");
-  const dist = resolve(isolated, "dist");
-  await mkdir(dist);
-  for (const name of await readdir(cliDist))
-    if (name.endsWith(".js")) await copyFile(resolve(cliDist, name), resolve(dist, name), 1);
-  const assets = resolve(isolated, "worker-assets");
-  const c = candidate();
-  const base = object(await readJson(resolve(repository, "apps/worker/wrangler.jsonc")));
-  for (const key of ["$schema", "name", "vars"]) delete base[key];
-  await saveJson(resolve(assets, "templates/wrangler.base.json"), base);
-  for (const path of [
-    "templates/wrangler.container.json",
-    "contracts/openapi.json",
-    "contracts/schemas/synthetic.json",
-    "linux/container/Dockerfile",
-    "licenses/synthetic.txt",
-    "worker/index.js",
-  ]) {
-    const file = resolve(assets, path);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, "fixture bytes\n");
-  }
-  const image = {
-    sourceCommit: c.sourceCommit,
-    imageId: c.image.imageId,
-    builtManifestDigest: c.image.builtManifestDigest,
-    registryDigest: null,
-    platform: "linux/amd64",
-  };
-  const metadataSha256 = await saveJson(resolve(assets, "linux/image-metadata.json"), image);
-  const kinds: Record<string, string> = {
-    worker: "worker",
-    contracts: "contract",
-    templates: "template",
-    linux: "linux",
-    licenses: "license",
-  };
-  const files = (await inventory(assets)).map(({ path, sha256, size }) => ({
-    path,
-    sha256,
-    size,
-    kind: kinds[path.split("/")[0] ?? ""],
-  }));
-  c.assetManifestSha256 = await saveJson(resolve(assets, "asset-manifest.json"), {
-    schemaVersion: 1,
-    packageVersion: c.version,
-    sourceCommit: c.sourceCommit,
-    lockSha256: c.hashes.lock,
-    entry: "worker/index.js",
-    files,
-    toolchain: { node: "26.15.1", pnpm: "12.25.1", wrangler: "4.172.1", compiler: "7.0.2" },
-    image: {
-      ...image,
-      metadataSha256,
-      contextInventorySha256: sha256(
-        canonicalJson(files.filter(({ path }) => path.startsWith("linux/container/"))),
-      ),
-    },
-  });
-  const target: TargetDescriptor = {
-    schemaVersion: 1,
-    backend: "free",
-    accountBindingSha256: sha256(account),
-    operator: await readJson(
-      resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
-    ),
-  };
-  const operatorPath = resolve(root, "operator.json");
-  await saveJson(operatorPath, target.operator);
-  const mod = (await import(
-    pathToFileURL(resolve(dist, "assets.js")).href
-  )) as typeof import("../../../packages/fortipi-cli/dist/assets.js");
-  return { c, target, mod, operatorPath };
-}
 
 const controlled = process.argv.includes("--controlled-device-config");
 if (!controlled) {
@@ -145,12 +66,16 @@ if (!controlled) {
       resolve(repository, "packages/fortipi-cli/dist/controlled-config-"),
     );
     t.after(() => discard(isolated));
-    const { c, target, mod, operatorPath } = await fixturePreparation(isolated, root);
+    const { c, target, mod, operatorPath } = await fixturePreparation(isolated, root, account);
     const prepared = resolve(root, "ordinary");
     const effective = resolve(root, "effective");
     const cliPrepare = await mod.prepare(operatorPath, prepared);
     await mod.prepare(operatorPath, effective);
     const candidateSha256 = sha256("controlled candidate");
+    const preparedVerifier = fixturePreparedVerifier(
+      { candidateSha256, preparedDirectory: prepared, target },
+      mod,
+    );
     const history = await fixtureIntent(c, target, candidateSha256);
     const { intent } = history;
     const ordinaryPath = resolve(prepared, "wrangler.json");
@@ -578,15 +503,23 @@ if (!controlled) {
         },
       },
     });
+    let replaceDescriptor = false;
     t.mock.module(new URL("../../live-device-installation.ts", import.meta.url), {
       exports: {
         ...dev,
-        async loadLiveDeviceInstallation() {
+        async loadLiveDeviceInstallation(path: string) {
+          assert.equal(path, installPath);
+          const installed = { cliBin, consumer, prepared, candidate: c };
+          if (replaceDescriptor) {
+            // Model replacement after the loader has selected the in-memory install.
+            await saveJson(path, { cliBin, consumer: resolve(root, "different-consumer") }, false);
+          }
           return {
             candidatePath,
             target,
             loaded: { candidate: c, hash: candidateSha256 },
-            installed: { prepared },
+            installed,
+            preparedVerifier,
             context: { operation: verifying ? "verify" : "recover" },
           };
         },
@@ -607,9 +540,6 @@ if (!controlled) {
           return proof;
         },
       },
-    });
-    t.mock.module(new URL("../../../packages/fortipi-cli/dist/assets.js", import.meta.url), {
-      exports: { ...mod },
     });
     const { installedRecoveryWrangler, observeLiveRecoveryProvider } = await import(
       "../../live-recovery-evidence.ts"
@@ -657,9 +587,7 @@ if (!controlled) {
         const operationId = "1".repeat(32);
         const recovered = mode === "recovered Free";
         const port = await installedRecoveryWrangler(
-          { cliBin, consumer },
-          c,
-          cwd,
+          { cliBin, consumer, candidate: c, prepared: cwd },
           operationId,
           recovered ? phaseF : undefined,
         );
@@ -818,7 +746,17 @@ if (!controlled) {
         }
         continue;
       }
-      await run();
+      replaceDescriptor = true;
+      try {
+        await run();
+        assert.equal(
+          object(await readJson(installPath)).consumer,
+          resolve(root, "different-consumer"),
+        );
+      } finally {
+        replaceDescriptor = false;
+        await saveJson(installPath, { cliBin, consumer }, false);
+      }
       const saved = object(
         object(await readJson(resolve(directory, "provider-checkpoint.json"))).perform,
       );
@@ -843,7 +781,7 @@ if (!controlled) {
         journalDirectory,
         beforeCheckpoint: record,
       };
-      const ports = { read, publicTransport: server.transport };
+      const ports = { read, publicTransport: server.transport, preparedVerifier };
       const verify = () =>
         recoverProvider(
           {
