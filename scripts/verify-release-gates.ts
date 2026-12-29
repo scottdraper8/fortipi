@@ -1794,6 +1794,9 @@ async function currentReadinessObservation(
   assert.equal(matching.length, 1);
   const job = matching[0];
   assert.ok(job);
+  assert.equal(job.run_id, artifact.runId, "Current readiness job run differs");
+  assert.equal(job.run_attempt, artifact.runAttempt, "Current readiness job attempt differs");
+  assert.equal(job.head_sha, candidate.sourceCommit, "Current readiness job source differs");
   assert.equal(job.status, "completed");
   assert.equal(job.conclusion, "success");
   const saved = object(await request(`${base}/actions/artifacts/${artifact.artifactId}`));
@@ -1867,8 +1870,32 @@ export async function verifyCurrentReadinessSet(
   request: GitHubRequest,
   now?: number,
 ): Promise<DeploymentIdentity[]> {
+  return (
+    await authenticateCurrentReadinessSet(
+      candidate,
+      hash,
+      proofs,
+      context,
+      request,
+      () => now ?? Date.now(),
+    )
+  ).deployments;
+}
+
+/** Authenticated time bounds for an effect that must persist intent before launch. */
+export async function authenticateCurrentReadinessSet(
+  candidate: CandidateManifest,
+  hash: string,
+  proofs: ProofInput[],
+  context: CurrentReadinessContext,
+  request: GitHubRequest,
+  clock = Date.now,
+): Promise<{ deployments: DeploymentIdentity[]; assertFresh: (now: number) => void }> {
   const run = integer(Number(process.env.GITHUB_RUN_ID));
   const attempt = integer(Number(process.env.GITHUB_RUN_ATTEMPT));
+  const proofTimes = proofs
+    .filter(({ receipt }) => receipt.kind !== "readiness")
+    .map(({ receipt }) => ({ checkedAt: receipt.checkedAt, hours: policy[receipt.kind].hours }));
   const artifacts: Record<string, unknown>[] = [];
   let total = Infinity;
   for (let page = 1; artifacts.length < total; page++) {
@@ -1910,12 +1937,17 @@ export async function verifyCurrentReadinessSet(
   // Recheck every observation together after the final network await. A previous slot
   // may have expired while another archive or the protected-main identity was fetched.
   await trustedMain(candidate, request);
-  const authorizedAt = now ?? Date.now();
-  for (const observation of observations) currentReadinessFreshness(observation, authorizedAt);
-  for (const proof of proofs)
-    if (proof.receipt.kind !== "readiness")
-      freshness(proof.receipt.checkedAt, policy[proof.receipt.kind].hours, authorizedAt);
-  return observations.flatMap((observation) => observation.deployments);
+  const assertFresh = (now: number) => {
+    assert.equal(Number(process.env.GITHUB_RUN_ID), run);
+    assert.equal(Number(process.env.GITHUB_RUN_ATTEMPT), attempt);
+    for (const observation of observations) currentReadinessFreshness(observation, now);
+    for (const { checkedAt, hours } of proofTimes) freshness(checkedAt, hours, now);
+  };
+  assertFresh(clock());
+  return {
+    deployments: structuredClone(observations.flatMap((observation) => observation.deployments)),
+    assertFresh,
+  };
 }
 export async function dispatchEnvironment(): Promise<void> {
   assert.equal(process.env.GITHUB_REPOSITORY, REPOSITORY);

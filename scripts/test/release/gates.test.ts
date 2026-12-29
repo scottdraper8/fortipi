@@ -1059,6 +1059,9 @@ test("current readiness uses completed per-slot job and actual archive while its
         jobs: [
           {
             name: "readiness (cloud-js)",
+            run_id: fault === "job run" ? 21 : 20,
+            run_attempt: fault === "job attempt" ? 1 : 2,
+            head_sha: fault === "job source" ? "b".repeat(40) : source,
             status: "completed",
             conclusion: fault === "skipped" ? "skipped" : "success",
             started_at: new Date(now - 10000).toISOString(),
@@ -1116,6 +1119,21 @@ test("current readiness uses completed per-slot job and actual archive while its
       ),
       [d],
     );
+    for (const wrong of ["job run", "job attempt", "job source"]) {
+      fault = wrong;
+      await assert.rejects(
+        verifyCurrentReadiness(
+          c,
+          hash,
+          path,
+          ref,
+          githubRequest(undefined, server.transport),
+          "readiness",
+          now,
+        ),
+        new RegExp(`Current readiness ${wrong} differs`),
+      );
+    }
     fault = "skipped";
     await assert.rejects(
       verifyCurrentReadiness(
