@@ -221,7 +221,12 @@ function projectedText(value: unknown, max: number): string | undefined {
 }
 /** Project only the IDs of the current one-version, 100% rollout. */
 export function projectUnsplitRollout(deploymentsBody: unknown) {
-  const rollouts = data(resultOf(deploymentsBody) ?? data(deploymentsBody));
+  return projectUnwrappedUnsplitRollout(resultOf(deploymentsBody) ?? deploymentsBody);
+}
+
+/** Project the current rollout from an unwrapped provider result only. */
+export function projectUnwrappedUnsplitRollout(deploymentsBody: unknown) {
+  const rollouts = data(deploymentsBody);
   const deployments = list(rollouts?.deployments, 999);
   const active = data(deployments?.[0]);
   const versions = list(active?.versions, 8)?.map(data);
