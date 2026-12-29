@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { verifyAssets, verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
-import type { WranglerPort } from "../packages/fortipi-cli/dist/wrangler.js";
+import type { WranglerRequest } from "../packages/fortipi-cli/dist/wrangler.js";
 import {
   assertTarget,
   type CloudflareRead,
   observeDeployment,
   type TargetDescriptor,
 } from "./deploy-smoke.ts";
+import { projectUnsplitRollout } from "./deployment-observation.ts";
+import {
+  type PhaseFProviderEvidence,
+  recoveryBindingVar,
+  recoveryConfigVar,
+  recoveryProviderVersionSha256,
+} from "./post-cutover-recovery-evidence.ts";
 import { loadWorkflowCandidate } from "./prepare-release.ts";
 import {
   assertDeployment,
@@ -42,14 +49,17 @@ export interface RecoveryInput {
   beforeCheckpoint: FileRecord;
 }
 export type RecoveryRequest = RecoveryInput &
-  ({ mode: "perform" } | { mode: "verify-existing"; retainedTransitionSha256: string });
+  (
+    | { mode: "perform"; phaseF?: PhaseFProviderEvidence }
+    | { mode: "verify-existing"; retainedTransitionSha256: string }
+  );
 export interface RecoveryPorts {
   /** Fresh per invocation, protected/account-bound; also needs DO namespace inventory. */
   read: CloudflareRead;
   /** Uncredentialed transport for the public health endpoint. */
   publicTransport: typeof fetch;
   /** The trusted caller supplies its verified installed pinned Wrangler port. */
-  wrangler?: WranglerPort;
+  wrangler?: { run(request: WranglerRequest, deployVersionId?: string): Promise<string> };
 }
 interface VersionSnapshot {
   etagSha256: string;
@@ -107,6 +117,47 @@ const equal = (a: unknown, b: unknown) => assert.equal(canonicalJson(a), canonic
 const hash = (value: unknown) => sha256(canonicalJson(value));
 const withoutTime = ({ checkedAt: _time, ...identity }: DeploymentIdentity) => identity;
 
+function recoveryAnnotation(operationId: string) {
+  assert.match(string(operationId), /^[a-f0-9]{32}$/);
+  return `fortipi-recovery-${operationId}`;
+}
+
+export function recoveryUploadArgs(
+  prepared: string,
+  operationId: string,
+  phaseF?: PhaseFProviderEvidence,
+): string[] {
+  return [
+    "versions",
+    "upload",
+    "--config",
+    resolve(prepared, "wrangler.json"),
+    "--tag",
+    recoveryAnnotation(operationId),
+    ...(phaseF
+      ? [
+          "--var",
+          `${recoveryBindingVar}:${digest(phaseF.binding)}`,
+          "--var",
+          `${recoveryConfigVar}:${digest(phaseF.providerConfigSha256)}`,
+        ]
+      : []),
+  ];
+}
+
+export function recoveryDeployArgs(prepared: string, deployVersionId: string): string[] {
+  return [
+    "versions",
+    "deploy",
+    `${uuid(deployVersionId)}@100%`,
+    "--config",
+    resolve(prepared, "wrangler.json"),
+    "--durable-objects-code-update-mode",
+    "immediate",
+    "--yes",
+  ];
+}
+
 async function optional(path: string): Promise<unknown | undefined> {
   try {
     return await readJson(path);
@@ -132,7 +183,7 @@ async function coordinate(
   ports: RecoveryPorts,
 ): Promise<ProviderPhaseResult> {
   assert.ok(input.mode === "perform" || input.mode === "verify-existing");
-  assert.match(input.operationId, /^[a-f0-9]{32}$/);
+  const annotation = recoveryAnnotation(input.operationId);
   assert.match(input.sourceCommit, commitPattern);
   digest(input.candidateSha256);
   assertTarget(input.target);
@@ -153,7 +204,6 @@ async function coordinate(
   assert.equal(await realpath(journal), journal);
   const file = (name: string) => resolve(journal, name);
   const script = `/workers/scripts/${input.before.workerName}`;
-  const annotation = `fortipi-recovery-${input.operationId}`;
   const config = await verifyPrepared(prepared);
   assert.equal(config.sourceCommit, input.sourceCommit);
   assert.equal(config.assetManifestSha256, candidate.assetManifestSha256);
@@ -161,6 +211,15 @@ async function coordinate(
   const assets = await verifyAssets(resolve(prepared, "assets"));
   const modulesSha256 = hash(assets.manifest.files.filter((f) => f.kind === "worker"));
   const configSha256 = sha256(await regularBytes(resolve(prepared, "wrangler.json")));
+  const phaseF = input.mode === "perform" ? input.phaseF : undefined;
+  if (phaseF) {
+    assert.equal(input.target.backend, "free");
+    assert.equal(configSha256, phaseF.ordinaryWranglerSha256);
+    assert.equal(input.before.configSha256, configSha256);
+    digest(phaseF.binding);
+    digest(phaseF.providerConfigSha256);
+    digest(phaseF.providerVersionSha256);
+  }
   const checkpoint = async () => {
     const record = input.beforeCheckpoint;
     assert.equal(record.path, resolve(input.checkpointDirectory, "application-before.json"));
@@ -225,6 +284,21 @@ async function coordinate(
     assert.ok(Array.isArray(bindings) && bindings.length <= 128);
     const names = bindings.map((b) => string(object(b).name));
     assert.equal(new Set(names).size, names.length);
+    if (phaseF) {
+      const versionSha256 = recoveryProviderVersionSha256(
+        v,
+        id,
+        phaseF.binding,
+        phaseF.providerConfigSha256,
+      );
+      if (id === input.before.workerVersionId)
+        assert.equal(versionSha256, phaseF.providerVersionSha256);
+    } else if (input.mode === "perform") {
+      assert.ok(
+        !names.includes(recoveryBindingVar) && !names.includes(recoveryConfigVar),
+        "Recovery markers require authenticated phase F evidence",
+      );
+    }
     const secretNames: string[] = [];
     const safeBindings = bindings
       .map((raw) => {
@@ -325,6 +399,11 @@ async function coordinate(
       assert.equal(ids[0], input.before.workerVersionId, "Unrelated latest upload");
     else equal(ids.slice(0, 2), [next, input.before.workerVersionId]);
   };
+  const guardActiveBefore = async () => {
+    const active = projectUnsplitRollout(await ports.read(`${script}/deployments`));
+    assert.equal(active?.workerVersionId, input.before.workerVersionId);
+    assert.equal(active?.deploymentId, input.before.deploymentId);
+  };
   const readTransition = async () => {
     try {
       const bytes = await regularBytes(file("transition.json"));
@@ -344,17 +423,15 @@ async function coordinate(
   if (input.mode === "perform" && (await first(file("upload-attempt.json"), attempted))) {
     await guardLatest();
     await recheck();
+    if (phaseF) {
+      equal(await snapshot(input.before.workerVersionId), intent.version);
+      await guardLatest();
+      await guardActiveBefore();
+    }
     assert.ok(ports.wrangler);
     try {
       await ports.wrangler.run({
-        args: [
-          "versions",
-          "upload",
-          "--config",
-          resolve(prepared, "wrangler.json"),
-          "--tag",
-          annotation,
-        ],
+        args: recoveryUploadArgs(prepared, input.operationId, phaseF),
         cwd: prepared,
         deploymentAuth: true,
       });
@@ -375,24 +452,20 @@ async function coordinate(
     input.mode === "perform" &&
     (await first(file("deployment-attempt.json"), deploymentAttempt))
   ) {
-    await guardLatest(latest);
     await recheck();
+    await guardLatest(latest);
+    // This final read detects intervening drift but is not a provider-side CAS.
+    if (phaseF) await guardActiveBefore();
     assert.ok(ports.wrangler);
     try {
-      await ports.wrangler.run({
-        args: [
-          "versions",
-          "deploy",
-          `${latest}@100%`,
-          "--config",
-          resolve(prepared, "wrangler.json"),
-          "--durable-objects-code-update-mode",
-          "immediate",
-          "--yes",
-        ],
-        cwd: prepared,
-        deploymentAuth: true,
-      });
+      await ports.wrangler.run(
+        {
+          args: recoveryDeployArgs(prepared, latest),
+          cwd: prepared,
+          deploymentAuth: true,
+        },
+        latest,
+      );
     } catch {
       /* Only independent provider observation can confirm an attempted deploy. */
     }

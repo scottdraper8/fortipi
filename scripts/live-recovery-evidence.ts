@@ -4,7 +4,6 @@ import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
-import type { WranglerPort } from "../packages/fortipi-cli/dist/wrangler.js";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
@@ -32,11 +31,29 @@ import {
   authenticateApplicationDeployment,
   cloudflareRequest,
 } from "./deploy-smoke.ts";
+import { projectUnsplitRollout } from "./deployment-observation.ts";
 import { loadLiveDeviceInstallation } from "./live-device-installation.ts";
 import { readLocalInfrastructureProof } from "./live-infrastructure-local.ts";
 import { authenticateSelectionEvidence } from "./live-selection-evidence.ts";
-import { type ProviderPhaseResult, recoverProvider } from "./platform-recovery.ts";
-import { evidenceProducer, runEvidence } from "./prepare-release.ts";
+import { canonicalLiveJson, inventoriedLiveMember } from "./original-live-rollout.ts";
+import {
+  type ProviderPhaseResult,
+  type RecoveryPorts,
+  recoverProvider,
+  recoveryDeployArgs,
+  recoveryUploadArgs,
+} from "./platform-recovery.ts";
+import {
+  assertPostCutoverRecoveryReceipt,
+  authenticatePerformedRecoveryPhaseF,
+  authenticatePostCutoverRecoveryArtifacts,
+} from "./post-cutover-deploy-recovery.ts";
+import {
+  authenticateRecoveryProviderVersion,
+  type PhaseFProviderEvidence,
+  verifyPhaseFWrangler,
+} from "./post-cutover-recovery-evidence.ts";
+import { evidenceProducer, execute, runEvidence } from "./prepare-release.ts";
 import type { AuthenticatedLiveClaim } from "./release-resource-identities.ts";
 import {
   assertDeployment,
@@ -306,7 +323,10 @@ async function canonicalFile(path: string, limit = maximum) {
 async function installedWrangler(
   installed: Record<string, unknown>,
   candidate: CandidateManifest,
-): Promise<WranglerPort> {
+): Promise<{
+  bin: string;
+  environment: typeof import("../packages/fortipi-cli/dist/wrangler.js").wranglerEnvironment;
+}> {
   const consumer = string(installed.consumer);
   assert.equal(await realpath(consumer), consumer);
   assert.ok(!consumer.startsWith(`${repository}${sep}`) && consumer !== repository);
@@ -342,15 +362,50 @@ async function installedWrangler(
   const entry = resolve(root, "dist/wrangler.js");
   assert.ok(entries.some((file) => file.path === "dist/wrangler.js"));
   assert.equal(await realpath(string(installed.cliBin)), resolve(root, "dist/bin.js"));
-  const port = (await import(pathToFileURL(entry).href)) as {
-    wrangler: WranglerPort;
-    wranglerBin(): Promise<string>;
-  };
-  assert.equal(typeof port.wrangler?.run, "function");
+  const port = (await import(
+    pathToFileURL(entry).href
+  )) as typeof import("../packages/fortipi-cli/dist/wrangler.js");
+  assert.equal(typeof port.wranglerEnvironment, "function");
   const bin = await port.wranglerBin(); // Existing exact Node/Wrangler pin guard.
   within(root, bin);
   assert.ok(entries.some((file) => resolve(root, file.path) === bin));
-  return port.wrangler;
+  return { bin, environment: port.wranglerEnvironment };
+}
+
+/** Release-only versions commands do not pass through the public CLI's deploy/secret allowlist. */
+export async function installedRecoveryWrangler(
+  installed: Record<string, unknown>,
+  candidate: CandidateManifest,
+  prepared: string,
+  operationId: string,
+  phaseF?: PhaseFProviderEvidence,
+): Promise<NonNullable<RecoveryPorts["wrangler"]>> {
+  const upload = recoveryUploadArgs(prepared, operationId, phaseF);
+  const { bin, environment } = await installedWrangler(installed, candidate);
+  return {
+    async run(request, deployVersionId) {
+      assert.equal(request.cwd, prepared);
+      assert.equal(request.deploymentAuth, true);
+      const args =
+        deployVersionId === undefined ? upload : recoveryDeployArgs(prepared, deployVersionId);
+      assert.ok(
+        request.args.length === args.length && args.every((value, i) => request.args[i] === value),
+        "Unsupported installed Wrangler recovery command",
+      );
+      const result = await execute(
+        process.execPath,
+        [bin, ...args],
+        prepared,
+        environment({ args, cwd: prepared, deploymentAuth: true }),
+        120_000,
+      );
+      assert.ok(
+        result.code === 0 && !result.timedOut,
+        "Installed Wrangler recovery command unconfirmed",
+      );
+      return "";
+    },
+  };
 }
 
 /** Verify the actual current operate attempt, source bytes and main before any CF use. */
@@ -515,15 +570,8 @@ export async function observeLiveRecoveryProvider(input: {
     provider.token,
   );
   const cli = await canonicalFile(`${input.deploymentPath}.cli.json`);
-  const factory = async () => ({
-    read,
-    publicTransport: fetch,
-    wrangler: await installedWrangler(
-      object(await readJson(input.installationPath)),
-      loaded.candidate,
-    ),
-  });
-  if (process.env.OPERATION === "verify") {
+  const readPorts = { read, publicTransport: fetch };
+  if (local.context.operation === "verify") {
     const bundle = await readProofBundle(input.proofsPath);
     const matches = bundle.proofs.filter(({ receipt }) => {
       const current = receipt.deployments[0];
@@ -539,6 +587,7 @@ export async function observeLiveRecoveryProvider(input: {
     assert.equal(matches.length, 1);
     const proof = matches[0];
     assert.ok(proof);
+    const request = githubRequest(process.env.GITHUB_TOKEN);
     const reader = createExistingApplicationRecoveryCoordinator(
       {
         candidatePath: input.candidatePath,
@@ -550,13 +599,50 @@ export async function observeLiveRecoveryProvider(input: {
         proof,
         proofsRoot: resolve(dirname(input.proofsPath), "proofs"),
       },
-      githubRequest(process.env.GITHUB_TOKEN),
-      factory,
+      request,
+      async () => readPorts,
     );
     try {
       const result = await reader.verifyExisting();
       assert.equal(result.status, "lineage-confirmed");
       if (result.status !== "lineage-confirmed") throw new Error("Unavailable");
+      const recoveryFile = "post-cutover-recovery-receipt.json";
+      if (proof.receipt.files.some(({ path }) => path === recoveryFile)) {
+        const receipt = canonicalLiveJson(await inventoriedLiveMember(proof, recoveryFile));
+        assertPostCutoverRecoveryReceipt(receipt, {
+          sourceCommit: loaded.candidate.sourceCommit,
+          candidateSha256: loaded.hash,
+          scope: loaded.candidate.scope,
+          workerName: deployment.workerName,
+        });
+        assert.deepEqual(receipt.producer, proof.receipt.producer);
+        assert.deepEqual(receipt.intent.target, local.target);
+        const phaseF = verifyPhaseFWrangler(
+          await regularBytes(resolve(local.installed.prepared, "wrangler.json")),
+          receipt.intent,
+          await authenticatePostCutoverRecoveryArtifacts({ receipt, request }),
+        );
+        assert.deepEqual(stable(receipt.phases.f), stable(result.operation.before));
+        assert.equal(
+          await authenticateRecoveryProviderVersion(
+            receipt.phases.f.workerName,
+            receipt.phases.f.workerVersionId,
+            phaseF.binding,
+            read,
+            phaseF.providerConfigSha256,
+          ),
+          phaseF.providerVersionSha256,
+        );
+        // Historical authentication follows the canary observation. Recheck before retention.
+        const active = projectUnsplitRollout(
+          await read(`/workers/scripts/${encodeURIComponent(deployment.workerName)}/deployments`),
+        );
+        assert.ok(
+          active?.workerVersionId === result.current.workerVersionId &&
+            active.deploymentId === result.current.deploymentId,
+          "Recovered canary rollout changed or unavailable",
+        );
+      }
       const checkpointDirectory = resolve(input.directory, "application-recovery");
       await mkdir(checkpointDirectory, { recursive: true, mode: 0o700 });
       const copied = async (record: FileRecord, name: string) => {
@@ -593,7 +679,21 @@ export async function observeLiveRecoveryProvider(input: {
   )) as PreparedRecoveryContext;
   assert.equal(context.schemaVersion, 1);
   assert.deepEqual(context.deployment, deployment);
-  const ports = await factory();
+  let phaseF: ReturnType<typeof verifyPhaseFWrangler> | undefined;
+  if (local.context.operation === "recover") {
+    const { receipt, phaseF: proof } = await authenticatePerformedRecoveryPhaseF({
+      loaded,
+      currentJob: local.job,
+      request: githubRequest(process.env.GITHUB_TOKEN),
+    });
+    assert.deepEqual(receipt.intent.target, local.target);
+    assert.deepEqual(stable(receipt.phases.f), stable(deployment));
+    phaseF = verifyPhaseFWrangler(
+      await regularBytes(resolve(local.installed.prepared, "wrangler.json")),
+      receipt.intent,
+      proof,
+    );
+  } else assert.equal(local.context.operation, "deploy");
   const result = await recoverProvider(
     {
       candidatePath: input.candidatePath,
@@ -607,8 +707,18 @@ export async function observeLiveRecoveryProvider(input: {
       checkpointDirectory: resolve(input.directory, "application-recovery"),
       beforeCheckpoint: context.before,
       mode: "perform",
+      ...(phaseF ? { phaseF } : {}),
     },
-    ports,
+    {
+      ...readPorts,
+      wrangler: await installedRecoveryWrangler(
+        object(await readJson(input.installationPath)),
+        loaded.candidate,
+        local.installed.prepared,
+        context.operationId,
+        phaseF,
+      ),
+    },
   );
   const checkpoint: LiveRecoveryProviderCheckpoint = {
     schemaVersion: 1,

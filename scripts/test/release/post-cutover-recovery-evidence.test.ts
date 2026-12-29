@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test, { mock, type TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -19,6 +19,7 @@ import {
   configureRecoveryProviderVersion,
   postCutoverRecoveryId,
   recoveryCheckpointEvidenceSha256,
+  verifyPhaseFWrangler,
 } from "../../post-cutover-recovery-evidence.ts";
 import * as prepare from "../../prepare-release.ts";
 import { postCutoverRecoveryConfirmation } from "../../release-operation-confirmation.ts";
@@ -33,8 +34,10 @@ import {
   candidate,
   completedLiveArchive,
   continuedCanary,
+  directoryArchive,
   discard,
   fixtureEnvironment,
+  httpFixture,
   recoveryCanary,
   temporary,
 } from "./fixtures.ts";
@@ -546,7 +549,162 @@ test("strict post-cutover validator cross-binds draft, terminal receipt, and has
     assert.throws(() => assertPostCutoverRecoveryControl(mutated, { ...expected, terminal: true }));
 });
 
+async function verifySelectionFinalizer(t: TestContext) {
+  fixtureEnvironment(t, {});
+  const { finalizeRecoverySelectionDraft } = await import("../../live-selection-evidence.ts");
+  const recovery: typeof import("../../post-cutover-deploy-recovery.ts") = await import(
+    "../../post-cutover-deploy-recovery.ts"
+  );
+  const root = await temporary("fortipi-finalized-phase-f-");
+  t.after(() => discard(root));
+  const members = resolve(root, "phase-f");
+  const wrangler = { vars: { RETAINED: "ordinary" } };
+  const ordinary = Buffer.from(`${canonicalJson(wrangler)}\n`);
+  const decorated = structuredClone(wrangler);
+  const { binding: expectedBinding, configSha256: providerConfigSha256 } =
+    configureRecoveryProviderVersion(decorated, intent, "f");
+  const ordinaryWranglerSha256 = sha256(ordinary);
+  const effectiveWranglerSha256 = sha256(`${canonicalJson(decorated)}\n`);
+  const phaseDeployments = { ...phases, f: { ...phases.f, configSha256: ordinaryWranglerSha256 } };
+  const observation = (phase: keyof typeof phases) => {
+    const d = phaseDeployments[phase];
+    return {
+      recoveryId,
+      target: { ...target, schemaVersion: 1 as const, backend: "free" as const },
+      preparedDirectory: resolve(root, `prepared-${phase}`),
+      workerName,
+      workerVersionId: d.workerVersionId,
+      deploymentId: d.deploymentId,
+      providerConfigSha256: sha256(`fixture config ${phase}`),
+      providerVersionSha256: sha256(`fixture version ${phase}`),
+      recordedAt: checkpoint("phase-f-observed").recordedAt,
+    };
+  };
+  const cli = (d: DeploymentIdentity) => ({
+    workerName,
+    origin,
+    targets: [origin],
+    workerVersionId: d.workerVersionId,
+    sourceCommit,
+    packageVersion: "0.1.0",
+    assetManifestSha256: d.assetManifestSha256,
+    configSha256: d.runtimeConfigSha256,
+  });
+  await saveJson(resolve(root, "phase-b-checkpoint.json"), {
+    ...observation("b"),
+    schemaVersion: 1,
+    phase: "b",
+    state: "phase-b-provider-observed",
+    cli: cli(phaseDeployments.b),
+  });
+  const phaseF = {
+    ...observation("f"),
+    schemaVersion: 2,
+    phase: "f",
+    state: "phase-f-provider-observed",
+    ordinaryWranglerSha256,
+    effectiveWranglerSha256,
+    providerConfigSha256,
+    cli: cli(phaseDeployments.f),
+  };
+  const phaseFPath = resolve(root, "phase-f-checkpoint.json");
+  await saveJson(phaseFPath, phaseF);
+  await mkdir(members);
+  await copyFile(phaseFPath, resolve(members, "phase-f-checkpoint.json"));
+  const { draft: finalized } = await finalizeRecoverySelectionDraft(
+    {
+      ...draft,
+      intent: intent as unknown as Parameters<typeof finalizeRecoverySelectionDraft>[0]["intent"],
+      directory: root,
+      phaseA: {
+        ...observation("a"),
+        schemaVersion: 1,
+        state: "phase-a-observed",
+        migrationTag: after.migrationTag,
+        activeControlPlaneId: after.activeControlPlaneId,
+        retiredControlPlaneId: after.retiredControlPlaneId,
+        retiredPreviewId: after.retiredPreviewId,
+        configSha256: phases.a.configSha256,
+      },
+      reclaim: { ...reclaim, observation: "absent", state: "absent", persisted: true },
+      afterReclaim: capacity.afterReclaim,
+      reclaimCheckpoints: (["reclaim-intent-persisted", "control-released"] as const).map(
+        (state) => {
+          const { recordedAt, evidenceSha256 } = checkpoint(state);
+          return { state, recordedAt, evidenceSha256 };
+        },
+      ),
+    },
+    phaseDeployments,
+    { producer, jobId: draft.producerJobId },
+  );
+  assertPostCutoverRecoveryControl(finalized, expected);
+  const zip = await directoryArchive(members);
+  t.after(zip.close);
+  const terminal = terminalReceipt({ ...draft, phases: phaseDeployments });
+  const receipt = {
+    ...finalized,
+    kind: terminal.kind,
+    capacity: terminal.capacity,
+    device: terminal.device,
+    stateArtifact: terminal.stateArtifact,
+    checkpoints: terminal.checkpoints.map((pin) => {
+      if (pin.state === "terminal") return pin;
+      const row = finalized.checkpoints.find(({ state }) => state === pin.state);
+      assert.ok(row && "artifact" in pin);
+      return {
+        ...row,
+        artifact: {
+          ...pin.artifact,
+          ...(pin.state === "phase-f-observed"
+            ? { artifactDigest: `sha256:${sha256(zip.bytes)}` }
+            : {}),
+        },
+      };
+    }),
+  };
+  const f = receipt.checkpoints.find(({ state }) => state === "phase-f-observed");
+  assert.ok(f && "artifact" in f);
+  assert.equal(receipt.schemaVersion, 2);
+  assert.deepEqual(Object.keys(f).sort(), [
+    "artifact",
+    "deployment",
+    "evidenceSha256",
+    "providerConfigSha256",
+    "providerVersionSha256",
+    "recordedAt",
+    "state",
+  ]);
+  let downloads = 0;
+  const server = await httpFixture((req, res) => {
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers.authorization, undefined);
+    assert.equal(
+      req.url,
+      `/repos/scottdraper8/fortipi/actions/artifacts/${f.artifact.artifactId}/zip`,
+    );
+    downloads++;
+    res.end(zip.bytes);
+  });
+  t.after(server.close);
+  recovery.assertPostCutoverRecoveryReceipt(receipt);
+  const proof = await recovery.readAuthenticatedPhaseFCheckpoint(
+    receipt,
+    gates.githubRequest(undefined, server.transport),
+  );
+  assert.deepEqual(proof, phaseF);
+  assert.notEqual(ordinaryWranglerSha256, effectiveWranglerSha256);
+  assert.equal(verifyPhaseFWrangler(ordinary, intent, proof).binding, expectedBinding);
+  assert.equal(downloads, 1);
+}
+
 const controlled = "--controlled-verify-lineage";
+if (!process.argv.includes(controlled))
+  test(
+    "selection finalizer output retains the closed receipt and authenticates the separate F ZIP",
+    verifySelectionFinalizer,
+  );
+
 const faults = [
   "linked",
   "stale F",
@@ -565,7 +723,13 @@ const faults = [
   "phase F assets differ",
   "phase F runtime differs",
   "phase F capability differs",
+  "phase F ordinary digest differs",
   "phase F Wrangler digest differs",
+  "legacy phase F checkpoint",
+  "extra phase F field",
+  "wrong F version digest",
+  "wrong F artifact digest",
+  "missing V1 recovery marker",
   "wrong journal target",
   "wrong live slot",
   "wrong mode",
@@ -929,8 +1093,11 @@ async function liveRolloutFixture(
       ],
     },
   });
+  let phaseFRequest: ReturnType<typeof gates.githubRequest> | undefined;
+  let phaseFVariables: Record<string, unknown> = wrangler.vars;
   const terminal = async () => {
     const checkpoints = [...draft.checkpoints];
+    let phaseFProof: Record<string, unknown> | undefined;
     const phaseDeployments = { ...phases };
     for (const phase of ["a", "b", "f"] as const) {
       const phaseWrangler = structuredClone(wrangler);
@@ -941,16 +1108,17 @@ async function liveRolloutFixture(
         deploymentId: phases[phase].deploymentId,
         versions: phases[phase].versions,
         checkedAt: phases[phase].checkedAt,
-        configSha256: sha256(`${canonicalJson(phaseWrangler)}\n`),
+        configSha256:
+          phase === "f" ? original.configSha256 : sha256(`${canonicalJson(phaseWrangler)}\n`),
       };
       if (phase === "f") {
-        assert.notEqual(d.configSha256, original.configSha256);
+        phaseFVariables = { ...phaseWrangler.vars };
         if (fault === "phase F assets differ") d.assetManifestSha256 = sha256("other assets");
         if (fault === "phase F runtime differs") d.runtimeConfigSha256 = sha256("other runtime");
         if (fault === "phase F capability differs")
           d.capabilities = { ...d.capabilities, plan: "free" };
-        if (fault === "phase F Wrangler digest differs")
-          d.configSha256 = sha256("arbitrary phase config");
+        if (fault === "phase F ordinary digest differs")
+          d.configSha256 = sha256("arbitrary ordinary config");
       }
       phaseDeployments[phase] = d;
       const version = providerVersion(d.workerVersionId, phaseWrangler.vars);
@@ -968,15 +1136,67 @@ async function liveRolloutFixture(
         { configSha256: provider.configSha256, versionSha256 },
         phaseDeployments,
       );
+      if (phase === "f") {
+        const effectiveWranglerSha256 = sha256(`${canonicalJson(phaseWrangler)}\n`);
+        assert.notEqual(effectiveWranglerSha256, original.configSha256);
+        phaseFProof = {
+          schemaVersion: fault === "legacy phase F checkpoint" ? 1 : 2,
+          phase: "f",
+          state: "phase-f-provider-observed",
+          recoveryId: intent.recoveryId,
+          preparedDirectory: prepared,
+          target,
+          workerName,
+          workerVersionId: d.workerVersionId,
+          deploymentId: d.deploymentId,
+          providerConfigSha256: provider.configSha256,
+          providerVersionSha256:
+            fault === "wrong F version digest" ? sha256("different version") : versionSha256,
+          ...(fault === "extra phase F field" ? { extra: true } : {}),
+          cli: {
+            ...cli,
+            configSha256: d.runtimeConfigSha256,
+            assetManifestSha256: d.assetManifestSha256,
+          },
+          recordedAt: checkpoints.find((row) => row.state === state)?.recordedAt,
+          ...(fault === "legacy phase F checkpoint"
+            ? {}
+            : {
+                ordinaryWranglerSha256: d.configSha256,
+                effectiveWranglerSha256:
+                  fault === "phase F Wrangler digest differs"
+                    ? sha256("altered effective file")
+                    : effectiveWranglerSha256,
+              }),
+        };
+      }
       if (phase === "b" && fault === "phase B binding changed") version.resources.bindings.pop();
       versions.set(d.workerVersionId, version);
     }
-    return terminalReceipt({
+    const receipt = terminalReceipt({
       ...draft,
       producer: sourceProducer,
       phases: phaseDeployments,
       checkpoints,
     });
+    const pin = receipt.checkpoints.find(({ state }) => state === "phase-f-observed");
+    assert.ok(pin && "artifact" in pin && phaseFProof);
+    const members = resolve(root, "phase-f");
+    await saveJson(resolve(members, "phase-f-checkpoint.json"), phaseFProof);
+    const zip = await directoryArchive(members);
+    t.after(zip.close);
+    pin.artifact.artifactDigest = `sha256:${sha256(fault === "wrong F artifact digest" ? "wrong F ZIP" : zip.bytes)}`;
+    const server = await httpFixture((req, res) => {
+      assert.equal(req.method, "GET");
+      assert.equal(
+        req.url,
+        `/repos/scottdraper8/fortipi/actions/artifacts/${pin.artifact.artifactId}/zip`,
+      );
+      res.end(zip.bytes);
+    });
+    t.after(server.close);
+    phaseFRequest = gates.githubRequest(undefined, server.transport);
+    return receipt;
   };
   const receipt = ordinary
     ? cutoverReceiptFromCustody(
@@ -1000,7 +1220,9 @@ async function liveRolloutFixture(
     : await terminal();
   const controlFile = ordinary ? "cutover-receipt.json" : "post-cutover-recovery-receipt.json";
   await saveJson(resolve(directory, controlFile), receipt);
-  const currentVersion = providerVersion(current.workerVersionId, wrangler.vars);
+  if (fault === "missing V1 recovery marker")
+    delete phaseFVariables.FORTIPI_POST_CUTOVER_RECOVERY_BINDING;
+  const currentVersion = providerVersion(current.workerVersionId, phaseFVariables);
   if (fault === "namespace replaced") {
     const control = bindings[0];
     assert.ok(control);
@@ -1060,6 +1282,7 @@ async function liveRolloutFixture(
     proofsPath,
     archive,
     receipt,
+    phaseFRequest,
     controlFile,
     container,
     versions,
@@ -1119,13 +1342,18 @@ async function runVerifyLineage(t: TestContext) {
   });
   // Resolve the real historical reader under the same read-only import boundary.
   // The incident ZIP digests are fixed in source, so stub only archive authentication.
-  const historical = await import("../../post-cutover-deploy-recovery.ts");
+  const historical: typeof import("../../post-cutover-deploy-recovery.ts") = await import(
+    "../../post-cutover-deploy-recovery.ts"
+  );
   mock.module(new URL("../../post-cutover-deploy-recovery.ts", import.meta.url), {
     exports: {
       ...historical,
       async authenticatePostCutoverRecoveryArtifacts({ receipt }: { receipt: unknown }) {
         assert.deepEqual(receipt, f.receipt);
         historicalChecks++;
+        historical.assertPostCutoverRecoveryReceipt(receipt);
+        assert.ok(f.phaseFRequest);
+        return historical.readAuthenticatedPhaseFCheckpoint(receipt, f.phaseFRequest);
       },
     },
   });
@@ -1310,6 +1538,7 @@ async function runVerifyLineage(t: TestContext) {
             ...(backend
               ? []
               : [phases.a.workerVersionId, phases.b.workerVersionId, phases.f.workerVersionId]),
+            ...(backend ? [] : [f.current.workerVersionId]),
             f.current.workerVersionId,
             f.current.workerVersionId,
             f.current.workerVersionId,
@@ -1343,7 +1572,13 @@ async function runVerifyLineage(t: TestContext) {
             "phase F assets differ": /Recovery did not start at phase F/,
             "phase F runtime differs": /Recovery did not start at phase F/,
             "phase F capability differs": /Recovery did not start at phase F/,
-            "phase F Wrangler digest differs": /Phase F Wrangler digest differs/,
+            "phase F ordinary digest differs": /Recovery did not start at phase F/,
+            "phase F Wrangler digest differs": /Phase F effective Wrangler digest differs/,
+            "legacy phase F checkpoint": /Versioned phase F Wrangler proof required/,
+            "extra phase F field": /Expected values to be strictly deep-equal/,
+            "wrong F version digest": /Expected values to be strictly equal/,
+            "wrong F artifact digest": /GitHub archive digest mismatch/,
+            "missing V1 recovery marker": /Expected values to be strictly equal/,
             "wrong journal target": /Expected values to be strictly equal/,
             "wrong live slot": /Original live slot differs/,
             "wrong mode": /perform/,

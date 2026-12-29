@@ -2245,6 +2245,108 @@ async function loadPostCutoverRecoveryRuntime(state: Setup) {
   };
 }
 
+export async function finalizeRecoverySelectionDraft(
+  recovery: Pick<
+    Awaited<ReturnType<typeof loadPostCutoverRecoveryRuntime>>,
+    | "directory"
+    | "intent"
+    | "historicalCutover"
+    | "preDeployCustody"
+    | "phaseA"
+    | "reclaim"
+    | "afterReclaim"
+    | "reclaimCheckpoints"
+  >,
+  phases: PostCutoverRecoveryDraft["phases"],
+  owned: Pick<SelectionOwnership, "producer" | "jobId">,
+) {
+  const phaseBProvider = (await readJson(
+    resolve(recovery.directory, "phase-b-checkpoint.json"),
+  )) as RecoveryProviderPhaseObservation;
+  const phaseFProvider = (await readJson(
+    resolve(recovery.directory, "phase-f-checkpoint.json"),
+  )) as RecoveryProviderPhaseObservation;
+  const capacity = {
+    afterReclaim: recovery.afterReclaim,
+    stableAgent: releaseCapacityBytes.control + releaseCapacityBytes.agent,
+    selection:
+      releaseCapacityBytes.control +
+      releaseCapacityBytes.agent +
+      releaseCapacityBytes.selectionWorkspace,
+  };
+  const checkpoint = (
+    state: RecoveryCheckpoint["state"],
+    recordedAt: string,
+    deployment?: DeploymentIdentity,
+    provider?: Pick<
+      RecoveryProviderPhaseObservation,
+      "providerConfigSha256" | "providerVersionSha256"
+    >,
+  ): RecoveryCheckpoint => ({
+    state,
+    recordedAt,
+    evidenceSha256: recoveryCheckpointEvidenceSha256(state, {
+      intent: recovery.intent as unknown as Record<string, unknown>,
+      phases,
+      reclaim: recovery.reclaim as unknown as Record<string, unknown>,
+      capacity,
+      ...(provider
+        ? {
+            provider: {
+              configSha256: provider.providerConfigSha256,
+              versionSha256: provider.providerVersionSha256,
+            },
+          }
+        : {}),
+    }),
+    ...(deployment ? { deployment } : {}),
+    ...(provider
+      ? {
+          providerConfigSha256: provider.providerConfigSha256,
+          providerVersionSha256: provider.providerVersionSha256,
+        }
+      : {}),
+  });
+  const checkpoints: RecoveryCheckpoint[] = [
+    checkpoint("intent-uploaded", recovery.intent.recordedAt),
+    checkpoint("phase-a-observed", recovery.phaseA.recordedAt, phases.a, recovery.phaseA),
+    checkpoint("reclaim-intent-persisted", string(recovery.reclaimCheckpoints[0]?.recordedAt)),
+    ...(recovery.reclaim.workspaceTombstoneId
+      ? [
+          checkpoint(
+            "workspace-tombstoned",
+            string(
+              recovery.reclaimCheckpoints.find((row) => row.state === "workspace-tombstoned")
+                ?.recordedAt,
+            ),
+          ),
+        ]
+      : []),
+    checkpoint(
+      "control-released",
+      string(
+        recovery.reclaimCheckpoints.find((row) => row.state === "control-released")?.recordedAt,
+      ),
+    ),
+    checkpoint("phase-b-observed", phaseBProvider.recordedAt, phases.b, phaseBProvider),
+    checkpoint("phase-f-observed", phaseFProvider.recordedAt, phases.f, phaseFProvider),
+  ];
+  const draft: PostCutoverRecoveryDraft = {
+    schemaVersion: 2,
+    kind: "post-cutover-deploy-recovery-draft",
+    producer: owned.producer,
+    producerJobId: owned.jobId,
+    intent: recovery.intent,
+    historicalCutover: recovery.historicalCutover,
+    preDeployCustody: recovery.preDeployCustody,
+    phases,
+    reclaim: recovery.reclaim,
+    capacity,
+    checkpoints,
+  };
+  return { draft, phaseBProvider, phaseFProvider };
+}
+
 export async function operateSelection(input: {
   installationPath: string;
   out: string;
@@ -2321,6 +2423,10 @@ export async function operateSelection(input: {
       )) as RecoveryProviderPhaseObservation;
       assert.equal(observation.phase, phase);
       assert.equal(observation.state, `phase-${phase}-provider-observed`);
+      if (phase === "f") {
+        assert.equal(observation.recoveryId, recovery.intent.recoveryId);
+        assert.deepEqual(observation.target, recovery.intent.target);
+      }
     }
     return completeRecoveryProviderPhase({
       candidate: state.loaded.candidate,
@@ -2513,83 +2619,11 @@ export async function operateSelection(input: {
     const phaseB = partial.phaseB;
     assertDeployment(phaseB);
     const phaseF = await completeRecoveryPhase("f");
-    const phaseBProvider = (await readJson(
-      resolve(recovery.directory, "phase-b-checkpoint.json"),
-    )) as RecoveryProviderPhaseObservation;
-    const phaseFProvider = (await readJson(
-      resolve(recovery.directory, "phase-f-checkpoint.json"),
-    )) as RecoveryProviderPhaseObservation;
-    const phases = { a: phaseA, b: phaseB, f: phaseF };
-    const capacity = {
-      afterReclaim: recovery.afterReclaim,
-      stableAgent: releaseCapacityBytes.control + releaseCapacityBytes.agent,
-      selection:
-        releaseCapacityBytes.control +
-        releaseCapacityBytes.agent +
-        releaseCapacityBytes.selectionWorkspace,
-    };
-    const checkpoint = (
-      checkpointState: RecoveryCheckpoint["state"],
-      recordedAt: string,
-      deployment?: DeploymentIdentity,
-      provider?: { providerConfigSha256: string; providerVersionSha256: string },
-    ): RecoveryCheckpoint => ({
-      state: checkpointState,
-      recordedAt,
-      evidenceSha256: recoveryCheckpointEvidenceSha256(checkpointState, {
-        intent: recovery.intent as unknown as Record<string, unknown>,
-        phases,
-        reclaim: recovery.reclaim as unknown as Record<string, unknown>,
-        capacity,
-        ...(provider
-          ? {
-              provider: {
-                configSha256: provider.providerConfigSha256,
-                versionSha256: provider.providerVersionSha256,
-              },
-            }
-          : {}),
-      }),
-      ...(deployment ? { deployment } : {}),
-      ...(provider ?? {}),
-    });
-    const checkpoints: RecoveryCheckpoint[] = [
-      checkpoint("intent-uploaded", recovery.intent.recordedAt),
-      checkpoint("phase-a-observed", recovery.phaseA.recordedAt, phaseA, recovery.phaseA),
-      checkpoint("reclaim-intent-persisted", string(recovery.reclaimCheckpoints[0]?.recordedAt)),
-      ...(recovery.reclaim.workspaceTombstoneId
-        ? [
-            checkpoint(
-              "workspace-tombstoned",
-              string(
-                recovery.reclaimCheckpoints.find((row) => row.state === "workspace-tombstoned")
-                  ?.recordedAt,
-              ),
-            ),
-          ]
-        : []),
-      checkpoint(
-        "control-released",
-        string(
-          recovery.reclaimCheckpoints.find((row) => row.state === "control-released")?.recordedAt,
-        ),
-      ),
-      checkpoint("phase-b-observed", phaseBProvider.recordedAt, phaseB, phaseBProvider),
-      checkpoint("phase-f-observed", phaseFProvider.recordedAt, phaseF, phaseFProvider),
-    ];
-    const draft: PostCutoverRecoveryDraft = {
-      schemaVersion: 2,
-      kind: "post-cutover-deploy-recovery-draft",
-      producer: owned.producer,
-      producerJobId: owned.jobId,
-      intent: recovery.intent,
-      historicalCutover: recovery.historicalCutover,
-      preDeployCustody: recovery.preDeployCustody,
-      phases,
-      reclaim: recovery.reclaim,
-      capacity,
-      checkpoints,
-    };
+    const { draft, phaseBProvider, phaseFProvider } = await finalizeRecoverySelectionDraft(
+      recovery,
+      { a: phaseA, b: phaseB, f: phaseF },
+      owned,
+    );
     const evidence: SelectionEvidence = {
       schemaVersion: 1,
       mode: "performed",

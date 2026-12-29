@@ -160,6 +160,16 @@ export function recoveryProviderBinding(
   );
 }
 
+export const recoveryBindingVar = "FORTIPI_POST_CUTOVER_RECOVERY_BINDING";
+export const recoveryConfigVar = "FORTIPI_POST_CUTOVER_RECOVERY_CONFIG_SHA256";
+
+export interface PhaseFProviderEvidence {
+  ordinaryWranglerSha256: string;
+  binding: string;
+  providerConfigSha256: string;
+  providerVersionSha256: string;
+}
+
 export async function authenticateRecoveryProviderVersion(
   workerName: string,
   versionId: string,
@@ -167,26 +177,35 @@ export async function authenticateRecoveryProviderVersion(
   read: (path: string) => Promise<unknown>,
   expectedConfigSha256?: string,
 ): Promise<string> {
-  const version = object(
-    await read(
-      `/workers/scripts/${encodeURIComponent(workerName)}/versions/${encodeURIComponent(versionId)}`,
+  return recoveryProviderVersionSha256(
+    object(
+      await read(
+        `/workers/scripts/${encodeURIComponent(workerName)}/versions/${encodeURIComponent(versionId)}`,
+      ),
     ),
+    versionId,
+    expectedBinding,
+    expectedConfigSha256,
   );
+}
+
+export function recoveryProviderVersionSha256(
+  version: Record<string, unknown>,
+  versionId: string,
+  expectedBinding: string,
+  expectedConfigSha256?: string,
+): string {
   assert.equal(version.id, versionId);
   const resources = object(version.resources);
   assert.ok(Array.isArray(resources.bindings));
   const bindings = resources.bindings.map(object);
-  const matches = bindings.filter(
-    (binding) => binding.name === "FORTIPI_POST_CUTOVER_RECOVERY_BINDING",
-  );
+  const matches = bindings.filter((binding) => binding.name === recoveryBindingVar);
   assert.equal(matches.length, 1);
   const binding = matches[0];
   assert.ok(binding);
   assert.equal(binding.type, "plain_text");
   assert.equal(binding.text, expectedBinding);
-  const configMatches = bindings.filter(
-    (candidate) => candidate.name === "FORTIPI_POST_CUTOVER_RECOVERY_CONFIG_SHA256",
-  );
+  const configMatches = bindings.filter((candidate) => candidate.name === recoveryConfigVar);
   if (expectedConfigSha256 !== undefined) {
     assert.match(expectedConfigSha256, /^[a-f0-9]{64}$/);
     assert.equal(configMatches.length, 1);
@@ -225,11 +244,33 @@ export function configureRecoveryProviderVersion(
     variables.FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST = intent.reclaim.deployedDigest;
   else delete variables.FORTIPI_FAILED_WORKSPACE_RECLAIM_DIGEST;
   const binding = recoveryProviderBinding(intent, phase);
-  variables.FORTIPI_POST_CUTOVER_RECOVERY_BINDING = binding;
-  delete variables.FORTIPI_POST_CUTOVER_RECOVERY_CONFIG_SHA256;
+  variables[recoveryBindingVar] = binding;
+  delete variables[recoveryConfigVar];
   const configSha256 = sha256(canonicalJson(wrangler));
-  variables.FORTIPI_POST_CUTOVER_RECOVERY_CONFIG_SHA256 = configSha256;
+  variables[recoveryConfigVar] = configSha256;
   return { binding, configSha256 };
+}
+
+export function verifyPhaseFWrangler(
+  ordinaryBytes: Buffer,
+  intent: Parameters<typeof recoveryProviderBinding>[0],
+  proof: Omit<PhaseFProviderEvidence, "binding"> & { effectiveWranglerSha256: string },
+): PhaseFProviderEvidence {
+  assert.equal(sha256(ordinaryBytes), proof.ordinaryWranglerSha256);
+  const wrangler = object(JSON.parse(ordinaryBytes.toString("utf8")));
+  const { binding, configSha256 } = configureRecoveryProviderVersion(wrangler, intent, "f");
+  assert.equal(
+    sha256(`${canonicalJson(wrangler)}\n`),
+    proof.effectiveWranglerSha256,
+    "Phase F effective Wrangler digest differs",
+  );
+  assert.equal(configSha256, proof.providerConfigSha256);
+  return {
+    binding,
+    ordinaryWranglerSha256: proof.ordinaryWranglerSha256,
+    providerConfigSha256: configSha256,
+    providerVersionSha256: proof.providerVersionSha256,
+  };
 }
 
 export function postCutoverRecoveryId(input: {

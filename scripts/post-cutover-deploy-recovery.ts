@@ -17,6 +17,7 @@ import { cloudflareRequest } from "./deploy-smoke.ts";
 import {
   authorizeCurrentDeviceJob,
   currentDeviceJobContext,
+  type DeviceJobObservation,
   type LoadedDeviceCandidate,
   readHistoricalSelectionOwnershipArtifacts,
 } from "./device-phase-artifacts.ts";
@@ -77,6 +78,7 @@ import {
   object,
   readJson,
   readProofBundle,
+  regularBytes,
   saveJson,
   sha256,
   string,
@@ -1587,11 +1589,8 @@ export async function authenticateCurrentV5Custody(input: {
   await saveJson(input.out, baseline);
 }
 
-export interface RecoveryProviderPhaseObservation {
-  schemaVersion: 1;
-  state: "phase-a-provider-observed" | "phase-b-provider-observed" | "phase-f-provider-observed";
+interface RecoveryProviderObservation {
   recoveryId: string;
-  phase: "a" | "b" | "f";
   workerName: string;
   workerVersionId: string;
   deploymentId: string;
@@ -1610,6 +1609,85 @@ export interface RecoveryProviderPhaseObservation {
     configSha256: string;
   };
   recordedAt: string;
+}
+
+interface PhaseFObservation extends RecoveryProviderObservation {
+  schemaVersion: 2;
+  state: "phase-f-provider-observed";
+  phase: "f";
+  ordinaryWranglerSha256: string;
+  effectiveWranglerSha256: string;
+}
+
+export type RecoveryProviderPhaseObservation = RecoveryProviderObservation &
+  (
+    | { schemaVersion: 1; state: "phase-a-provider-observed"; phase: "a" }
+    | { schemaVersion: 1; state: "phase-b-provider-observed"; phase: "b" }
+    | PhaseFObservation
+  );
+
+function assertPhaseFObservation(value: unknown): asserts value is PhaseFObservation {
+  const row = object(value);
+  assert.equal(row.schemaVersion, 2, "Versioned phase F Wrangler proof required");
+  exactKeys(row, [
+    "schemaVersion",
+    "state",
+    "phase",
+    "recoveryId",
+    "workerName",
+    "workerVersionId",
+    "deploymentId",
+    "providerConfigSha256",
+    "providerVersionSha256",
+    "preparedDirectory",
+    "target",
+    "cli",
+    "recordedAt",
+    "ordinaryWranglerSha256",
+    "effectiveWranglerSha256",
+  ]);
+  assert.equal(row.phase, "f");
+  assert.equal(row.state, "phase-f-provider-observed");
+  for (const key of [
+    "ordinaryWranglerSha256",
+    "effectiveWranglerSha256",
+    "providerConfigSha256",
+    "providerVersionSha256",
+  ])
+    digest(row[key]);
+  assert.notEqual(row.ordinaryWranglerSha256, row.effectiveWranglerSha256);
+}
+
+export async function prepareRecoveryWrangler(input: {
+  prepared: string;
+  intent: PostCutoverRecoveryIntent;
+  candidate: CandidateManifest;
+  phase: "b" | "f";
+  verifyPrepared?: typeof import("../packages/fortipi-cli/dist/assets.js").verifyPrepared;
+}) {
+  const path = resolve(input.prepared, "wrangler.json");
+  const ordinaryBytes = await regularBytes(path);
+  if (input.phase === "f") {
+    assert.ok(input.verifyPrepared);
+    const receipt = await input.verifyPrepared(input.prepared);
+    assert.deepEqual(receipt.operator, input.intent.target.operator);
+    assert.equal(receipt.sourceCommit, input.candidate.sourceCommit);
+    assert.equal(receipt.packageVersion, input.candidate.version);
+    assert.equal(receipt.assetManifestSha256, input.candidate.assetManifestSha256);
+    assert.equal(receipt.history, undefined);
+    assert.deepEqual(await regularBytes(path), ordinaryBytes);
+  }
+  const wrangler = object(JSON.parse(ordinaryBytes.toString("utf8")));
+  assertOrdinaryRecoveryMigrations(wrangler.migrations);
+  const provider = configureRecoveryProviderVersion(wrangler, input.intent, input.phase);
+  const effectiveBytes = Buffer.from(`${canonicalJson(wrangler)}\n`);
+  await writeFile(path, effectiveBytes, { mode: 0o600 });
+  assert.deepEqual(await regularBytes(path), effectiveBytes);
+  return {
+    ...provider,
+    ordinaryWranglerSha256: sha256(ordinaryBytes),
+    effectiveWranglerSha256: sha256(effectiveBytes),
+  };
 }
 
 type RecoveryProviderFrontier = "baseline" | "a" | "b" | "f";
@@ -1775,10 +1853,23 @@ export async function deployRecoveryProviderPhase(input: {
   );
   assert.equal(preparedResult.code, 0);
   const wranglerPath = resolve(prepared, "wrangler.json");
-  const wrangler = object(await readJson(wranglerPath));
-  assertOrdinaryRecoveryMigrations(wrangler.migrations);
-  const provider = configureRecoveryProviderVersion(wrangler, intent, input.phase);
-  await writeFile(wranglerPath, `${canonicalJson(wrangler)}\n`, { mode: 0o600 });
+  const assets =
+    input.phase === "f"
+      ? ((await import(
+          pathToFileURL(resolve(dirname(local.installed.cliBin), "assets.js")).href
+        )) as typeof import("../packages/fortipi-cli/dist/assets.js"))
+      : undefined;
+  const provider = await prepareRecoveryWrangler({
+    prepared,
+    intent,
+    candidate: loaded.candidate,
+    phase: input.phase,
+    ...(assets ? { verifyPrepared: assets.verifyPrepared } : {}),
+  });
+  const verifyEffectiveWrangler = async () => {
+    if (input.phase === "f")
+      assert.equal(sha256(await regularBytes(wranglerPath)), provider.effectiveWranglerSha256);
+  };
   const account = string(process.env.CLOUDFLARE_ACCOUNT_ID);
   assert.equal(sha256(account), target.accountBindingSha256);
   const read = cloudflareRequest(
@@ -1790,6 +1881,11 @@ export async function deployRecoveryProviderPhase(input: {
     assert.equal(retained.recoveryId, intent.recoveryId);
     assert.equal(retained.phase, input.phase);
     assert.deepEqual(retained.target, target);
+    if (input.phase === "f") {
+      assertPhaseFObservation(retained);
+      assert.equal(retained.ordinaryWranglerSha256, provider.ordinaryWranglerSha256);
+      assert.equal(retained.effectiveWranglerSha256, provider.effectiveWranglerSha256);
+    }
     const frontier = await authenticateCurrentRecoveryFrontier(
       intent,
       intent.preDeployCustodyExpectation,
@@ -1853,6 +1949,7 @@ export async function deployRecoveryProviderPhase(input: {
           }): Promise<void>;
         };
       };
+      await verifyEffectiveWrangler();
       await wranglerModule.wrangler.run({
         args: ["deploy", "--config", wranglerPath],
         cwd: prepared,
@@ -1877,6 +1974,7 @@ export async function deployRecoveryProviderPhase(input: {
     read,
     provider.configSha256,
   );
+  await verifyEffectiveWrangler();
   const declared = object(object(target.operator).deployment);
   const cli = {
     workerName: intent.workerName,
@@ -1888,11 +1986,8 @@ export async function deployRecoveryProviderPhase(input: {
     assetManifestSha256: loaded.candidate.assetManifestSha256,
     configSha256: sha256(canonicalJson(object(target.operator).runtime)),
   };
-  const observation: RecoveryProviderPhaseObservation = {
-    schemaVersion: 1,
-    state: `phase-${input.phase}-provider-observed`,
+  const observation: RecoveryProviderObservation = {
     recoveryId: intent.recoveryId,
-    phase: input.phase,
     workerName: intent.workerName,
     workerVersionId: versionId,
     deploymentId: custody.deploymentId,
@@ -1903,7 +1998,18 @@ export async function deployRecoveryProviderPhase(input: {
     cli,
     recordedAt: new Date().toISOString(),
   };
-  await saveJson(input.out, observation);
+  await saveJson(input.out, {
+    ...observation,
+    ...(input.phase === "f"
+      ? {
+          schemaVersion: 2,
+          state: "phase-f-provider-observed",
+          phase: "f",
+          ordinaryWranglerSha256: provider.ordinaryWranglerSha256,
+          effectiveWranglerSha256: provider.effectiveWranglerSha256,
+        }
+      : { schemaVersion: 1, state: "phase-b-provider-observed", phase: "b" }),
+  } satisfies RecoveryProviderPhaseObservation);
 }
 
 export async function completeRecoveryProviderPhase(input: {
@@ -1936,6 +2042,19 @@ export async function completeRecoveryProviderPhase(input: {
   const target = input.observation.target;
   assertTarget(target);
   const runtime = object(target.operator).runtime;
+  if (input.observation.phase === "f") assertPhaseFObservation(input.observation);
+  const effectiveDigest = sha256(
+    await regularBytes(resolve(input.observation.preparedDirectory, "wrangler.json")),
+  );
+  let configSha256 = effectiveDigest;
+  if (input.observation.phase === "f") {
+    const proof = input.observation;
+    assert.equal(effectiveDigest, proof.effectiveWranglerSha256);
+    assert.equal(proof.cli.sourceCommit, input.candidate.sourceCommit);
+    assert.equal(proof.cli.packageVersion, input.candidate.version);
+    assert.equal(proof.cli.assetManifestSha256, input.candidate.assetManifestSha256);
+    configSha256 = proof.ordinaryWranglerSha256;
+  }
   const roles = new RoleContext(string(input.observation.cli.origin), input.adminToken);
   const configuration = await roles.call({
     operationId: "getConfiguration",
@@ -1957,9 +2076,7 @@ export async function completeRecoveryProviderPhase(input: {
     workerVersionId: input.observation.workerVersionId,
     deploymentId: input.observation.deploymentId,
     versions: [{ versionId: input.observation.workerVersionId, percentage: 100 }],
-    configSha256: sha256(
-      await readFile(resolve(input.observation.preparedDirectory, "wrangler.json")),
-    ),
+    configSha256,
     runtimeConfigSha256: sha256(canonicalJson(configuration)),
     assetManifestSha256: input.candidate.assetManifestSha256,
     publicConfigurationVersion: Number(object(configuration).version),
@@ -2089,8 +2206,15 @@ export async function bindRecoveryArtifactReferences(input: {
 async function authenticateRecoveryProducer(
   receipt: PostCutoverRecoveryReceipt,
   request: ReturnType<typeof githubRequest>,
+  currentJob?: DeviceJobObservation,
 ) {
   const producer = receipt.producer;
+  if (currentJob) {
+    assert.equal(currentJob.job.name, "operate");
+    assert.equal(currentJob.job.completedAt, null);
+    assert.notEqual(currentJob.job.id, receipt.producerJobId);
+    assert.deepEqual(currentJob.producer, producer);
+  }
   assertProducer(producer);
   assert.equal(producer.workflowPath, ".github/workflows/deploy.yml");
   for (const suffix of ["", `/attempts/${producer.runAttempt}`]) {
@@ -2102,8 +2226,8 @@ async function authenticateRecoveryProducer(
     assert.equal(run.workflow_id, producer.workflowId);
     assert.equal(run.head_sha, receipt.intent.sourceCommit);
     assert.equal(run.head_branch, "main");
-    assert.equal(run.status, "completed");
-    assert.equal(run.conclusion, "success");
+    assert.equal(run.status, currentJob ? "in_progress" : "completed");
+    assert.equal(run.conclusion, currentJob ? null : "success");
     assert.equal(string(run.path).split("@")[0], producer.workflowPath);
   }
   const workflow = object(
@@ -2140,6 +2264,7 @@ async function authenticateRecoveryProducer(
   assert.equal(job.head_sha, receipt.intent.sourceCommit);
   const started = Date.parse(timestamp(job.started_at));
   const completed = Date.parse(timestamp(job.completed_at));
+  if (currentJob) assert.ok(completed <= Date.parse(timestamp(currentJob.job.startedAt)));
   for (const reference of [
     ...receipt.checkpoints.flatMap((checkpoint) =>
       checkpoint.artifact ? [checkpoint.artifact] : [],
@@ -2165,33 +2290,91 @@ async function authenticateRecoveryProducer(
   return { started, completed };
 }
 
-export async function authenticatePostCutoverRecoveryArtifacts(input: {
-  receipt: PostCutoverRecoveryReceipt;
-  request?: ReturnType<typeof githubRequest>;
-}) {
-  const request = input.request ?? githubRequest(process.env.GITHUB_TOKEN);
-  const receipt = input.receipt;
-  assertPostCutoverRecoveryReceipt(receipt);
-  const producerWindow = await authenticateRecoveryProducer(receipt, request);
-  const terminalName = `post-cutover-recovery-terminal-${receipt.intent.sourceCommit}-${receipt.intent.scope}-${receipt.producer.runId}-${receipt.producer.runAttempt}`;
-  const terminalMatches = (await listRecoveryRunArtifacts(request, receipt.producer.runId)).filter(
+async function recoveryTerminalReference(
+  request: ReturnType<typeof githubRequest>,
+  subject: { sourceCommit: string; scope: string; candidateSha256: string },
+  producer: Producer,
+): Promise<ArtifactReference> {
+  const terminalName = `post-cutover-recovery-terminal-${subject.sourceCommit}-${subject.scope}-${producer.runId}-${producer.runAttempt}`;
+  const terminalMatches = (await listRecoveryRunArtifacts(request, producer.runId)).filter(
     (artifact) => artifact.name === terminalName,
   );
   assert.equal(terminalMatches.length, 1, "Missing/duplicate dedicated terminal artifact");
   const terminalArtifact = terminalMatches[0];
   assert.ok(terminalArtifact);
-  const terminalReference: ArtifactReference = {
-    runId: receipt.producer.runId,
-    runAttempt: receipt.producer.runAttempt,
+  return artifactReference({
+    runId: producer.runId,
+    runAttempt: producer.runAttempt,
     artifactId: integer(terminalArtifact.id),
     artifactName: terminalName,
     artifactDigest: string(terminalArtifact.digest),
-    candidateSha256: receipt.intent.candidateSha256,
-  };
+    candidateSha256: subject.candidateSha256,
+  });
+}
+
+async function readTerminalMember(
+  request: ReturnType<typeof githubRequest>,
+  reference: ArtifactReference,
+) {
+  const bytes = await request.verifyArtifact(
+    reference,
+    "post-cutover-recovery/post-cutover-recovery-receipt.json",
+  );
+  assert.ok(bytes);
+  return canonicalMember(bytes);
+}
+
+/** Use the concluded initial job of the same active recover attempt, not the active
+ * operate job as the producer of V0. Historical verification still requires success. */
+export async function authenticatePerformedRecoveryPhaseF(input: {
+  loaded: LoadedDeviceCandidate;
+  currentJob: DeviceJobObservation;
+  request: ReturnType<typeof githubRequest>;
+}) {
+  const { loaded, currentJob, request } = input;
+  const reference = await recoveryTerminalReference(
+    request,
+    {
+      sourceCommit: loaded.candidate.sourceCommit,
+      scope: loaded.candidate.scope,
+      candidateSha256: loaded.hash,
+    },
+    currentJob.producer,
+  );
+  const receipt = await readTerminalMember(request, reference);
+  assertPostCutoverRecoveryReceipt(receipt);
+  assert.equal(receipt.intent.sourceCommit, loaded.candidate.sourceCommit);
+  assert.equal(receipt.intent.scope, loaded.candidate.scope);
+  assert.equal(receipt.intent.candidateSha256, loaded.hash);
+  const phaseF = await authenticateRecoveryArtifacts(receipt, request, reference, currentJob);
+  return { receipt, phaseF };
+}
+
+export async function authenticatePostCutoverRecoveryArtifacts(input: {
+  receipt: PostCutoverRecoveryReceipt;
+  request?: ReturnType<typeof githubRequest>;
+}) {
+  return authenticateRecoveryArtifacts(
+    input.receipt,
+    input.request ?? githubRequest(process.env.GITHUB_TOKEN),
+  );
+}
+
+async function authenticateRecoveryArtifacts(
+  receipt: PostCutoverRecoveryReceipt,
+  request: ReturnType<typeof githubRequest>,
+  currentTerminal?: ArtifactReference,
+  currentJob?: DeviceJobObservation,
+): Promise<PhaseFObservation> {
+  assertPostCutoverRecoveryReceipt(receipt);
+  const producerWindow = await authenticateRecoveryProducer(receipt, request, currentJob);
+  const terminalReference =
+    currentTerminal ?? (await recoveryTerminalReference(request, receipt.intent, receipt.producer));
   const savedTerminal = object(
     await request(`/repos/${repository}/actions/artifacts/${terminalReference.artifactId}`),
   );
-  assert.equal(savedTerminal.name, terminalName);
+  assert.equal(savedTerminal.id, terminalReference.artifactId);
+  assert.equal(savedTerminal.name, terminalReference.artifactName);
   assert.equal(savedTerminal.digest, terminalReference.artifactDigest);
   assert.equal(savedTerminal.expired, false);
   const terminalLineage = object(savedTerminal.workflow_run);
@@ -2201,12 +2384,7 @@ export async function authenticatePostCutoverRecoveryArtifacts(input: {
   assert.ok(
     terminalCreated >= producerWindow.started && terminalCreated <= producerWindow.completed,
   );
-  const terminalBytes = await request.verifyArtifact(
-    terminalReference,
-    "post-cutover-recovery/post-cutover-recovery-receipt.json",
-  );
-  assert.ok(terminalBytes);
-  assert.deepEqual(canonicalMember(terminalBytes), receipt);
+  assert.deepEqual(await readTerminalMember(request, terminalReference), receipt);
   assert.ok(receipt.stateArtifact);
   const stateStatusBytes = await request.verifyArtifact(
     receipt.stateArtifact,
@@ -2269,17 +2447,18 @@ export async function authenticatePostCutoverRecoveryArtifacts(input: {
   );
   const reclaim = await member("control-released", "reclaim-checkpoint.json");
   assert.deepEqual(reclaim.reclaim, receipt.reclaim);
-  for (const phase of ["b", "f"] as const) {
-    const state = `phase-${phase}-observed` as RecoveryCheckpointState;
-    const checkpoint = await member(state, `phase-${phase}-checkpoint.json`);
-    assert.equal(checkpoint.recoveryId, receipt.intent.recoveryId);
-    assert.equal(checkpoint.phase, phase);
-    assert.equal(checkpoint.state, `phase-${phase}-provider-observed`);
-    assert.equal(checkpoint.workerVersionId, receipt.phases[phase].workerVersionId);
-    assert.equal(checkpoint.deploymentId, receipt.phases[phase].deploymentId);
-    assert.equal(checkpoint.providerVersionSha256, byState.get(state)?.providerVersionSha256);
-    assert.equal(checkpoint.providerConfigSha256, byState.get(state)?.providerConfigSha256);
-  }
+  const phaseB = await member("phase-b-observed", "phase-b-checkpoint.json");
+  assert.equal(phaseB.recoveryId, receipt.intent.recoveryId);
+  assert.equal(phaseB.phase, "b");
+  assert.equal(phaseB.state, "phase-b-provider-observed");
+  assert.equal(phaseB.workerVersionId, receipt.phases.b.workerVersionId);
+  assert.equal(phaseB.deploymentId, receipt.phases.b.deploymentId);
+  assert.equal(
+    phaseB.providerVersionSha256,
+    byState.get("phase-b-observed")?.providerVersionSha256,
+  );
+  assert.equal(phaseB.providerConfigSha256, byState.get("phase-b-observed")?.providerConfigSha256);
+  const phaseF = await readAuthenticatedPhaseFCheckpoint(receipt, request);
 
   const candidateBytes = await request.verifyArtifact(
     receipt.intent.historical.candidate,
@@ -2329,6 +2508,45 @@ export async function authenticatePostCutoverRecoveryArtifacts(input: {
   assert.equal(sha256(cleanupBytes), receipt.intent.historical.cleanupSha256);
   const cleanup = canonicalMember(cleanupBytes);
   assert.deepEqual(cleanup.body, object(receipt.intent.historicalAuthority).cleanup);
+  return phaseF;
+}
+
+/** Resolve the closed F member using the authenticated terminal receipt's exact reference. */
+export async function readAuthenticatedPhaseFCheckpoint(
+  receipt: PostCutoverRecoveryReceipt,
+  request: ReturnType<typeof githubRequest>,
+): Promise<PhaseFObservation> {
+  assertPostCutoverRecoveryReceipt(receipt);
+  const pin = receipt.checkpoints.find(({ state }) => state === "phase-f-observed");
+  assert.ok(pin?.artifact);
+  assert.equal(pin.artifact.candidateSha256, receipt.intent.candidateSha256);
+  const name = "phase-f-checkpoint.json";
+  const archive = await request.verifyArtifactMembers(pin.artifact, { [name]: 1_048_576 });
+  assert.deepEqual(archive.names, [name]);
+  const bytes = archive.members[name];
+  assert.ok(bytes);
+  const proof: unknown = canonicalMember(bytes);
+  assertPhaseFObservation(proof);
+  const {
+    intent,
+    phases: { f },
+  } = receipt;
+  assert.equal(proof.recoveryId, intent.recoveryId);
+  assert.deepEqual(proof.target, intent.target);
+  assert.equal(proof.workerName, f.workerName);
+  assert.equal(proof.workerVersionId, f.workerVersionId);
+  assert.equal(proof.deploymentId, f.deploymentId);
+  assert.equal(proof.ordinaryWranglerSha256, f.configSha256);
+  assert.equal(proof.providerVersionSha256, pin.providerVersionSha256);
+  assert.equal(proof.providerConfigSha256, pin.providerConfigSha256);
+  assert.equal(proof.recordedAt, pin.recordedAt);
+  assert.equal(proof.cli.sourceCommit, f.sourceCommit);
+  assert.equal(proof.cli.assetManifestSha256, f.assetManifestSha256);
+  assert.equal(proof.cli.configSha256, f.runtimeConfigSha256);
+  assert.equal(proof.cli.workerName, f.workerName);
+  assert.equal(proof.cli.workerVersionId, f.workerVersionId);
+  assert.equal(proof.cli.origin, f.origin);
+  return proof;
 }
 
 export async function writeRecoveryStatus(input: { directory: string; out: string }) {
