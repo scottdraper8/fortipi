@@ -240,9 +240,32 @@ export function selectionCasePrompts(_name: SelectionCase) {
       "Call fortipi_context exactly once with tool set to shell to inspect the configured workspaceId, baseRevision and both eligible local devices. Remember the exact workspaceId, baseRevision, routing and targets for the next turn. Do not call fortipi_dispatch or change any file yet.",
   };
 }
-export function selectionDispatchPrompt(name: SelectionCase, value: unknown) {
+type SelectionDispatchContext = "historical" | "staged" | "recovery";
+type SelectionAttemptExpectation = Parameters<typeof selectionAttempt>[1];
+type SelectionDispatchMode = SelectionAttemptExpectation["mode"];
+function selectionDispatchMode(
+  name: SelectionCase,
+  context: SelectionDispatchContext,
+): SelectionDispatchMode {
+  switch (name) {
+    case "preferred-a":
+      return context === "historical" ? "omitted" : "explicit";
+    case "preferred-b":
+      return "omitted";
+    case "override-a":
+    case "stale-revision":
+    case "expired-grant":
+    case "stale-executor":
+      return "explicit";
+  }
+}
+export function selectionDispatchContract(name: SelectionCase, context: SelectionDispatchContext) {
+  const mode = selectionDispatchMode(name, context);
+  return { mode, prompt: (value: unknown) => selectionDispatchPrompt(name, value, mode) };
+}
+function selectionDispatchPrompt(name: SelectionCase, value: unknown, mode: SelectionDispatchMode) {
   const dispatch = object(value),
-    explicit = name === "override-a" || name.startsWith("stale-") || name === "expired-grant";
+    explicit = mode === "explicit";
   assert.deepEqual(
     Object.keys(dispatch).sort(),
     [
@@ -1367,6 +1390,32 @@ export async function sendSelectionTurn(
   row.state = "known";
   await journal.save();
   return { receipt, row };
+}
+export async function sendSelectionDispatch(
+  journal: SelectionJournal,
+  client: Parameters<typeof sendSelectionTurn>[1],
+  input: {
+    name: SelectionCase;
+    context: SelectionDispatchContext;
+    expected: Omit<SelectionAttemptExpectation, "mode">;
+    clientCredential: CredentialRef;
+    progress: (step: SelectionSetupStep) => void;
+  },
+) {
+  const { name, context, clientCredential, progress } = input,
+    contract = selectionDispatchContract(name, context),
+    expected = { ...input.expected, mode: contract.mode };
+  const prompt = contract.prompt({
+    tool: "shell",
+    capabilities: ["shell"],
+    workspaceId: expected.workspaceId,
+    baseRevision: expected.baseRevision,
+    ...(contract.mode === "explicit" ? { target: expected.selected } : {}),
+    arguments: { command: selectionCaseCommand(name) },
+  });
+  progress("dispatch-turn");
+  const sent = await sendSelectionTurn(journal, client, name, "dispatch", prompt, clientCredential);
+  return { sent, prompt, expected };
 }
 export async function cleanupSelectionResources(input: {
   ownership: SelectionOwnership;
@@ -3394,11 +3443,8 @@ export async function operateSelection(input: {
     }
     const pair = peers as [NativePeer, NativePeer];
     await setSetupStage("exercise-routing");
-    async function perform(
-      name: SelectionCase,
-      configuration: Configuration,
-      forceExplicit = false,
-    ) {
+    const dispatchContext = recovery ? "recovery" : staged ? "staged" : "historical";
+    async function perform(name: SelectionCase, configuration: Configuration) {
       const proof = await runCase({
         journal,
         installed: state.installed,
@@ -3408,7 +3454,7 @@ export async function operateSelection(input: {
         configuration,
         writer,
         progress: (step) => markSetupProgress("exercise-routing", name, step),
-        forceExplicit,
+        dispatchContext,
       });
       cases.push(proof);
       workspace = proof.after;
@@ -3434,7 +3480,7 @@ export async function operateSelection(input: {
         );
       }
     }
-    await perform("preferred-a", a.configuration, Boolean(recovery || staged));
+    await perform("preferred-a", a.configuration);
     markSetupProgress("exercise-routing", "preferred-a", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     markSetupProgress("exercise-routing", "preferred-a", "snapshot-peers");
@@ -5030,7 +5076,7 @@ async function runCase(input: {
   configuration: Configuration;
   writer: FortiPiClient;
   progress: (step: SelectionSetupStep) => void;
-  forceExplicit?: boolean;
+  dispatchContext: SelectionDispatchContext;
 }): Promise<SelectionCaseProof> {
   const {
       journal,
@@ -5041,7 +5087,7 @@ async function runCase(input: {
       configuration,
       writer,
       progress,
-      forceExplicit = false,
+      dispatchContext,
     } = input,
     body = journal.ownership.body;
   const { client, exporter, expiry, role } = await caseClient(journal, installed, name, progress);
@@ -5232,24 +5278,31 @@ async function runCase(input: {
       }
     }
     assert.ok(peers.some((peer) => canonicalJson(peer.target) === canonicalJson(selected)));
-    const dispatchArguments = {
-        tool: "shell",
-        capabilities: ["shell"],
+    const {
+      sent,
+      prompt: dispatchPrompt,
+      expected,
+    } = await sendSelectionDispatch(journal, client, {
+      name,
+      context: dispatchContext,
+      expected: {
         workspaceId: before.binding.workspaceId,
         baseRevision: before.binding.revision,
-        ...(stale || name === "override-a" || forceExplicit ? { target: selected } : {}),
-        arguments: { command: selectionCaseCommand(name) },
+        targets: peers.map((p) => p.target),
+        ranked: configuration.routing.targetIds,
+        selected,
+        ...(stale
+          ? {
+              refusal:
+                name === "stale-revision"
+                  ? "Workspace base changed"
+                  : "No currently eligible configured target accepts these tool arguments",
+            }
+          : {}),
       },
-      dispatchPrompt = selectionDispatchPrompt(name, dispatchArguments);
-    progress("dispatch-turn");
-    const sent = await sendSelectionTurn(
-      journal,
-      client,
-      name,
-      "dispatch",
-      dispatchPrompt,
-      role.credential,
-    );
+      clientCredential: role.credential,
+      progress,
+    });
     const admission = sent.receipt;
     let job: Job | undefined, receipt: CommitReceipt | undefined, approvedArguments: unknown;
     if (!stale) {
@@ -5419,22 +5472,6 @@ async function runCase(input: {
     );
     if (inspectAdmission)
       assert.equal(transcript.messages[0]?.messageId, inspectAdmission.messageId);
-    const expected: Parameters<typeof selectionAttempt>[1] = {
-      workspaceId: before.binding.workspaceId,
-      baseRevision: before.binding.revision,
-      targets: peers.map((p) => p.target),
-      ranked: configuration.routing.targetIds,
-      selected,
-      mode: stale || name === "override-a" || forceExplicit ? "explicit" : "omitted",
-      ...(stale
-        ? {
-            refusal:
-              name === "stale-revision"
-                ? ("Workspace base changed" as const)
-                : ("No currently eligible configured target accepts these tool arguments" as const),
-          }
-        : {}),
-    };
     const calls = selectionAttempt(transcript, expected);
     const admitted = await until(
       async () =>

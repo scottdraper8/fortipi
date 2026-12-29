@@ -11,9 +11,15 @@ import type {
   Configuration,
   CredentialMint,
   DurableEvent,
+  MessageSubmit,
   WorkspaceOperationLease,
 } from "../../../packages/fortipi-contract/dist/index.js";
 import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
+import {
+  type SelectionCall,
+  type SelectionTranscript,
+  selectionAttempt,
+} from "../../../tests/clients/live-selection-tools.ts";
 import { CoordinatorHttpFailure, RoleContext } from "../../../tests/clients/roles.ts";
 import type { Installed } from "../../../tests/distribution/install.ts";
 import type { TargetDescriptor } from "../../deploy-smoke.ts";
@@ -34,10 +40,11 @@ import {
   selectionApprovalBoundary,
   selectionCaseCommand,
   selectionCasePrompts,
-  selectionDispatchPrompt,
+  selectionDispatchContract,
   selectionObservedJobId,
   selectionSetupFailure,
   selectionTarget,
+  sendSelectionDispatch,
   sendSelectionTurn,
   settleOwnedStage,
   withPersistedSelectionCleanupIntent,
@@ -261,7 +268,7 @@ test("selection entrypoint initializes routing action constants before execution
 test("selection prompts split discovery from one exact dispatch", () => {
   const target = { kind: "executor", executorId: "executor-a", generation: 1 } as const;
   assert.throws(() =>
-    selectionDispatchPrompt("preferred-a", {
+    selectionDispatchContract("preferred-a", "historical").prompt({
       tool: "shell",
       workspaceId: "workspace",
       baseRevision: "revision",
@@ -287,7 +294,7 @@ test("selection prompts split discovery from one exact dispatch", () => {
         ...(explicit ? { target } : {}),
         arguments: { command: selectionCaseCommand(name) },
       },
-      prompt = selectionDispatchPrompt(name, dispatch);
+      prompt = selectionDispatchContract(name, "historical").prompt(dispatch);
     assert.match(inspect, /fortipi_context exactly once/);
     assert.match(inspect, /Do not call fortipi_dispatch/);
     assert.match(prompt, /Do not call fortipi_context again/);
@@ -297,6 +304,154 @@ test("selection prompts split discovery from one exact dispatch", () => {
     else assert.match(prompt, /Wait for the human decision and task completion/);
     assert.ok(inspect.indexOf("fortipi_context") >= 0);
     assert.ok(prompt.indexOf("fortipi_dispatch") >= 0);
+  }
+});
+
+test("dispatch admission and proof use the same strict routing mode", async (t) => {
+  const a = { kind: "executor", executorId: "selection-a", generation: 1 } as const,
+    b = { ...a, executorId: "selection-b" },
+    targets = [a, b],
+    workspace = { workspaceId: "workspace", baseRevision: "revision" };
+  for (const [context, name, ranked, selected, target] of [
+    ["historical", "preferred-a", ["selection-a", "selection-b"], a, undefined],
+    ["staged", "preferred-a", ["selection-b", "selection-a"], a, a],
+    ["recovery", "preferred-a", ["selection-b", "selection-a"], a, a],
+    ["staged", "preferred-b", ["selection-b", "selection-a"], b, undefined],
+    ["recovery", "preferred-b", ["selection-b", "selection-a"], b, undefined],
+  ] as const) {
+    await t.test(`${context} ${name}`, async () => {
+      const owned = await ownership();
+      declaredA(owned);
+      owned.body.agentId = "agent";
+      owned.body.conversations[name] = "conversation";
+      const roles = new RoleContext("https://fortipi.example.workers.dev", admin);
+      roles.call = (async ({
+        operationId,
+        body,
+      }: {
+        operationId: string;
+        body: CredentialMint;
+      }) => {
+        assert.equal(operationId, "mintCredential");
+        return {
+          state: "issued",
+          role: "client",
+          expiresAt: body.expiresAt,
+          token: "synthetic-routing-role",
+          credential: { credentialId: body.requestId, generation: 1, grantVersion: 1 },
+        };
+      }) as RoleContext["call"];
+      const persisted: SelectionOwnership[] = [];
+      const journal = new SelectionJournal(owned, roles, admin, async (saved) => {
+        persisted.push(saved);
+      });
+      const role = await journal.mint(`${name}-client`, writerMint(owned));
+      const requests: { conversationId: string; body: MessageSubmit }[] = [];
+      const client = {
+        conversations: {
+          send: async (conversationId: string, body: MessageSubmit) => {
+            requests.push({ conversationId, body });
+            assert.equal(persisted.at(-1)?.body.admissions[0]?.state, "unknown");
+            assert.deepEqual(persisted.at(-1)?.body.admissions[0]?.input, body);
+            return {
+              operationId: "admission",
+              messageId: "message",
+              taskId: "task",
+              revision: "revision",
+              eventSeq: 1,
+            };
+          },
+        },
+      };
+      const input = {
+        name,
+        context,
+        expected: { ...workspace, ranked: [...ranked], selected, targets },
+        clientCredential: role.credential,
+        progress() {},
+      };
+      const { expected } = await sendSelectionDispatch(journal, client, input);
+      assert.deepEqual(expected, { ...input.expected, mode: target ? "explicit" : "omitted" });
+      assert.equal(requests[0]?.conversationId, "conversation");
+      const encoded = requests[0]?.body.content.match(/these exact arguments: (\{.*\})\. /)?.[1];
+      assert.ok(encoded);
+      const dispatch = JSON.parse(encoded);
+      const withoutTarget = {
+        ...workspace,
+        tool: "shell",
+        capabilities: ["shell"],
+        arguments: { command: `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt` },
+      };
+      assert.deepEqual(dispatch, { ...withoutTarget, ...(target ? { target } : {}) });
+      const wrongPresence = target ? withoutTarget : { ...withoutTarget, target: selected };
+      assert.throws(() => selectionDispatchContract(name, context).prompt(wrongPresence), {
+        code: "ERR_ASSERTION",
+      });
+
+      const observedContext = {
+        routing: { kind: "prefer-local", targetIds: [...ranked] },
+        argumentContracts: { "native-shell": "An object containing command: string" },
+        targets: targets.map((target) => ({
+          target,
+          platform: "linux",
+          argumentFormat: "native-shell",
+          capabilities: ["shell"],
+        })),
+        workspaces: [
+          { ...workspace, bindingVersion: 1, configured: true, provider: "computer", targets },
+        ],
+      };
+      const callResult = (content: string) => ({
+        result: {
+          isError: false,
+          content: [{ type: "text" as const, text: content }],
+          diagnostics: [],
+        },
+        resultSha256: sha256(content),
+        resultTimestamp: 1,
+        byTaskId: 1,
+        resultTaskId: 1,
+      });
+      const inspect: SelectionCall = {
+        ...callResult(JSON.stringify(observedContext)),
+        name: "fortipi_context",
+        callId: "inspect",
+        entryId: 1,
+        resultEntryId: 2,
+        arguments: { tool: "shell", capabilities: ["shell"] },
+      };
+      const attempt: SelectionCall = {
+        ...callResult("completed"),
+        name: "fortipi_dispatch",
+        callId: "dispatch",
+        entryId: 3,
+        resultEntryId: 4,
+        arguments: dispatch,
+      };
+      const transcript: SelectionTranscript = {
+        agentId: "agent",
+        conversationId: "conversation",
+        through: 1,
+        piEntryThrough: 4,
+        messages: [],
+        calls: [inspect, attempt],
+        jobs: [{}],
+        tasks: [],
+      };
+      assert.deepEqual(selectionAttempt(transcript, expected).arguments, dispatch);
+      assert.throws(() =>
+        selectionAttempt(transcript, { ...expected, ranked: [...ranked].reverse() }),
+      );
+      attempt.arguments = wrongPresence;
+      assert.throws(() => selectionAttempt(transcript, expected));
+
+      await assert.rejects(sendSelectionDispatch(journal, client, input), /cannot be replaced/);
+      assert.equal(requests.length, 1);
+      assert.deepEqual(
+        persisted.at(-1)?.body.admissions.map(({ turn, state }) => ({ turn, state })),
+        [{ turn: "dispatch", state: "known" }],
+      );
+    });
   }
 });
 
