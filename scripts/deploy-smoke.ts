@@ -1238,28 +1238,36 @@ export async function retainEvidence(
   assertDeployment(deployment);
   assert.equal(deployment.candidateSha256, loaded.hash);
   freshness(deployment.checkedAt, 0.25);
-  if (recovery)
-    await validateRecoveryRetention({
-      candidate: loaded.candidate,
-      candidateSha256: loaded.hash,
-      kind,
-      child,
-      claimsDirectory,
-      deployment,
-      originalCliPath: cliPath,
-      ...recovery,
-      request: githubRequest(process.env.GITHUB_TOKEN),
-    });
-  else assertObservedDeployment(child.deployments, deployment);
+  const retainedRecovery = recovery
+    ? await validateRecoveryRetention({
+        candidate: loaded.candidate,
+        candidateSha256: loaded.hash,
+        kind,
+        child,
+        claimsDirectory,
+        deployment,
+        originalCliPath: cliPath,
+        ...recovery,
+        request: githubRequest(process.env.GITHUB_TOKEN),
+      })
+    : undefined;
+  if (!recovery) assertObservedDeployment(child.deployments, deployment);
   const devices = devicesPath
     ? await (async () => {
         const helpers = await import("./live-device-evidence.ts");
         const { currentDeviceJobContext } = await import("./device-phase-artifacts.ts");
+        const context = currentDeviceJobContext();
+        assert.equal(context.operation === "verify", kind === "independent");
         const result = await helpers.authenticateDeviceEvidence({
           loaded,
-          context: currentDeviceJobContext(),
+          context,
           deployment,
+          ...(recovery ? { proofsPath: recovery.proofsPath } : {}),
         });
+        if (result.originalLiveReference) {
+          assert.ok(retainedRecovery && kind === "independent");
+          assert.deepEqual(retainedRecovery.evidence, result.originalLiveReference);
+        }
         const bytes = await regularBytes(devicesPath, 1_048_576);
         assert.equal(bytes.toString("utf8"), `${canonicalJson(result.devices)}\n`);
         const row = child.claims.find((claim) => claim.id === "cloud-local-portability");
@@ -1288,10 +1296,15 @@ export async function retainEvidence(
   });
   await cp(deploymentPath, resolve(out, "deployment.json"));
   await cp(cliPath, resolve(out, "deployment.cli.json"));
-  if (recovery) {
-    await cp(recovery.currentReceiptPath, resolve(out, "deployment.provider-version.json"));
-    await cp(recovery.factsPath, resolve(out, "recovery-link.json"));
-  }
+  const retainRecovery = async (directory: string) => {
+    if (!recovery || !retainedRecovery) return;
+    await cp(recovery.currentReceiptPath, resolve(directory, "deployment.provider-version.json"));
+    await writeFile(resolve(directory, "recovery-link.json"), retainedRecovery.bytes, {
+      flag: "wx",
+      mode: 0o600,
+    });
+  };
+  await retainRecovery(out);
   if (devices)
     await devices.helpers.retainDevicePhaseBytes(resolve(out, "device-phases"), devices.result);
   const initialPhase = devices?.result.phases.find((phase) => phase.metadata.phase === "initial");
@@ -1346,13 +1359,7 @@ export async function retainEvidence(
   await mkdir(readinessOut, { mode: 0o700 });
   await cp(deploymentPath, resolve(readinessOut, "deployment.json"));
   await cp(cliPath, resolve(readinessOut, "deployment.cli.json"));
-  if (recovery) {
-    await cp(
-      recovery.currentReceiptPath,
-      resolve(readinessOut, "deployment.provider-version.json"),
-    );
-    await cp(recovery.factsPath, resolve(readinessOut, "recovery-link.json"));
-  }
+  await retainRecovery(readinessOut);
   const files = await inventory(readinessOut);
   const record = files.find((f) => f.path === "deployment.json");
   assert.ok(record);

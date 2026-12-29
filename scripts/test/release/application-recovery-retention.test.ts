@@ -189,6 +189,7 @@ async function fixture(t: TestContext, mode: "perform" | "verify-existing") {
   const factsPath = resolve(root, "recovery-facts.json");
   const proofsPath = resolve(root, "proofs.json");
   let failedProducer = false;
+  let duringDownload: (() => Promise<void>) | undefined;
   let downloads = 0;
   let originalDirectory: string | undefined;
   if (mode === "verify-existing") {
@@ -227,7 +228,7 @@ async function fixture(t: TestContext, mode: "perform" | "verify-existing") {
       proofs: [{ artifact: reference, directory: originalDirectory }],
     });
     const now = Date.now();
-    const server = await httpFixture((request, response) => {
+    const server = await httpFixture(async (request, response) => {
       assert.equal(request.method, "GET");
       assert.equal(request.headers.authorization, undefined);
       const url = request.url ?? "";
@@ -238,6 +239,7 @@ async function fixture(t: TestContext, mode: "perform" | "verify-existing") {
       }
       if (url === "/original.zip") {
         downloads++;
+        await duringDownload?.();
         response.end(archive.bytes);
         return;
       }
@@ -316,6 +318,9 @@ async function fixture(t: TestContext, mode: "perform" | "verify-existing") {
         request: githubRequest(undefined, server.transport),
       },
       facts: linked,
+      duringDownload: (action: () => Promise<void>) => {
+        duringDownload = action;
+      },
       points,
       root,
       originalDirectory,
@@ -357,7 +362,9 @@ test("perform retention links child V0 to provider V1 without rewriting original
   const f = await fixture(t, "perform");
   const before = await inventory(f.root);
   const originalCli = await regularBytes(f.input.originalCliPath);
-  await validateRecoveryRetention(f.input);
+  const validated = await validateRecoveryRetention(f.input);
+  assert.deepEqual(validated.bytes, await regularBytes(f.input.factsPath));
+  assert.equal(validated.evidence, undefined);
   await assert.rejects(validateRecoveryRetention({ ...f.input, kind: "independent" }));
   assert.deepEqual(f.input.child.deployments, [deployment(1)]);
   assert.equal(f.input.deployment.workerVersionId, deployment(2).workerVersionId);
@@ -402,6 +409,26 @@ test("verify-existing authenticates original live ZIP644 while validating child6
     object(await readJson(f.input.originalCliPath)).workerVersionId,
     deployment(1).workerVersionId,
   );
+});
+
+test("validation returns the paired original facts bytes and authenticated ref even if the facts path changes during ZIP authentication", async (t) => {
+  const f = await fixture(t, "verify-existing");
+  assert.ok("evidence" in f.facts && f.duringDownload);
+  const original = await regularBytes(f.input.factsPath);
+  const evidence = f.facts.evidence;
+  const substituted = {
+    ...f.facts,
+    evidence: { ...evidence, artifactId: evidence.artifactId + 1 },
+  };
+  f.duringDownload(async () => {
+    await write(f.input.factsPath, substituted);
+  });
+  const validated = await validateRecoveryRetention(f.input);
+  assert.equal(f.downloads(), 1);
+  assert.deepEqual(validated.bytes, original);
+  assert.deepEqual(validated.evidence, evidence);
+  assert.deepEqual(await readJson(f.input.factsPath), substituted);
+  await assert.rejects(validateRecoveryRetention(f.input));
 });
 
 test("unlinked V1, changed proof digest and checkpoint drift cannot qualify either retention mode", async (t) => {

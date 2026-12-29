@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { readArtifactZip } from "../../artifact-zip.ts";
 import { repository } from "../../build-workspaces.ts";
 import {
+  authenticateHistoricalOperateArtifact,
   authorizeCurrentDeviceJob,
   authorizeSelectionRecoveryJob,
   type CurrentDeviceJobContext,
@@ -19,16 +20,20 @@ import {
   readDeviceOwnershipArtifact,
   readDevicePhaseArtifact,
   readHistoricalSelectionOwnershipArtifacts,
+  readSelectionCleanupArtifact,
   readSelectionOwnershipArtifacts,
 } from "../../device-phase-artifacts.ts";
 import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
+import { authenticateOriginalLiveArchive } from "../../original-live-rollout.ts";
 import {
   type ArtifactReference,
   canonicalJson,
   type DeploymentIdentity,
   type FileRecord,
+  type GateReceipt,
   git,
   githubRequest,
+  inventory,
   REPOSITORY,
   REPOSITORY_ID,
   remoteHash,
@@ -36,6 +41,7 @@ import {
   verifyProducer,
 } from "../../verify-release-gates.ts";
 import { candidate, directoryArchive, httpFixture, temporary } from "./fixtures.ts";
+import { fixtureIntent, fixtureTerminalReceipt } from "./recovery-receipt-fixture.ts";
 
 // Real HTTP, ZIP and Git-source guards; all Actions/provider identities and
 // public records are synthetic. This is not actual GHA/device/provider proof.
@@ -44,6 +50,7 @@ const jobNames = {
   a: "live-device-a",
   b: "live-device-b",
   cleanup: "live-device-cleanup",
+  operate: "operate",
   "selection-recovery": "selection-cleanup-recovery",
 } as const;
 const names = {
@@ -205,6 +212,37 @@ async function fixture(
     runId: 81,
     runAttempt: 1,
   };
+  const originalProducer = { ...producer, runId: 72, runAttempt: 2 };
+  const originalStart = {
+    initial: 120_000,
+    a: 110_000,
+    b: 100_000,
+    cleanup: 90_000,
+    operate: 80_000,
+  };
+  const originalJob = (name: keyof typeof originalStart) => ({
+    id: 11 + Object.keys(originalStart).indexOf(name),
+    name: jobNames[name],
+    run_id: originalProducer.runId,
+    head_sha: c.sourceCommit,
+    status: "completed",
+    conclusion: "success",
+    started_at: wireTime(now - originalStart[name]),
+    completed_at: wireTime(now - originalStart[name] + 5_000),
+    runner_id: 71,
+    runner_name: "GitHub-hosted-original",
+    labels: ["ubuntu-24.04"],
+  });
+  const originalTime = (name: keyof typeof originalStart) =>
+    wireTime(now - originalStart[name] + 3_000);
+  const originals = new Map<
+    number,
+    {
+      reference: ArtifactReference;
+      bytes: Buffer;
+      phase: keyof typeof originalStart;
+    }
+  >();
   const deployment: DeploymentIdentity = {
     schemaVersion: 1,
     candidateSha256: hash,
@@ -331,7 +369,10 @@ async function fixture(
     reads = 0,
     selected = 0,
     apiCalls = 0,
-    artifactLookups = 0;
+    artifactLookups = 0,
+    originalReads = 0,
+    originalReadsAtFault = 0;
+  const afterOriginalRead = () => originalReads > originalReadsAtFault;
   let historical = false;
   let activeJob = ownershipOnly ? "live-device-cleanup" : "operate";
   const context: CurrentDeviceJobContext = {
@@ -376,6 +417,20 @@ async function fixture(
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(value));
     };
+    const originalId = /\/actions\/artifacts\/(\d+)(?:\/zip)?$|^\/original-(\d+)\.zip$/.exec(path);
+    const original = originals.get(Number(originalId?.[1] ?? originalId?.[2]));
+    if (original && path.endsWith("/zip")) {
+      res.writeHead(302, {
+        location: `https://fixture.blob.core.windows.net/original-${original.reference.artifactId}.zip`,
+      });
+      res.end();
+      return;
+    }
+    if (original && path.startsWith("/original-")) {
+      originalReads++;
+      res.end(fault === "original-zip-drift" ? archive.bytes : original.bytes);
+      return;
+    }
     if (path.endsWith("/zip")) {
       const cipher = path.includes("/39/");
       res.writeHead(302, {
@@ -428,13 +483,40 @@ async function fixture(
             : producer.workflowPath,
         state: "active",
       });
+    if (path.includes(`/actions/runs/${originalProducer.runId}`)) {
+      if (path.includes("/jobs?")) {
+        assert.ok(path.includes(`/attempts/${originalProducer.runAttempt}/jobs?`));
+        const jobs = ["initial", "a", "b", "cleanup", "operate"].map((name) => {
+          const observed = originalJob(name as keyof typeof originalStart);
+          return fault === `original-${name}-job`
+            ? { ...observed, conclusion: "skipped" }
+            : observed;
+        });
+        return send({ total_count: jobs.length, jobs });
+      }
+      return send({
+        id: originalProducer.runId,
+        run_attempt: originalProducer.runAttempt + Number(fault === "original-attempt"),
+        workflow_id: originalProducer.workflowId,
+        head_sha: c.sourceCommit,
+        head_branch: "main",
+        event: "workflow_dispatch",
+        path: originalProducer.workflowPath,
+        status: "completed",
+        conclusion: "success",
+        repository: { id: REPOSITORY_ID },
+        head_repository: { id: REPOSITORY_ID },
+        run_started_at: wireTime(now - 121_000),
+        updated_at: wireTime(now - 70_000),
+      });
+    }
     if (path.includes("/jobs?"))
       return send({
         total_count: 2 + prior.length,
         jobs: [
           ...priorJobs(),
           {
-            id: 91,
+            id: fault === "current-job-after-original" && afterOriginalRead() ? 92 : 91,
             name: fault === "job-name" ? "foreign-job" : jobNames[phase],
             run_id: 81,
             head_sha: c.sourceCommit,
@@ -472,6 +554,31 @@ async function fixture(
       });
     if (path.includes("/actions/artifacts/")) {
       artifactLookups++;
+      if (original) {
+        const { reference, phase, bytes } = original;
+        const wrongWindow = phase === "cleanup" ? "operate" : "cleanup";
+        return send({
+          id: reference.artifactId,
+          name: reference.artifactName,
+          digest: reference.artifactDigest,
+          expired: false,
+          size_in_bytes: bytes.length,
+          created_at: originalTime(fault === "original-window" ? wrongWindow : phase),
+          expires_at: wireTime(
+            fault === "original-expired" ||
+              (fault === "original-expired-after-zip" && afterOriginalRead())
+              ? now - 1
+              : now + 60_000,
+          ),
+          workflow_run: {
+            id: originalProducer.runId,
+            repository_id: REPOSITORY_ID,
+            head_repository_id: REPOSITORY_ID,
+            head_sha: c.sourceCommit,
+            head_branch: "main",
+          },
+        });
+      }
       if (fault === "missing-artifact") {
         res.statusCode = 404;
         res.end();
@@ -484,7 +591,11 @@ async function fixture(
           : [initialReference, aReference, bReference, primary].find(
               (ref) => ref.artifactId === selectedId,
             );
-      assert.ok(chosen);
+      if (!chosen) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
       const previousIndex = [40, 41, 42].indexOf(selectedId);
       const previous = !cipher && selectedId !== primary.artifactId;
       return send({
@@ -505,7 +616,12 @@ async function fixture(
                     : 3500
                   : 2000),
         ),
-        expires_at: wireTime(fault === "expires-after-zip" && reads > 0 ? now - 1 : now + 60000),
+        expires_at: wireTime(
+          (fault === "expires-after-zip" && reads > 0) ||
+            (fault === "current-expired-after-original" && afterOriginalRead())
+            ? now - 1
+            : now + 60000,
+        ),
         workflow_run: {
           id: 81,
           repository_id: REPOSITORY_ID,
@@ -589,15 +705,35 @@ async function fixture(
     request,
     context,
     producer,
+    originalProducer,
+    originalJob,
+    originalTime,
+    productionRequest: () => githubRequest(undefined, server.transport),
+    async addOriginal(prefix: string, phase: keyof typeof originalStart, directory: string) {
+      const zip = await directoryArchive(directory);
+      t.after(zip.close);
+      const id = 1000 + originals.size;
+      const { runId, runAttempt } = originalProducer;
+      const reference = {
+        ...ref(id, prefix),
+        runId,
+        runAttempt,
+        artifactName: `${prefix}-${c.sourceCommit}-${c.scope}-${runId}-${runAttempt}`,
+        artifactDigest: `sha256:${sha256(zip.bytes)}`,
+      };
+      originals.set(id, { reference, bytes: zip.bytes, phase });
+      return reference;
+    },
     metadata,
     ownershipJournal,
     ownershipInput: { loaded: input.loaded, reference: primary, context },
     selectionInput: { loaded: input.loaded, ownership: primary, custody: custodyRef, context },
     expectedPayloads,
     cipherBytes,
-    counts: () => ({ reads, selected, apiCalls, artifactLookups }),
+    counts: () => ({ reads, selected, apiCalls, artifactLookups, originalReads }),
     fault: (value: string) => {
       fault = value;
+      originalReadsAtFault = originalReads;
     },
     activeJob: (name: string) => {
       activeJob = name;
@@ -620,8 +756,8 @@ async function fixture(
       archive = await directoryArchive(directory);
       primary.artifactDigest = `sha256:${sha256(archive.bytes)}`;
     },
-    async replacePayload(bytes: Buffer) {
-      const file = metadata.files[0];
+    async replacePayload(bytes: Buffer, path = metadata.files[0]?.path) {
+      const file = metadata.files.find((entry) => entry.path === path);
       assert.ok(file);
       await writeFile(resolve(directory, file.path), bytes);
       Object.assign(file, wireRecord(file.path, bytes));
@@ -633,6 +769,263 @@ async function fixture(
     },
   };
 }
+
+const encoded = (value: unknown) => Buffer.from(`${canonicalJson(value)}\n`);
+
+test("recovered verify admits initial metadata for A only after reading the exact performed initial ZIP", async (t) => {
+  const f = await fixture(t, "initial");
+  f.context.job = "a";
+  f.context.operation = "verify";
+  f.activeJob("live-device-a");
+  f.input.mode = "verify-existing";
+  const { loaded, deployment } = f.input;
+  const operator = JSON.parse(
+    await readFile(
+      resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+      "utf8",
+    ),
+  );
+  Object.assign(operator.deployment, { name: deployment.workerName, origin: deployment.origin });
+  const target = {
+    schemaVersion: 1 as const,
+    backend: "free" as const,
+    accountBindingSha256: deployment.accountBindingSha256,
+    operator,
+  };
+  const intent = await fixtureIntent(loaded.candidate, target, loaded.hash, f.originalProducer);
+  const workerVersionId = "44444444-4444-4444-8444-444444444444";
+  const before = {
+    ...deployment,
+    workerVersionId,
+    deploymentId: "55555555-5555-4555-8555-555555555555",
+    versions: [{ versionId: workerVersionId, percentage: 100 }],
+    checkedAt: f.originalTime("initial"),
+  };
+  const recovery = fixtureTerminalReceipt(intent, before, {
+    binding: sha256("binding"),
+    ordinaryWranglerSha256: before.configSha256,
+    providerConfigSha256: sha256("provider config"),
+    providerVersionSha256: sha256("provider version"),
+  });
+  const originalDirectory = await temporary("fortipi-performed-initial-");
+  t.after(() => rm(originalDirectory, { recursive: true, force: true }));
+  const historicalInitial = async (
+    metadata: DevicePhaseMetadata,
+    deployment: DeploymentIdentity,
+  ) => {
+    const files = await Promise.all(
+      names.initial.map(async (path) => {
+        const bytes = encoded(path === "deployment.json" ? deployment : { record: path });
+        await writeFile(resolve(originalDirectory, path), bytes, { mode: 0o644 });
+        return { path, size: bytes.length, sha256: sha256(bytes), mode: 0o600 };
+      }),
+    );
+    await writeFile(
+      resolve(originalDirectory, "device-initial.json"),
+      encoded({ ...metadata, files }),
+    );
+    return f.addOriginal("deployment-initial", "initial", originalDirectory);
+  };
+  const originalMetadata = {
+    ...f.metadata,
+    producer: f.originalProducer,
+    jobId: f.originalJob("initial").id,
+    deployment: before,
+    checkedAt: before.checkedAt,
+    recovery,
+  };
+  delete originalMetadata.cutover;
+  const reference = await historicalInitial(originalMetadata, before);
+  const seed = (initial: ArtifactReference, deployment: DeploymentIdentity) =>
+    encoded({ schemaVersion: 1, history: { initial: { deployment }, references: { initial } } });
+  await f.rewrite((metadata) => {
+    metadata.mode = "verify-existing";
+    metadata.recovery = recovery;
+    delete metadata.cutover;
+  });
+  await f.replacePayload(seed(reference, before), "seed.json");
+  await f.replacePayload(encoded({ history: { recovery } }), "selection.json");
+  const read = () => readDevicePhaseArtifact(f.input, f.productionRequest());
+  const actual = await read();
+  assert.deepEqual(actual.metadata.producer, f.producer);
+  assert.deepEqual(actual.metadata.recovery, recovery);
+  assert.equal(actual.metadata.deployment.workerVersionId, deployment.workerVersionId);
+  assert.equal(f.counts().originalReads, 2, "Both production ZIP checks read the original archive");
+  for (const [name, changed] of [
+    ["non-attested", seed({ ...reference, artifactId: 12345 }, before)],
+    ["attempt", seed({ ...reference, runAttempt: 1 }, before)],
+    ["verify run", seed(f.input.reference, before)],
+    [
+      "verify artifact ID",
+      seed({ ...reference, artifactId: f.input.reference.artifactId }, before),
+    ],
+    [
+      "other verify ZIP digest",
+      seed({ ...reference, artifactDigest: f.input.reference.artifactDigest }, before),
+    ],
+    [
+      "other hash",
+      seed({ ...reference, artifactDigest: `sha256:${sha256("another ZIP")}` }, before),
+    ],
+    ["different config", seed(reference, { ...before, configSha256: sha256("decorated") })],
+    [
+      "different observation",
+      seed(reference, { ...before, checkedAt: f.originalJob("initial").started_at }),
+    ],
+  ] as const) {
+    await f.replacePayload(changed, "seed.json");
+    await assert.rejects(read(), /Device phase evidence unavailable/, name);
+  }
+  const differentReceipt = { ...recovery, producerJobId: recovery.producerJobId + 1 };
+  for (const [metadata, payload] of [
+    [{ ...originalMetadata, recovery: differentReceipt }, before],
+    [{ ...originalMetadata, mode: "verify-existing" as const }, before],
+    [originalMetadata, deployment],
+  ] as const) {
+    const substitute = await historicalInitial(metadata, payload);
+    await f.replacePayload(seed(substitute, before), "seed.json");
+    const count = f.counts().originalReads;
+    await assert.rejects(read(), /Device phase evidence unavailable/);
+    assert.equal(f.counts().originalReads, count + 2);
+  }
+  // Even agreeing receipts cannot name a job other than the attested producer job.
+  const wrongJob = await historicalInitial(
+    { ...originalMetadata, recovery: differentReceipt },
+    before,
+  );
+  await f.rewrite((meta) => {
+    meta.recovery = differentReceipt;
+  });
+  await f.replacePayload(encoded({ history: { recovery: differentReceipt } }), "selection.json");
+  await f.replacePayload(seed(wrongJob, before), "seed.json");
+  const readsBeforeWrongJob = f.counts().originalReads;
+  await assert.rejects(read(), /Device phase evidence unavailable/);
+  assert.equal(f.counts().originalReads, readsBeforeWrongJob + 2);
+  await f.rewrite((meta) => {
+    meta.recovery = recovery;
+  });
+  await f.replacePayload(encoded({ history: { recovery } }), "selection.json");
+  await f.replacePayload(seed(reference, before), "seed.json");
+  for (const fault of [
+    "original-zip-drift",
+    "current-job-after-original",
+    "current-expired-after-original",
+  ]) {
+    f.fault(fault);
+    const count = f.counts().originalReads;
+    await assert.rejects(read(), /Device phase evidence unavailable/, fault);
+    assert.ok(f.counts().originalReads > count, `${fault} must reach the original ZIP`);
+  }
+});
+
+test("historical operate requires the actual live ZIP and exact operate job, not another successful job", async (t) => {
+  const f = await fixture(t);
+  const directory = await temporary("fortipi-historical-operate-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(resolve(directory, "result.json"), encoded({ outcome: "pass" }), { mode: 0o644 });
+  const files = await inventory(directory);
+  const [result] = files;
+  assert.ok(result);
+  const { loaded, deployment } = f.input;
+  const gate: GateReceipt = {
+    schemaVersion: 1,
+    kind: "live",
+    sourceCommit: loaded.candidate.sourceCommit,
+    candidateSha256: loaded.hash,
+    scope: loaded.candidate.scope,
+    producer: f.originalProducer,
+    checkedAt: f.originalTime("operate"),
+    claims: [{ id: "historical-result", outcome: "pass", result }],
+    platforms: [],
+    deployments: [deployment],
+    files,
+  };
+  await writeFile(resolve(directory, "gate.json"), encoded(gate), { mode: 0o644 });
+  const reference = await f.addOriginal("live", "operate", directory);
+  const originalFiles = await inventory(directory);
+  const proof = { artifact: reference, directory, receipt: gate };
+  const request = f.productionRequest();
+  const readArchive = () =>
+    authenticateOriginalLiveArchive({
+      candidate: loaded.candidate,
+      candidateSha256: loaded.hash,
+      proof,
+      request,
+    });
+  const readJob = () =>
+    authenticateHistoricalOperateArtifact({ loaded, producer: gate.producer, reference }, request);
+  await readArchive();
+  assert.equal(f.counts().originalReads, 1);
+  const actual = await readJob();
+  assert.deepEqual(actual.producer, f.originalProducer);
+  assert.equal(actual.job.id, f.originalJob("operate").id);
+  f.fault("original-window");
+  await readArchive(); // The ZIP is inside the attempt and cleanup job, but not operate.
+  await assert.rejects(readJob(), /outside exact device job window/);
+  for (const [fault, error] of [
+    ["original-attempt", /Superseded device attempt/],
+    ["original-operate-job", /'skipped'/],
+    ["original-expired", /Device artifact expired/],
+  ] as const) {
+    f.fault(fault);
+    await assert.rejects(readJob(), error, fault);
+  }
+  f.fault("original-zip-drift");
+  await assert.rejects(readArchive(), /archive digest mismatch/);
+  assert.deepEqual(await inventory(directory), originalFiles);
+});
+
+test("historical selection cleanup admits the exact cleanup ZIP and rejects attempt, job, window and expiry drift", async (t) => {
+  const f = await fixture(t);
+  const directory = await temporary("fortipi-historical-selection-cleanup-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { loaded } = f.input;
+  const value = {
+    schemaVersion: 1,
+    sourceCommit: loaded.candidate.sourceCommit,
+    candidateSha256: loaded.hash,
+    scope: loaded.candidate.scope,
+    producer: f.originalProducer,
+    jobId: f.originalJob("cleanup").id,
+    checkedAt: f.originalTime("cleanup"),
+    ownership: f.selectionInput.ownership,
+    custody: f.selectionInput.custody,
+    body: { state: "complete" },
+  };
+  const member = resolve(directory, "selection-cleanup.json");
+  await writeFile(member, encoded(value));
+  const reference = await f.addOriginal("selection-cleanup", "cleanup", directory);
+  const read = (ref = reference) =>
+    readSelectionCleanupArtifact(
+      { loaded, context: { historical: f.originalProducer }, reference: ref },
+      f.productionRequest(),
+    );
+  assert.deepEqual(await read(), value);
+  assert.equal(f.counts().originalReads, 2);
+  for (const fault of [
+    "original-attempt",
+    "original-cleanup-job",
+    "original-window",
+    "original-expired",
+  ]) {
+    f.fault(fault);
+    const before = f.counts().originalReads;
+    await assert.rejects(read(), /unavailable/, fault);
+    assert.equal(f.counts().originalReads, before, `${fault} must reject before archive download`);
+  }
+  for (const fault of ["original-zip-drift", "original-expired-after-zip"]) {
+    f.fault(fault);
+    const before = f.counts().originalReads;
+    await assert.rejects(read(), /unavailable/, fault);
+    assert.ok(f.counts().originalReads > before, `${fault} must reject after archive download`);
+  }
+  f.fault("");
+  await writeFile(member, encoded({ ...value, jobId: f.originalJob("operate").id }));
+  await assert.rejects(
+    read(await f.addOriginal("selection-cleanup", "cleanup", directory)),
+    /unavailable/,
+  );
+});
 
 test("completed initial/A/B/cleanup records authenticate current jobs and immutable exact member bytes; historical run must complete", async (t) => {
   for (const phase of ["initial", "a", "b", "cleanup"] as const) {

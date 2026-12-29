@@ -4,10 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { repository } from "./build-workspaces.ts";
 import { assertCutoverReceipt, type CutoverReceipt } from "./live-infrastructure-identity.ts";
-import type {
-  PostCutoverRecoveryDraft,
-  PostCutoverRecoveryReceipt,
-} from "./post-cutover-deploy-recovery.ts";
+import type { PostCutoverRecoveryReceipt } from "./post-cutover-deploy-recovery.ts";
 import { assertPostCutoverRecoveryControl } from "./post-cutover-recovery-evidence.ts";
 import {
   type ArtifactReference,
@@ -87,7 +84,7 @@ export interface DevicePhaseMetadata {
   bReference?: ArtifactReference;
   custody?: { reference: ArtifactReference; record: FileRecord };
   cutover?: CutoverReceipt;
-  recovery?: PostCutoverRecoveryDraft | PostCutoverRecoveryReceipt;
+  recovery?: PostCutoverRecoveryReceipt;
 }
 export interface DevicePhaseReadInput {
   loaded: LoadedDeviceCandidate;
@@ -759,6 +756,32 @@ async function savedArtifact(
   assert.ok(expires > Date.now(), "Device artifact expired");
   return { created, expires };
 }
+/** Original live archives must come from operate, not merely any successful job. */
+export async function authenticateHistoricalOperateArtifact(
+  input: {
+    loaded: LoadedDeviceCandidate;
+    reference: ArtifactReference;
+    producer: Producer;
+  },
+  request: GitHubRequest,
+): Promise<DeviceJobObservation> {
+  const { loaded, reference: ref, producer } = immutable(input);
+  loadedCandidate(loaded);
+  assert.deepEqual(producer, {
+    ...(await source(loaded, request)),
+    workflowPath,
+    runId: ref.runId,
+    runAttempt: ref.runAttempt,
+  });
+  await run(loaded, request, producer, "completed");
+  const selected = await job(request, producer, jobs.operate, "completed");
+  const { sourceCommit, ...publicJob } = selected;
+  assert.equal(sourceCommit, loaded.candidate.sourceCommit);
+  const observed = { producer, job: publicJob, checkedAt: new Date().toISOString() };
+  await savedArtifact(loaded, ref, request, observed, "live", 1_500_000_000);
+  return immutable(observed);
+}
+
 async function completed(
   bound: DevicePhaseReadInput,
   request: GitHubRequest,
@@ -957,8 +980,9 @@ function metadata(
         scope: bound.loaded.candidate.scope,
         workerName: string(bound.deployment.workerName),
         backend: bound.deployment.backend,
-        runId: integer(object(value.producer).runId),
-        maximumRunAttempt: integer(object(value.producer).runAttempt),
+        ...(bound.mode === "perform"
+          ? { runId: observed.producer.runId, maximumRunAttempt: observed.producer.runAttempt }
+          : {}),
         terminal: true,
       });
       assert.equal(value.cutover, undefined);
@@ -1067,27 +1091,25 @@ export async function readDevicePhaseArtifact(
     const bounds = Object.fromEntries(
       [name, ...selectedPhaseFiles(bound)].map((path) => [path, maximum]),
     );
-    const wire = await savedArtifact(
-      bound.loaded,
-      bound.reference,
-      request,
-      observed,
-      artifactPrefix[bound.phase],
-      Object.keys(bounds).length * maximum + 65_536,
-    );
+    const checkArchive = () =>
+      savedArtifact(
+        bound.loaded,
+        bound.reference,
+        request,
+        observed,
+        artifactPrefix[bound.phase],
+        Object.keys(bounds).length * maximum + 65_536,
+      );
+    const wire = await checkArchive();
+    const refresh = async () => {
+      await recheck(bound, observed, request);
+      await checkArchive();
+      assert.ok(wire.expires > Date.now());
+      freshness(string(observed.job.completedAt), 6);
+    };
     const members = await memberSet(bound.reference, bounds, name, request);
-    // Authority is refreshed after all ZIP awaits BEFORE any phase JSON parsing.
-    await recheck(bound, observed, request);
-    await savedArtifact(
-      bound.loaded,
-      bound.reference,
-      request,
-      observed,
-      artifactPrefix[bound.phase],
-      Object.keys(bounds).length * maximum + 65_536,
-    );
-    assert.ok(wire.expires > Date.now());
-    freshness(string(observed.job.completedAt), 6);
+    // Refresh authority after downloading the ZIP, before parsing phase JSON.
+    await refresh();
     const metaBytes = members[name];
     assert.ok(metaBytes);
     const parsed = metadata(canonical(metaBytes, maximum), bound, observed);
@@ -1102,6 +1124,66 @@ export async function readDevicePhaseArtifact(
         base64: bytes.toString("base64"),
         data: canonical(bytes, maximum),
       };
+    }
+    if (parsed.recovery && bound.mode === "verify-existing") {
+      const recovery = parsed.recovery;
+      assert.notEqual(recovery.producer.runId, observed.producer.runId);
+      assert.notEqual(recovery.producerJobId, observed.job.id);
+      for (const key of ["workflowPath", "workflowId", "workflowSha256"] as const)
+        assert.equal(recovery.producer[key], observed.producer[key]);
+      const history = object(object(payloads["seed.json"]?.data).history);
+      const historical = object(history.references).initial as ArtifactReference;
+      reference(historical, bound.loaded.hash);
+      assert.equal(
+        historical.artifactName,
+        artifactName(artifactPrefix.initial, bound.loaded, historical),
+      );
+      assert.equal(historical.runId, recovery.producer.runId);
+      assert.equal(historical.runAttempt, recovery.producer.runAttempt);
+      assert.notEqual(historical.artifactId, bound.reference.artifactId);
+      assert.notEqual(historical.artifactDigest, bound.reference.artifactDigest);
+      const v0 = object(history.initial).deployment;
+      assertDeployment(v0);
+      assert.equal(deviceTargetIdentitySha256(recovery.phases.f), deviceTargetIdentitySha256(v0));
+      assert.notEqual(v0.workerVersionId, parsed.deployment.workerVersionId);
+      assert.notEqual(v0.deploymentId, parsed.deployment.deploymentId);
+      assert.deepEqual(object(object(payloads["selection.json"]?.data).history).recovery, recovery);
+      assert.ok(parsed.custody, "Independent initial custody reference required");
+
+      const original = await readDevicePhaseArtifact(
+        {
+          loaded: bound.loaded,
+          phase: "initial",
+          mode: "perform",
+          reference: historical,
+          context: { mode: "historical" },
+          deployment: v0,
+          expectedLinks: {},
+        },
+        request,
+      );
+      assert.deepEqual(original.reference, historical);
+      assert.deepEqual(original.metadata.recovery, recovery);
+      assert.deepEqual(original.job.producer, recovery.producer);
+      assert.equal(original.job.job.id, recovery.producerJobId);
+      assert.deepEqual(original.metadata.deployment, v0);
+      assert.deepEqual(original.payloads["deployment.json"]?.data, v0);
+      assert.ok(
+        original.job.job.completedAt &&
+          time(original.job.job.completedAt) <= time(observed.job.startedAt),
+        "Original initial job must precede verification",
+      );
+
+      const { sourceCommit, ...currentJob } = await job(
+        request,
+        observed.producer,
+        jobs[bound.phase],
+        "completed",
+      );
+      assert.equal(sourceCommit, bound.loaded.candidate.sourceCommit);
+      assert.deepEqual(currentJob, observed.job);
+      await refresh();
+      freshness(parsed.checkedAt, 6);
     }
     return immutable({
       reference: bound.reference,
@@ -1381,7 +1463,7 @@ export async function readSelectionOwnershipArtifacts(
 export async function readSelectionCleanupArtifact(
   input: {
     loaded: LoadedDeviceCandidate;
-    context: CurrentDeviceJobContext;
+    context: CurrentDeviceJobContext | { historical: Producer };
     reference: ArtifactReference;
   },
   request: DevicePhaseRequest,
@@ -1390,30 +1472,45 @@ export async function readSelectionCleanupArtifact(
     const bound = immutable(input);
     closed(bound, ["loaded", "context", "reference"]);
     loadedCandidate(bound.loaded);
-    assert.equal(bound.context.job, "operate");
-    const current = await authorizeCurrentDeviceJob(bound, request);
     reference(bound.reference, bound.loaded.hash);
-    assert.equal(bound.reference.runId, bound.context.runId);
-    assert.ok(bound.reference.runAttempt <= bound.context.runAttempt);
-    const cleanupProducer: Producer = {
-      ...current.producer,
-      runAttempt: bound.reference.runAttempt,
-    };
-    if (cleanupProducer.runAttempt !== current.producer.runAttempt)
-      await observedRun(
-        request,
-        cleanupProducer,
-        bound.loaded.candidate.sourceCommit,
+    let current: DeviceJobObservation | undefined;
+    let cleanupProducer: Producer;
+    if ("historical" in bound.context) {
+      closed(bound.context, ["historical"]);
+      cleanupProducer = {
+        ...(await source(bound.loaded, request)),
         workflowPath,
-        "completed",
-        ["success", "failure", "cancelled"],
-        true,
-        false,
+        runId: bound.reference.runId,
+        runAttempt: bound.reference.runAttempt,
+      };
+      assert.deepEqual(cleanupProducer, bound.context.historical);
+      await run(bound.loaded, request, cleanupProducer, "completed");
+    } else {
+      assert.equal(bound.context.job, "operate");
+      current = await authorizeCurrentDeviceJob(
+        { loaded: bound.loaded, context: bound.context },
+        request,
       );
+      assert.equal(bound.reference.runId, bound.context.runId);
+      assert.ok(bound.reference.runAttempt <= bound.context.runAttempt);
+      cleanupProducer = { ...current.producer, runAttempt: bound.reference.runAttempt };
+      if (cleanupProducer.runAttempt !== current.producer.runAttempt)
+        await observedRun(
+          request,
+          cleanupProducer,
+          bound.loaded.candidate.sourceCommit,
+          workflowPath,
+          "completed",
+          ["success", "failure", "cancelled"],
+          true,
+          false,
+        );
+    }
     const selected = await job(request, cleanupProducer, jobs.cleanup, "completed");
     const { sourceCommit: _source, ...publicJob } = selected;
     assert.equal(selected.sourceCommit, bound.loaded.candidate.sourceCommit);
-    assert.ok(selected.completedAt && time(selected.completedAt) <= time(current.job.startedAt));
+    assert.ok(selected.completedAt);
+    if (current) assert.ok(time(selected.completedAt) <= time(current.job.startedAt));
     const observed = {
       producer: cleanupProducer,
       job: publicJob,
@@ -1435,7 +1532,8 @@ export async function readSelectionCleanupArtifact(
     );
     await privilegedCheckout(bound.loaded.candidate);
     await trustedMain(bound.loaded.candidate, request);
-    await run(bound.loaded, request, current.producer, "in_progress");
+    if (current) await run(bound.loaded, request, current.producer, "in_progress");
+    else await run(bound.loaded, request, cleanupProducer, "completed");
     await savedArtifact(
       bound.loaded,
       bound.reference,
@@ -1463,7 +1561,7 @@ export async function readSelectionCleanupArtifact(
     assert.equal(value.sourceCommit, bound.loaded.candidate.sourceCommit);
     assert.equal(value.candidateSha256, bound.loaded.hash);
     assert.equal(value.scope, bound.loaded.candidate.scope);
-    assert.deepEqual(value.producer, current.producer);
+    assert.deepEqual(value.producer, current?.producer ?? cleanupProducer);
     assert.equal(value.jobId, selected.id);
     assert.ok(
       time(value.checkedAt) >= time(selected.startedAt) &&
