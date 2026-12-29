@@ -1,0 +1,803 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import {
+  type NpmLockDiscoveryScope,
+  type NpmOfflineReifyScope,
+  type ReviewedNpmArchive,
+  withRegistryNpmTree,
+} from "../../registry-npm-lock.ts";
+
+type Command = Parameters<NpmLockDiscoveryScope["runLockOnly"]>[0];
+
+function confinedExec(
+  cwd: string,
+  exec: string,
+  args: readonly string[],
+  {
+    env = { HOME: cwd, PATH: cwd, LANG: "C" },
+    port,
+    writable = [],
+    readable = [],
+    input,
+  }: {
+    env?: Command["env"];
+    port?: number;
+    writable?: readonly string[];
+    readable?: readonly string[];
+    input?: Uint8Array;
+  } = {},
+): Promise<Buffer> {
+  const paths = (filter: string, values: readonly string[]) =>
+    values.map((path) => `(${filter} ${JSON.stringify(path)})`).join(" ");
+  const ancestors = new Set<string>();
+  for (const start of [cwd, exec, ...readable]) {
+    for (let path = dirname(start); path !== "/"; path = dirname(path)) ancestors.add(path);
+  }
+  const profile = [
+    "(version 1)",
+    "(allow default)",
+    "(deny network*)",
+    "(deny mach-lookup)",
+    "(deny process-fork)",
+    "(deny process-exec)",
+    `(allow process-exec ${paths("literal", [exec])})`,
+    "(deny file-read*)",
+    `(allow file-read* ${paths("subpath", ["/System", "/usr/lib", "/usr/share", ...readable])})`,
+    `(allow file-read* ${paths("literal", ["/", cwd, exec, "/dev/null", "/dev/random", "/dev/urandom"])})`,
+    `(allow file-read-metadata ${paths("literal", [...ancestors])})`,
+    '(deny file-read* (regex #"/(\\.npmrc|npmrc)$"))',
+    "(deny file-write*)",
+    ...(writable.length ? [`(allow file-write* ${paths("subpath", writable)})`] : []),
+    ...(port === undefined ? [] : [`(allow network-outbound (remote tcp "localhost:${port}"))`]),
+  ].join("\n");
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, exec, ...args], {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let failed = false;
+    let size = 0;
+    const chunks: Buffer[] = [];
+    const abort = () => {
+      failed = true;
+      child.kill("SIGKILL");
+    };
+    const timer = setTimeout(abort, 15_000);
+    child.on("error", () => {
+      failed = true;
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 16 * 1024 * 1024) abort();
+      else chunks.push(chunk);
+    });
+    child.stdin.on("error", abort);
+    child.stdin.end(input);
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (failed || code !== 0) reject(new Error(`confined child failed (${code ?? signal})`));
+      else resolve(Buffer.concat(chunks, size));
+    });
+  });
+}
+
+async function archive(parent: string, id: string, manifest: object, bundle?: object) {
+  const dir = join(parent, id);
+  const pkg = join(dir, "package");
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, "package.json"), JSON.stringify(manifest));
+  if (bundle) {
+    const bundled = join(pkg, "node_modules/fixture-inside");
+    await mkdir(bundled, { recursive: true });
+    await writeFile(join(bundled, "package.json"), JSON.stringify(bundle));
+    await writeFile(join(pkg, "fixture-bin"), "#!/bin/sh\nprintf fixture\n", { mode: 0o755 });
+  }
+  const tarball = join(dir, "archive.tgz");
+  await confinedExec(dir, "/usr/bin/bsdtar", ["-czf", tarball, "package"], {
+    readable: [dir],
+    writable: [dir],
+  });
+  return readFile(tarball);
+}
+
+function reviewed(
+  name: string,
+  version: string,
+  locator: string,
+  bytes: Buffer,
+): ReviewedNpmArchive {
+  return {
+    name,
+    version,
+    locator,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+  };
+}
+
+async function start(server: Server): Promise<number> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return (server.address() as AddressInfo).port;
+}
+
+async function stop(server: Server): Promise<void> {
+  if (!server.listening) return;
+  const closed = once(server, "close");
+  server.close();
+  server.closeAllConnections();
+  await closed;
+}
+
+async function absent(path: string) {
+  await assert.rejects(lstat(path), { code: "ENOENT" });
+}
+
+const readObservation = `
+const fs = require('node:fs');
+const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+const fd = fs.openSync(process.argv[1], flags);
+try {
+  const before = fs.fstatSync(fd);
+  if (!before.isFile() || before.nlink !== 1 || before.size > 16 * 1024 * 1024) throw new Error();
+  const bytes = Buffer.alloc(before.size);
+  for (let offset = 0; offset < bytes.length;) {
+    const n = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+    if (n === 0) throw new Error();
+    offset += n;
+  }
+  if (fs.readSync(fd, Buffer.alloc(1), 0, 1, bytes.length) !== 0) throw new Error();
+  process.stdout.write(bytes);
+} finally {
+  fs.closeSync(fd);
+}
+`;
+
+const cacheAccess = `
+const [npm, cache, locator, mode] = process.argv.slice(1);
+const requireNpm = require('node:module').createRequire(npm);
+const cacache = requireNpm('cacache');
+const pipeline = require('node:stream/promises').pipeline;
+const key = 'fixture:' + locator;
+const access = async () => {
+  if (mode === 'put') {
+    await pipeline(process.stdin, cacache.put.stream(cache, key, { algorithms: ['sha512'] }));
+  } else {
+    const entry = await cacache.get.info(cache, key);
+    if (!entry || !/^sha512-/.test(entry.integrity) || entry.size > Number(mode)) throw new Error();
+    // npm reifies by content digest. Read that actual content via the exact locator's index.
+    await pipeline(cacache.get.stream.byDigest(cache, entry.integrity), process.stdout);
+  }
+};
+access().catch(() => { process.exitCode = 1; });
+`;
+
+const fetchArchive = `
+const request = require('node:http').get(process.argv[1], { agent: false }, (response) => {
+  if (response.statusCode !== 200) {
+    process.exitCode = 1;
+    response.destroy();
+    return;
+  }
+  let size = 0;
+  response.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > Math.min(1024 * 1024, Number(process.argv[2]))) {
+      process.exitCode = 1;
+      response.destroy();
+    } else process.stdout.write(chunk);
+  });
+  response.on('error', () => { process.exitCode = 1; });
+});
+request.on('error', () => { process.exitCode = 1; });
+`;
+
+const probeFilePolicy = `
+const { readFileSync, writeFileSync, renameSync, symlinkSync, unlinkSync, mkdirSync, rmdirSync } = require('node:fs');
+const { join, dirname } = require('node:path');
+const assert = require('node:assert/strict');
+const [mode, checkoutFile, witness, stage] = process.argv.slice(1);
+const denied = (fn) => assert.throws(fn, (error) => ['EPERM', 'EACCES'].includes(error.code));
+denied(() => readFileSync(checkoutFile));
+denied(() => writeFileSync(checkoutFile, 'witness'));
+if (mode === 'fetch') {
+  denied(() => writeFileSync(witness, 'witness'));
+  denied(() => writeFileSync(join(process.cwd(), 'fetch-output'), 'witness'));
+  denied(() => mkdirSync(join(process.cwd(), 'fetch-dir')));
+  denied(() => writeFileSync(join(stage, 'fetch-output'), 'witness'));
+} else if (mode === 'discovery') {
+  denied(() => writeFileSync(witness, 'witness'));
+  denied(() => writeFileSync(join(dirname(process.cwd()), 'outside-project'), 'witness'));
+} else {
+  assert.equal(mode, 'offline');
+  const install = join(process.cwd(), 'node_modules');
+  const cache = join(dirname(process.cwd()), 'cache');
+  const tmp = process.env.TMPDIR;
+  mkdirSync(install);
+  for (const dir of [install, cache, tmp]) writeFileSync(join(dir, 'allowed'), 'witness');
+  const replacement = join(tmp, 'replacement');
+  for (const name of ['package.json', 'package-lock.json']) {
+    const bytes = readFileSync(name);
+    writeFileSync(replacement, bytes);
+    denied(() => writeFileSync(name, bytes));
+    denied(() => renameSync(replacement, name));
+    denied(() => unlinkSync(name));
+    const alias = join(tmp, 'alias');
+    symlinkSync(join(process.cwd(), name), alias);
+    denied(() => writeFileSync(alias, bytes));
+    unlinkSync(alias);
+    assert.deepEqual(readFileSync(name), bytes);
+  }
+  denied(() => writeFileSync(join(process.cwd(), 'extra'), 'witness'));
+  denied(() => writeFileSync(join(process.env.HOME, 'extra'), 'witness'));
+  denied(() => renameSync(process.cwd(), join(tmp, 'project')));
+  denied(() => renameSync(install, join(process.cwd(), 'relocated-install')));
+  for (const dir of [install, cache, tmp]) unlinkSync(join(dir, 'allowed'));
+  unlinkSync(replacement);
+  rmdirSync(install);
+}
+`;
+
+const probe = `
+const socket = require('node:net').connect(Number(process.argv[1]), '127.0.0.1');
+socket.once('connect', () => socket.end());
+socket.once('error', (error) => { process.exitCode = ['EPERM', 'EACCES'].includes(error.code) ? 71 : 72; });
+`;
+
+test("stock npm discovery and ci under distinct physical registry scopes", {
+  skip:
+    process.platform !== "darwin" && "fixture requires macOS sandbox-exec; no unconfined fallback",
+}, async (t) => {
+  assert.equal(process.versions.node, "26.15.1");
+  const node = await realpath(process.execPath);
+  const npmHome = join(dirname(node), "../lib/node_modules/npm");
+  const npm = join(npmHome, "bin/npm-cli.js");
+  const base = await mkdtemp(join(await realpath(tmpdir()), "test-registry-npm-lock-"));
+  const scratchParent = join(base, "scratch");
+  const checkout = join(base, "checkout");
+  const requests: string[] = [];
+  const checkoutFile = join(checkout, "checkout-witness");
+  const witness = join(base, "controller-witness");
+  const root = {
+    name: "@fixture/root",
+    version: "1.0.0",
+    dependencies: { "fixture-leaf": "^1.0.0", "fixture-inside": "1.0.0" },
+    bundleDependencies: ["fixture-inside"],
+    optionalDependencies: { "fixture-optional": "1.0.0" },
+    scripts: { postinstall: "printf ran > lifecycle-marker" },
+    bin: { "fixture-bin": "fixture-bin" },
+  };
+  const inside = { name: "fixture-inside", version: "1.0.0" };
+  const leaf = { name: "fixture-leaf", version: "1.0.0" };
+  const newer = { ...leaf, version: "1.1.0" };
+  const optional = { name: "fixture-optional", version: "1.0.0", os: ["linux"] };
+  const tarballs = new Map<string, Buffer>();
+  const packuments = new Map<string, object>();
+  const server = createServer((request, response) => {
+    const path = decodeURIComponent(request.url ?? "");
+    requests.push(path);
+    const bytes = tarballs.get(path);
+    const packument = packuments.get(path);
+    if (request.method !== "GET" || (!bytes && !packument)) response.writeHead(404).end();
+    else if (bytes)
+      response.writeHead(200, { "Content-Type": "application/octet-stream" }).end(bytes);
+    else
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify(packument));
+  });
+  const sockets = new Map<Socket, Promise<void>>();
+  server.on("connection", (socket) => {
+    sockets.set(
+      socket,
+      new Promise((closed) => {
+        socket.once("close", () => {
+          sockets.delete(socket);
+          closed();
+        });
+      }),
+    );
+  });
+  const excluded = createServer((_request, response) => response.end());
+  try {
+    await mkdir(scratchParent);
+    await mkdir(checkout);
+    await writeFile(witness, "witness");
+    await writeFile(checkoutFile, "witness");
+    const port = await start(server);
+    const excludedPort = await start(excluded);
+    const registry = `http://127.0.0.1:${port}/`;
+    async function registryExec(
+      cwd: string,
+      argv: readonly string[],
+      scope: Parameters<typeof confinedExec>[3] = {},
+    ) {
+      try {
+        return await confinedExec(cwd, node, argv, { ...scope, port });
+      } finally {
+        const closing = [...sockets];
+        for (const [socket] of closing) socket.destroy();
+        await Promise.all(closing.map(([, closed]) => closed));
+      }
+    }
+    const connect = (target: number, allowed?: number) =>
+      confinedExec(
+        base,
+        node,
+        ["-e", probe, String(target)],
+        allowed === undefined ? {} : { port: allowed },
+      );
+    // Both endpoints are reachable under their own scope; a refusal must be a sandbox denial.
+    await connect(port, port);
+    await connect(excludedPort, excludedPort);
+    await assert.rejects(connect(excludedPort, port), /\(71\)/);
+    await assert.rejects(connect(port), /\(71\)/);
+    const npmVersion = await confinedExec(
+      base,
+      node,
+      [npm, "--version", "--logs-max=0", "--loglevel=silent"],
+      { readable: [npmHome] },
+    );
+    assert.equal(npmVersion.toString().trim(), "11.21.3");
+
+    const rootBytes = await archive(base, "root", root, inside);
+    const leafBytes = await archive(base, "leaf", leaf);
+    const newerBytes = await archive(base, "newer", newer);
+    const optionalBytes = await archive(base, "optional", optional);
+    function registerArchive(
+      identity: { name: string; version: string },
+      path: string,
+      bytes: Buffer,
+    ) {
+      tarballs.set(`/${path}`, bytes);
+      return reviewed(identity.name, identity.version, registry + path, bytes);
+    }
+    const owner = registerArchive(root, "objects/root-original.tgz", rootBytes);
+    const approvedLeaf = registerArchive(leaf, "objects/leaf-original.tgz", leafBytes);
+    const unreviewedLeaf = registerArchive(newer, "objects/leaf-newer.tgz", newerBytes);
+    const rebound = registerArchive(leaf, "objects/leaf-rebound.tgz", leafBytes);
+    const optionalArchive = registerArchive(optional, "objects/optional.tgz", optionalBytes);
+    const packument = (name: string, manifests: object[], facts: ReviewedNpmArchive[]) => ({
+      name,
+      "dist-tags": { latest: facts.at(-1)?.version },
+      versions: Object.fromEntries(
+        facts.map((fact, index) => [
+          fact.version,
+          {
+            ...manifests[index],
+            dist: { tarball: fact.locator, integrity: fact.integrity },
+          },
+        ]),
+      ),
+    });
+    packuments.set(`/${root.name}`, packument(root.name, [root], [owner]));
+    packuments.set(`/${optional.name}`, packument(optional.name, [optional], [optionalArchive]));
+    const leafMetadata = (facts: ReviewedNpmArchive[]) =>
+      packuments.set(`/${leaf.name}`, packument(leaf.name, [leaf, newer], facts));
+    const input = {
+      checkout,
+      scratchParent,
+      registry,
+      roots: { [root.name]: root.version },
+      archives: [owner, approvedLeaf, optionalArchive],
+      bundles: [{ owner, path: "node_modules/fixture-inside", version: inside.version }],
+    };
+
+    async function runFixtureCi({ cwd, args, env }: Command, probeScopes = false) {
+      const count = requests.length;
+      const phase = dirname(cwd);
+      const scope = {
+        env,
+        readable: [npmHome, phase],
+        writable: [join(cwd, "node_modules"), join(phase, "cache"), join(phase, "tmp")],
+      };
+      if (probeScopes) {
+        await confinedExec(
+          cwd,
+          node,
+          ["-e", probeFilePolicy, "offline", checkoutFile, witness],
+          scope,
+        );
+        await assert.rejects(confinedExec(cwd, node, ["-e", probe, String(port)], scope), /\(71\)/);
+      }
+      try {
+        await confinedExec(cwd, node, [npm, ...args], scope);
+      } finally {
+        assert.equal(requests.length, count);
+      }
+    }
+
+    type Fault =
+      | "wrong"
+      | "empty"
+      | "wrong-locator"
+      | "missing-optional"
+      | "rewrite-lock"
+      | "symlink-lock"
+      | "oversize-lock"
+      | "replace-project"
+      | "changed-stage"
+      | "symlink-stage";
+    function ports(fault?: Fault, probeScopes = false) {
+      const observations: {
+        archives: string[];
+        seeds: number;
+        cacheReads: string[];
+        ci: number;
+        lock: Buffer;
+      } = { archives: [], seeds: 0, cacheReads: [], ci: 0, lock: Buffer.alloc(0) };
+      let stage: string;
+      const discovery: NpmLockDiscoveryScope = {
+        async runLockOnly({ cwd, args, env }) {
+          const phase = dirname(cwd);
+          const scope = {
+            env,
+            readable: [npmHome, phase],
+            writable: [cwd, join(phase, "cache"), join(phase, "tmp")],
+          };
+          if (probeScopes)
+            await registryExec(
+              cwd,
+              ["-e", probeFilePolicy, "discovery", checkoutFile, witness],
+              scope,
+            );
+          await registryExec(cwd, [npm, ...args], scope);
+          stage = join(dirname(phase), "stage");
+          const lock = join(cwd, "package-lock.json");
+          // Leave malformed discovery output for the controller's own descriptor checks.
+          if (fault === "symlink-lock") {
+            const target = join(cwd, "lock-copy");
+            await rename(lock, target);
+            await symlink(target, lock);
+            return;
+          }
+          if (fault === "oversize-lock") {
+            await truncate(lock, 16 * 1024 * 1024 + 1);
+            return;
+          }
+          const observe = (file: string) =>
+            confinedExec(cwd, node, ["-e", readObservation, file], { readable: [cwd] });
+          observations.lock = await observe(lock);
+          const manifest = await observe(join(cwd, "package.json"));
+          assert.deepEqual(JSON.parse(manifest.toString("utf8")), {
+            private: true,
+            dependencies: { [root.name]: root.version },
+          });
+          await absent(join(cwd, "node_modules"));
+          if (fault === "replace-project") {
+            await rename(cwd, `${cwd}-original`);
+            await mkdir(cwd, { mode: 0o700 });
+            await writeFile(lock, observations.lock);
+            await writeFile(join(cwd, "package.json"), manifest);
+          }
+        },
+        async readArchive(locator, maxBytes) {
+          if (probeScopes && observations.archives.length === 0)
+            await registryExec(base, [
+              "-e",
+              probeFilePolicy,
+              "fetch",
+              checkoutFile,
+              witness,
+              stage,
+            ]);
+          if (observations.archives.length === 1) {
+            const first = join(stage, "0");
+            if (fault === "changed-stage") await writeFile(first, "not an admitted archive");
+            if (fault === "symlink-stage") {
+              await rename(first, `${first}-original`);
+              await symlink(`${first}-original`, first);
+            }
+          }
+          observations.archives.push(locator);
+          return await registryExec(base, ["-e", fetchArchive, locator, String(maxBytes)]);
+        },
+      };
+      const offline: NpmOfflineReifyScope = {
+        async seedVerifiedArchive(cache, { locator, bytes }) {
+          if (observations.seeds++ === 0) assert.deepEqual(await readdir(cache), []);
+          if (
+            fault === "empty" ||
+            (fault === "missing-optional" && locator === optionalArchive.locator)
+          )
+            return;
+          const content = join(cache, "_cacache");
+          const key =
+            fault === "wrong-locator" && locator === approvedLeaf.locator
+              ? rebound.locator
+              : locator;
+          await confinedExec(cache, node, ["-e", cacheAccess, npm, content, key, "put"], {
+            readable: [npmHome, cache],
+            writable: [content],
+            input: fault === "wrong" && locator === optionalArchive.locator ? newerBytes : bytes,
+          });
+        },
+        async readCachedArchive(cache, { locator }, maxBytes) {
+          assert.equal(observations.seeds, input.archives.length);
+          observations.cacheReads.push(locator);
+          return await confinedExec(
+            cache,
+            node,
+            ["-e", cacheAccess, npm, join(cache, "_cacache"), locator, String(maxBytes)],
+            { readable: [npmHome, cache] },
+          );
+        },
+        async runOfflineCi({ cwd, args, env }) {
+          observations.ci++;
+          const actual = await confinedExec(
+            cwd,
+            node,
+            ["-e", readObservation, join(cwd, "package-lock.json")],
+            { readable: [cwd] },
+          );
+          assert.deepEqual(actual, observations.lock);
+          await runFixtureCi({ cwd, args, env }, probeScopes);
+          // Not a sandbox check: simulate a broken port that rewrites the same bytes after exit.
+          if (fault === "rewrite-lock")
+            await writeFile(join(cwd, "package-lock.json"), observations.lock);
+        },
+      };
+      return { discovery, offline, observations };
+    }
+
+    async function refuses(
+      expected: string,
+      args: typeof input,
+      mode?: Parameters<typeof ports>[0],
+    ) {
+      const { discovery, offline, observations } = ports(mode);
+      await assert.rejects(
+        withRegistryNpmTree(args, discovery, offline, async () => {
+          assert.fail("refused tree reached the inspector");
+        }),
+        { message: expected },
+      );
+      assert.deepEqual(await readdir(scratchParent), []);
+      return observations;
+    }
+
+    await t.test(
+      "the unfiltered packument can select a newer unreviewed transitive version",
+      async () => {
+        leafMetadata([approvedLeaf, unreviewedLeaf]);
+        const observed = await refuses("npm_lock_selection_unreviewed", input);
+        assert.equal(
+          JSON.parse(observed.lock.toString()).packages["node_modules/fixture-leaf"].version,
+          "1.1.0",
+        );
+        assert.ok(requests.includes(`/${leaf.name}`));
+        assert.deepEqual([observed.archives.length, observed.seeds, observed.ci], [0, 0, 0]);
+      },
+    );
+
+    await t.test(
+      "exact reviewed roots and outside-checkout scratch are required before npm",
+      async () => {
+        assert.equal(
+          (
+            await refuses("npm_reviewed_roots_invalid", {
+              ...input,
+              roots: { [root.name]: "^1.0.0" },
+            })
+          ).lock.length,
+          0,
+        );
+        assert.equal(
+          (await refuses("npm_scratch_inside_checkout", { ...input, scratchParent: checkout })).lock
+            .length,
+          0,
+        );
+      },
+    );
+
+    await t.test(
+      "same archive bytes at a different original locator are not interchangeable",
+      async () => {
+        leafMetadata([rebound]);
+        const observed = await refuses("npm_lock_locator_mismatch", input);
+        assert.equal(
+          JSON.parse(observed.lock.toString()).packages["node_modules/fixture-leaf"].resolved,
+          rebound.locator,
+        );
+        assert.deepEqual([observed.archives.length, observed.seeds, observed.ci], [0, 0, 0]);
+      },
+    );
+
+    await t.test(
+      "lock integrity and both independently read archive digests must match",
+      async () => {
+        leafMetadata([{ ...approvedLeaf, integrity: unreviewedLeaf.integrity }]);
+        const lockMismatch = await refuses("npm_lock_integrity_mismatch", input);
+        assert.deepEqual(
+          [lockMismatch.archives.length, lockMismatch.seeds, lockMismatch.ci],
+          [0, 0, 0],
+        );
+        leafMetadata([approvedLeaf]);
+        tarballs.set("/objects/leaf-original.tgz", newerBytes);
+        try {
+          const shaMismatch = await refuses("npm_archive_sha256_mismatch", input);
+          assert.ok(shaMismatch.archives.includes(approvedLeaf.locator));
+          assert.deepEqual([shaMismatch.seeds, shaMismatch.ci], [0, 0]);
+          const sriMismatch = await refuses("npm_archive_integrity_mismatch", {
+            ...input,
+            archives: [owner, { ...approvedLeaf, sha256: unreviewedLeaf.sha256 }, optionalArchive],
+          });
+          assert.deepEqual([sriMismatch.seeds, sriMismatch.ci], [0, 0]);
+        } finally {
+          tarballs.set("/objects/leaf-original.tgz", leafBytes);
+        }
+      },
+    );
+
+    await t.test("the real bundle row requires review under its archive owner", async () => {
+      const observed = await refuses("npm_lock_bundle_unreviewed", {
+        ...input,
+        bundles: [
+          { owner: approvedLeaf, path: "node_modules/fixture-inside", version: inside.version },
+        ],
+      });
+      const packages = JSON.parse(observed.lock.toString()).packages;
+      assert.equal(
+        packages["node_modules/@fixture/root/node_modules/fixture-inside"].inBundle,
+        true,
+      );
+      assert.ok(requests.includes(new URL(owner.locator).pathname));
+      assert.deepEqual([observed.archives.length, observed.seeds, observed.ci], [0, 0, 0]);
+    });
+
+    await t.test(
+      "independently read bytes reify the exact lock without network, scripts or bin links",
+      async () => {
+        const { discovery, offline, observations } = ports(undefined, true);
+        const directory = await withRegistryNpmTree(
+          input,
+          discovery,
+          offline,
+          async ({ directory, lockSha256 }) => {
+            assert.equal(lockSha256, createHash("sha256").update(observations.lock).digest("hex"));
+            assert.deepEqual(
+              await readFile(join(directory, "package-lock.json")),
+              observations.lock,
+            );
+            const rootDir = join(directory, "node_modules", root.name);
+            for (const [prefix, manifest] of [
+              [rootDir, root],
+              [join(rootDir, "node_modules", inside.name), inside],
+              [join(directory, "node_modules", leaf.name), leaf],
+            ] as const) {
+              assert.deepEqual(
+                JSON.parse(await readFile(join(prefix, "package.json"), "utf8")),
+                manifest,
+              );
+            }
+            const locked = JSON.parse(observations.lock.toString()).packages;
+            assert.equal(locked[`node_modules/${optional.name}`].resolved, optionalArchive.locator);
+            assert.equal(locked[`node_modules/${optional.name}`].optional, true);
+            await absent(join(directory, "node_modules", optional.name, "package.json"));
+            await absent(join(rootDir, "lifecycle-marker"));
+            await absent(join(directory, "node_modules/.bin/fixture-bin"));
+            return directory;
+          },
+        );
+        const locators = new Set([owner.locator, approvedLeaf.locator, optionalArchive.locator]);
+        assert.deepEqual(new Set(observations.archives), locators);
+        assert.deepEqual(new Set(observations.cacheReads), locators);
+        assert.deepEqual([observations.seeds, observations.ci], [3, 1]);
+        await absent(join(directory, "package.json"));
+        assert.deepEqual(await readdir(scratchParent), []);
+      },
+    );
+
+    for (const [fault, message, locator] of [
+      ["empty", "npm_cache_read_failed", owner.locator],
+      ["wrong-locator", "npm_cache_read_failed", approvedLeaf.locator],
+      ["missing-optional", "npm_cache_read_failed", optionalArchive.locator],
+      ["wrong", "npm_cache_sha256_mismatch", optionalArchive.locator],
+    ] as const) {
+      await t.test(`${fault} cache fails admission before npm ci`, async () => {
+        const observed = await refuses(message, input, fault);
+        assert.equal(observed.cacheReads.at(-1), locator);
+        assert.deepEqual([observed.seeds, observed.ci], [3, 0]);
+      });
+    }
+
+    await t.test(
+      "stock ci alone rejects wrong required content but tolerates a missing optional archive",
+      async () => {
+        const { lock } = await refuses("npm_cache_read_failed", input, "missing-optional");
+        for (const mode of ["empty", "wrong-required", "missing-optional"] as const) {
+          const phase = await mkdtemp(join(base, "plain-ci-"));
+          try {
+            const cwd = join(phase, "project");
+            const cache = join(phase, "cache");
+            const home = join(phase, "home");
+            const tmp = join(phase, "tmp");
+            for (const path of [cwd, cache, home, tmp]) await mkdir(path);
+            await writeFile(join(cwd, "package-lock.json"), lock);
+            await writeFile(
+              join(cwd, "package.json"),
+              JSON.stringify({ private: true, dependencies: input.roots }),
+            );
+            const { offline } = ports();
+            if (mode !== "empty") {
+              await offline.seedVerifiedArchive(cache, { ...owner, bytes: rootBytes });
+              await offline.seedVerifiedArchive(cache, {
+                ...approvedLeaf,
+                bytes: mode === "wrong-required" ? newerBytes : leafBytes,
+              });
+            }
+            const ci = runFixtureCi({
+              cwd,
+              args: [
+                "ci",
+                "--offline",
+                `--prefix=${cwd}`,
+                `--cache=${cache}`,
+                `--registry=${registry}`,
+                "--ignore-scripts",
+                "--no-bin-links",
+                "--no-audit",
+                "--no-fund",
+                "--logs-max=0",
+                "--loglevel=silent",
+              ],
+              env: { HOME: home, PATH: home, TMPDIR: tmp, LANG: "C" },
+            });
+            if (mode === "missing-optional") {
+              await ci;
+              assert.deepEqual(await readFile(join(cwd, "package-lock.json")), lock);
+              await readFile(join(cwd, "node_modules", leaf.name, "package.json"));
+              await absent(join(cwd, "node_modules", optional.name, "package.json"));
+            } else {
+              await assert.rejects(ci, /\(1\)/);
+            }
+          } finally {
+            await rm(phase, { recursive: true, force: true });
+          }
+        }
+      },
+    );
+
+    for (const [fault, message] of [
+      ["replace-project", "npm_phase_directory_invalid"],
+      ["symlink-lock", "npm_lock_file_invalid"],
+      ["oversize-lock", "npm_lock_file_invalid"],
+      ["changed-stage", "npm_archive_sha256_mismatch"],
+      ["symlink-stage", "npm_staged_archive_invalid"],
+    ] as const) {
+      await t.test(`${fault} is refused before cache transfer`, async () => {
+        const observed = await refuses(message, input, fault);
+        assert.deepEqual([observed.seeds, observed.ci], [0, 0]);
+      });
+    }
+
+    await t.test("even a same-byte rewrite by a broken port forbids inspection", async () => {
+      const observed = await refuses("npm_lock_changed", input, "rewrite-lock");
+      assert.equal(observed.ci, 1);
+    });
+  } finally {
+    await Promise.all([stop(server), stop(excluded)]);
+    await rm(base, { recursive: true, force: true });
+  }
+});
