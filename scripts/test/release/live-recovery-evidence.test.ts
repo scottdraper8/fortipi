@@ -2,7 +2,7 @@
 // and provider effects are synthetic; package/prepare/history/file operations are real.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { chmod, copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { after, before, mock, test } from "node:test";
@@ -63,6 +63,7 @@ import {
   httpFixture,
   temporary,
 } from "./fixtures.ts";
+import { fixturePreparedVerifier } from "./prepared-fixture.ts";
 
 // The outer fixture prepares local candidate bytes before it enters explicit workflow frames.
 const hostedWorkflow = process.env.GITHUB_ACTIONS;
@@ -178,7 +179,7 @@ async function prepareConfiguration() {
     accountBindingSha256: sha256("a".repeat(32)),
     operator,
   };
-  prepared = resolve(root, "prepared");
+  prepared = resolve(root, "target-prepared");
   observePhase("prepare");
   const result = await execute(
     process.execPath,
@@ -405,6 +406,7 @@ async function fixture(fault = "") {
   const ports: RecoveryPorts = {
     read,
     publicTransport: server.transport,
+    preparedVerifier: fixturePreparedVerifier(input),
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -1075,10 +1077,13 @@ async function controlled() {
         }
       });
     }
-    const successful = async (input: Parameters<typeof runLiveRecoveryEvidence>[0]) => {
+    const successful = async (
+      input: Parameters<typeof runLiveRecoveryEvidence>[0],
+      observer: Parameters<typeof runLiveRecoveryEvidence>[1] = observeAwait,
+    ) => {
       failures.length = 0;
       try {
-        return await runLiveRecoveryEvidence(input, observeAwait);
+        return await runLiveRecoveryEvidence(input, observer);
       } catch (error) {
         process.stderr.write(
           `${JSON.stringify({ diagnostic: "controlled-recovery-assertion", failures: failures.slice(-4) })}\n`,
@@ -1154,7 +1159,20 @@ async function controlled() {
     invocation = "initial-perform";
     observePhase("outer-perform");
     observeAwait("outer", "enter");
-    const result = await successful({ ...common, out });
+    const descriptorBytes = await regularBytes(installationPath);
+    const replacement = {
+      ...object(JSON.parse(descriptorBytes.toString("utf8"))),
+      consumer: resolve(root, "other-consumer"),
+    };
+    let descriptorReplaced = false;
+    const result = await successful({ ...common, out }, (step, event) => {
+      observeAwait(step, event);
+      if (step === "candidate-load" && event === "exit") {
+        writeFileSync(installationPath, `${canonicalJson(replacement)}\n`);
+        descriptorReplaced = true;
+      }
+    }).finally(() => writeFile(installationPath, descriptorBytes));
+    assert.ok(descriptorReplaced, "The Wrangler check must use the already loaded installation");
     observeAwait("post-child", "exit");
     observeAwait("outer", "exit");
     assert.equal(

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { verifyAssets, verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import type { WranglerRequest } from "../packages/fortipi-cli/dist/wrangler.js";
 import {
   assertTarget,
@@ -10,6 +9,7 @@ import {
   type TargetDescriptor,
 } from "./deploy-smoke.ts";
 import { projectUnsplitRollout } from "./deployment-observation.ts";
+import type { PreparedVerifier } from "./live-device-installation.ts";
 import {
   type PhaseFProviderEvidence,
   recoveryBindingVar,
@@ -58,6 +58,7 @@ export interface RecoveryPorts {
   read: CloudflareRead;
   /** Uncredentialed transport for the public health endpoint. */
   publicTransport: typeof fetch;
+  preparedVerifier: PreparedVerifier;
   /** The trusted caller supplies its verified installed pinned Wrangler port. */
   wrangler?: { run(request: WranglerRequest, deployVersionId?: string): Promise<string> };
 }
@@ -200,16 +201,20 @@ async function coordinate(
   const journal = resolve(input.journalDirectory);
   const prepared = resolve(input.preparedDirectory);
   assert.ok(journal !== prepared && !journal.startsWith(`${prepared}/`));
-  if (input.mode === "perform") await mkdir(journal, { recursive: true, mode: 0o700 });
-  assert.equal(await realpath(journal), journal);
-  const file = (name: string) => resolve(journal, name);
-  const script = `/workers/scripts/${input.before.workerName}`;
-  const config = await verifyPrepared(prepared);
+  const verifier = ports.preparedVerifier;
+  const readPreparation = async () => {
+    assert.equal(verifier.candidateSha256, candidateHash);
+    assert.equal(verifier.preparedDirectory, input.preparedDirectory);
+    assert.equal(verifier.preparedDirectory, prepared);
+    assert.equal(verifier.targetSha256, hash(input.target));
+    return verifier.read();
+  };
+  const config = await readPreparation();
   assert.equal(config.sourceCommit, input.sourceCommit);
+  assert.equal(config.packageVersion, candidate.version);
   assert.equal(config.assetManifestSha256, candidate.assetManifestSha256);
   equal(config.operator, input.target.operator);
-  const assets = await verifyAssets(resolve(prepared, "assets"));
-  const modulesSha256 = hash(assets.manifest.files.filter((f) => f.kind === "worker"));
+  const modulesSha256 = hash(await verifier.readWorkerFiles());
   const configSha256 = sha256(await regularBytes(resolve(prepared, "wrangler.json")));
   const phaseF = input.mode === "perform" ? input.phaseF : undefined;
   if (phaseF) {
@@ -220,6 +225,10 @@ async function coordinate(
     digest(phaseF.providerConfigSha256);
     digest(phaseF.providerVersionSha256);
   }
+  if (input.mode === "perform") await mkdir(journal, { recursive: true, mode: 0o700 });
+  assert.equal(await realpath(journal), journal);
+  const file = (name: string) => resolve(journal, name);
+  const script = `/workers/scripts/${input.before.workerName}`;
   const checkpoint = async () => {
     const record = input.beforeCheckpoint;
     assert.equal(record.path, resolve(input.checkpointDirectory, "application-before.json"));
@@ -242,7 +251,8 @@ async function coordinate(
   const recheck = async () => {
     await checkpoint();
     await privilegedCheckout(candidate);
-    equal(await verifyPrepared(prepared), config);
+    // The installed verifier rehashes the complete asset manifest and closure.
+    equal(await readPreparation(), config);
     assert.equal(sha256(await regularBytes(resolve(prepared, "wrangler.json"))), configSha256);
     assert.equal((await loadWorkflowCandidate(input.candidatePath)).hash, candidateHash);
   };

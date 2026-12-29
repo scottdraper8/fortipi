@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { verifyPrepared } from "../packages/fortipi-cli/dist/assets.js";
 import {
   assertDeviceEvidenceData,
   type DeviceEvidenceData,
@@ -130,10 +129,7 @@ async function setup(installationPath: string, expected: DeviceJob) {
   const local = await loadLiveDeviceInstallation(installationPath);
   const { loaded, context, job } = local;
   assert.equal(context.job, expected);
-  const prepared = await verifyPrepared(local.installed.prepared);
-  assert.equal(prepared.sourceCommit, loaded.candidate.sourceCommit);
-  assert.equal(prepared.assetManifestSha256, loaded.candidate.assetManifestSha256);
-  assert.deepEqual(prepared.operator, local.target.operator);
+  await local.preparedVerifier.read();
   return {
     ...local,
     loaded,

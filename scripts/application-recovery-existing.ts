@@ -248,6 +248,7 @@ export function createExistingApplicationRecoveryCoordinator(
         {
           read: ports.read,
           publicTransport: ports.publicTransport,
+          preparedVerifier: ports.preparedVerifier,
         },
       );
       owns();
