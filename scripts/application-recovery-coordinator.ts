@@ -5,6 +5,7 @@ import type {
   ConfirmedPlatformRecovery,
 } from "../tests/clients/platform-recovery.ts";
 import { validateApplicationRecoveryCheckpoints } from "./application-recovery-checkpoints.ts";
+import { applicationRecoveryProofFile } from "./application-recovery-proof.ts";
 import {
   type ProviderPhaseResult,
   type RecoveryInput,
@@ -21,6 +22,8 @@ import {
   sha256,
 } from "./verify-release-gates.ts";
 
+export { applicationRecoveryProofFile } from "./application-recovery-proof.ts";
+
 export type ApplicationRecoveryCoordinatorInput = Omit<RecoveryInput, "beforeCheckpoint">;
 /** Closed on-disk port, relative to the common evidence output root. Deployment
  * identities remain in the original checkpoint and authenticated transition. */
@@ -33,7 +36,6 @@ export interface ApplicationRecoveryProof {
   before: FileRecord;
   after: FileRecord;
 }
-export const applicationRecoveryProofFile = "application-recovery.json";
 /** A fresh protected reader is required per invocation: its existing 32-read
  * budget is not a shared lifetime budget for perform plus verify-existing. */
 export type RecoveryPortsFactory = () => RecoveryPorts | Promise<RecoveryPorts>;
