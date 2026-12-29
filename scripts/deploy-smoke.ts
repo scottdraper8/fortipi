@@ -29,11 +29,13 @@ import {
   releaseOperationConfirmation,
 } from "./live-infrastructure-identity.ts";
 import { operatorConfirmedFreePlan } from "./operator-free-plan.ts";
+import type { RecoveryCheckpoint } from "./post-cutover-deploy-recovery.ts";
 import {
   assertPostCutoverRecoveryControl,
   authenticateRecoveryProviderVersion,
   configureRecoveryProviderVersion,
   recoveryProviderBinding,
+  verifyPhaseFWrangler,
 } from "./post-cutover-recovery-evidence.ts";
 import {
   childEnvironment,
@@ -717,7 +719,11 @@ export async function operateDeployment(
       | undefined;
     if (operation === "recover") {
       assert.ok(postCutover?.intent);
-      assert.ok(cutover.phase === "b" || cutover.phase === "f");
+      assert.equal(
+        cutover.phase,
+        "b",
+        "Phase F requires the dedicated recovery provider checkpoint",
+      );
       const provider = configureRecoveryProviderVersion(
         preparedWrangler,
         postCutover.intent,
@@ -999,65 +1005,52 @@ export async function operateDeployment(
           terminal: true,
         });
         assert.deepEqual(retained.producer, receipt.producer);
-        const intent = object(retained.intent);
-        assert.deepEqual(intent.target, target);
         assert.ok("before" in rollout);
-        const phases = object(retained.phases);
-        const final = phases.f;
-        assertDeployment(final);
-        const stablePhase = ({
-          checkedAt: _time,
-          configSha256: _config,
-          ...value
-        }: DeploymentIdentity) => value;
-        assert.deepEqual(
-          stablePhase(rollout.before),
-          stablePhase(final),
-          "Recovery did not start at phase F",
+        const recoveryModule: typeof import("./post-cutover-deploy-recovery.ts") = await import(
+          "./post-cutover-deploy-recovery.ts"
         );
-        const recoveryModule = await import("./post-cutover-deploy-recovery.ts");
-        await recoveryModule.authenticatePostCutoverRecoveryArtifacts({
-          receipt: retained as never,
+        recoveryModule.assertPostCutoverRecoveryReceipt(retained);
+        const { intent, phases } = retained;
+        assert.deepEqual(intent.target, target);
+        const proof = await recoveryModule.authenticatePostCutoverRecoveryArtifacts({
+          receipt: retained,
           request,
         });
-        const checkpoints = new Map(
-          (retained.checkpoints as unknown[]).map((value) => {
-            const checkpoint = object(value);
-            return [string(checkpoint.state), checkpoint] as const;
-          }),
+        const stablePhase = ({ checkedAt: _time, ...value }: DeploymentIdentity) => value;
+        assert.deepEqual(
+          stablePhase(rollout.before),
+          stablePhase(phases.f),
+          "Recovery did not start at phase F",
         );
-        // Phase F used the same prepared target plus recovery bindings. Check both
-        // its on-disk digest and the pre-self-binding digest carried by the provider.
-        assert.equal(rollout.before.configSha256, sha256(`${canonicalJson(preparedWrangler)}\n`));
-        const phaseWrangler = structuredClone(preparedWrangler);
-        const configuredPhase = configureRecoveryProviderVersion(
-          phaseWrangler,
-          intent as never,
-          "f",
-        );
-        assert.equal(
-          final.configSha256,
-          sha256(`${canonicalJson(phaseWrangler)}\n`),
-          "Phase F Wrangler digest differs",
-        );
-        assert.equal(
-          object(checkpoints.get("phase-f-observed")).providerConfigSha256,
-          configuredPhase.configSha256,
+        const phaseF = verifyPhaseFWrangler(
+          await regularBytes(preparedWranglerPath),
+          intent,
+          proof,
         );
         for (const phase of ["a", "b", "f"] as const) {
-          const deployment = object(phases[phase]);
-          const checkpoint = object(checkpoints.get(`phase-${phase}-observed`));
+          const checkpoint: RecoveryCheckpoint | undefined = retained.checkpoints.find(
+            ({ state }) => state === `phase-${phase}-observed`,
+          );
+          assert.ok(checkpoint?.providerConfigSha256);
           assert.equal(
             await authenticateRecoveryProviderVersion(
               cutoverBinding.workerName,
-              string(deployment.workerVersionId),
-              recoveryProviderBinding(intent as never, phase),
+              phases[phase].workerVersionId,
+              recoveryProviderBinding(intent, phase),
               providerRead,
-              string(checkpoint.providerConfigSha256),
+              checkpoint.providerConfigSha256,
             ),
             checkpoint.providerVersionSha256,
           );
         }
+        // The version digest above authenticates V0 only. V1 has its own version identity.
+        await authenticateRecoveryProviderVersion(
+          cutoverBinding.workerName,
+          rollout.after.workerVersionId,
+          phaseF.binding,
+          providerRead,
+          phaseF.providerConfigSha256,
+        );
         const originalCutover = retained.historicalCutover;
         assertCutoverReceipt(originalCutover, {
           workerName: cutoverBinding.workerName,
