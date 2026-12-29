@@ -979,7 +979,12 @@ export type LiveRecoveryPhase =
   | "outer-perform"
   | "perform"
   | "readonly"
-  | "cleanup";
+  | "cleanup"
+  | "cleanup-original-zip"
+  | "cleanup-integrated-zip"
+  | "cleanup-server"
+  | "cleanup-tree"
+  | "cleanup-complete";
 export type LiveRecoveryInvocation = "initial-perform" | "positive" | "tamper" | "omitted";
 export type LiveRecoveryAwait =
   | "outer"
@@ -1023,6 +1028,11 @@ const livePhases = new Set([
   "perform",
   "readonly",
   "cleanup",
+  "cleanup-original-zip",
+  "cleanup-integrated-zip",
+  "cleanup-server",
+  "cleanup-tree",
+  "cleanup-complete",
 ]);
 const liveEvents = new Set(["enter", "caught"]);
 const liveInvocations = new Set(["initial-perform", "positive", "tamper", "omitted"]);
@@ -1126,6 +1136,16 @@ function liveAwait(line: string): Record<string, unknown> | null {
     liveAwaitEvents.has(r.event)
     ? r
     : null;
+}
+/** Select only closed timing records from the captured fixture child. */
+export function liveRecoveryTraceLines(stdout: unknown): string[] {
+  if (typeof stdout !== "string" || stdout.length > 2_000_000) return [];
+  return stdout
+    .split("\n")
+    .slice(-128)
+    .filter((line) => line.length <= liveTraceLineMaximum)
+    .map((line) => `# ${line}`)
+    .filter((line) => livePhase(line) || liveAwait(line));
 }
 /** Inspect only bounded canonical markers in captured stdout; never forward child output/errors. */
 export function liveRecoveryFailureLine(error: unknown): string {

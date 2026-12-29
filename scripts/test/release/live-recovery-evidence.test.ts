@@ -36,6 +36,7 @@ import {
   liveRecoveryChildDeadlineMs,
   liveRecoveryFailureLine,
   liveRecoveryPhaseLine,
+  liveRecoveryTraceLines,
 } from "../../source-test-processes.ts";
 import {
   type ArtifactReference,
@@ -1352,10 +1353,23 @@ async function controlled() {
     globalThis.fetch = nativeFetch;
     for (const [method, original] of assertMethods) Reflect.set(assert, method, original);
     mock.restoreAll();
+    observePhase("cleanup-original-zip");
     await originalZip?.close();
+    observePhase("cleanup-integrated-zip");
     await integratedZip?.close();
+    observePhase("cleanup-server");
     await closeFixture?.();
+    observePhase("cleanup-tree");
     if (root) await discard(root);
+    observePhase("cleanup-complete");
+  }
+}
+
+function reportChildTrace(stdout: unknown) {
+  try {
+    for (const line of liveRecoveryTraceLines(stdout)) writeSync(2, `${line}\n`);
+  } catch {
+    /* Diagnostics cannot replace the test result. */
   }
 }
 
@@ -1380,8 +1394,11 @@ if (process.argv.includes("--controlled-recovery")) {
           maxBuffer: 2_000_000,
         },
       );
+      reportChildTrace(result.stdout);
       assert.match(result.stdout, /pre-credential guards and incomplete-phase refusal passed/);
     } catch (error) {
+      if (error !== null && typeof error === "object")
+        reportChildTrace(Object.getOwnPropertyDescriptor(error, "stdout")?.value);
       try {
         // Raw fd2 reaches the selected-child closed diagnostic observer even
         // when another test file prevents TAP from flushing this file's output.

@@ -29,10 +29,13 @@ export const FULL_SOURCE_TEST_ROOTS = [
   "scripts/test/release",
   "tests/clients",
 ] as const;
+const liveRecoverySourceTest = "scripts/test/release/live-recovery-evidence.test.ts";
+const platformRecoverySourceTest = "scripts/test/release/platform-recovery.test.ts";
+const fullSourceIsolated = [liveRecoverySourceTest, platformRecoverySourceTest] as const;
 export const FULL_SOURCE_TEST_PRIORITY = [
-  "scripts/test/release/live-recovery-evidence.test.ts",
+  liveRecoverySourceTest,
   "scripts/test/release/application-recovery-coordinator.test.ts",
-  "scripts/test/release/platform-recovery.test.ts",
+  platformRecoverySourceTest,
   "scripts/test/release/distribution.test.ts",
   "scripts/test/release/application-recovery-existing.test.ts",
 ] as const;
@@ -198,8 +201,6 @@ export async function tests(
   // This suite profiles an owned Wrangler process. Run it without competing
   // source-test children so profiler availability remains an asserted fact.
   const profiler = join(directory, "scripts/test/release/source-failure-diagnostics.test.ts");
-  // This suite owns provider transition and reconciliation deadlines while staging actual packages.
-  const platformRecovery = join(directory, "scripts/test/release/platform-recovery.test.ts");
   // This suite measures cold module evaluation. Isolate it from source-test CPU contention.
   const startup = join(directory, "apps/worker/test/validation/startup.test.ts");
   const windowsDeadlineOwners = new Set([
@@ -223,19 +224,23 @@ export async function tests(
     roots.length === FULL_SOURCE_TEST_ROOTS.length &&
     roots.every((root, index) => root === FULL_SOURCE_TEST_ROOTS[index]);
   const admitted = fullCorpus ? fullSourceTestAdmission(parallel, directory) : parallel;
-  const platformRecoveryIndex = fullCorpus ? admitted.indexOf(platformRecovery) : -1;
-  const primary = [
-    ...(platformRecoveryIndex < 0
-      ? [admitted]
-      : [
-          admitted.slice(0, platformRecoveryIndex),
-          [platformRecovery],
-          admitted.slice(platformRecoveryIndex + 1),
-        ]),
-    ...(windowsMetrics
-      ? [...windowsDeadlineOwners].filter((path) => paths.has(path)).map((path) => [path])
-      : []),
-  ];
+  // These fixtures stage real packages and own wall-clock deadlines. Preserve
+  // their admission positions but let each finish without sibling test work.
+  const isolated = new Set(
+    fullCorpus ? fullSourceIsolated.map((path) => join(directory, path)) : [],
+  );
+  const primary: string[][] = [];
+  let group: string[] = [];
+  for (const path of admitted) {
+    if (isolated.has(path)) {
+      if (group.length) primary.push(group);
+      primary.push([path]);
+      group = [];
+    } else group.push(path);
+  }
+  if (group.length) primary.push(group);
+  if (windowsMetrics)
+    for (const path of windowsDeadlineOwners) if (paths.has(path)) primary.push([path]);
   const diagnostics = observeProcesses
     ? ["--require", join(directory, "scripts/source-test-processes.ts")]
     : windowsMetrics

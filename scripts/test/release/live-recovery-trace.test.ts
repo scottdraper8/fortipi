@@ -5,6 +5,7 @@ import {
   liveRecoveryAwaitLine,
   liveRecoveryFailureLine,
   liveRecoveryPhaseLine,
+  liveRecoveryTraceLines,
   sourceTestDiagnostic,
 } from "../../source-test-processes.ts";
 
@@ -95,6 +96,23 @@ test("strict trace decoding rejects private payloads, unknown labels and forged 
   const encoded = JSON.stringify(valid);
   assert.equal(sourceTestDiagnostic(`# ${encoded} `), false);
   assert.equal(sourceTestDiagnostic(`# ${JSON.stringify({ ...valid, elapsedMs: 0 })}`), true);
+});
+
+test("child output exposes only bounded, closed recovery timings", () => {
+  const tree = liveRecoveryPhaseLine("cleanup-tree", "enter", 440000);
+  const complete = liveRecoveryPhaseLine("cleanup-complete", "enter", 445000);
+  const privateValue = "PRIVATE_INPUT_MUST_NOT_ESCAPE";
+  const invalid = complete.replace(/}$/, `,"detail":"${privateValue}"}`);
+  const stdout = [
+    liveRecoveryPhaseLine("setup", "enter", 300000),
+    ...Array<string>(128).fill(privateValue),
+    tree,
+    invalid,
+    complete,
+  ].join("\n");
+  assert.deepEqual(liveRecoveryTraceLines(stdout), [`# ${tree}`, `# ${complete}`]);
+  assert.ok(liveRecoveryTraceLines(stdout).every(sourceTestDiagnostic));
+  assert.deepEqual(liveRecoveryTraceLines(`${"x".repeat(2_000_000)}\n${complete}`), []);
 });
 
 test("invocation changes and legacy observations cannot inherit stale elapsed times", () => {

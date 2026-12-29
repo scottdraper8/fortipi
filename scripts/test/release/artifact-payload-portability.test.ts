@@ -1,12 +1,47 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { repository } from "../../build-workspaces.ts";
 import { type FileRecord, sha256, verifyPayload } from "../../verify-release-gates.ts";
-import { temporary } from "./fixtures.ts";
+import { discard, temporary } from "./fixtures.ts";
+
+test("fixture cleanup removes readonly entries and leaves link targets alone", async () => {
+  const root = await temporary("fortipi-fixture-cleanup-");
+  const tree = resolve(root, "tree");
+  const nested = resolve(tree, "nested");
+  const outside = resolve(root, "retained");
+  const retained = resolve(outside, "retained.txt");
+  const rootLink = resolve(root, "root-link");
+  const linkKind = process.platform === "win32" ? "junction" : "dir";
+  try {
+    await mkdir(nested, { recursive: true });
+    await mkdir(outside);
+    await writeFile(retained, "retained bytes");
+    const readonly = resolve(nested, "readonly.txt");
+    await writeFile(readonly, "fixture bytes");
+    await symlink(outside, resolve(nested, "outside"), linkKind);
+    await symlink(outside, rootLink, linkKind);
+    if (process.platform !== "win32")
+      await symlink(resolve(root, "absent"), resolve(nested, "dangling"));
+    await chmod(readonly, 0o444);
+    await chmod(nested, 0o555);
+    await chmod(tree, 0o555);
+
+    await discard(tree);
+    await discard(tree);
+    await discard(rootLink);
+    await assert.rejects(lstat(tree), { code: "ENOENT" });
+    await assert.rejects(lstat(rootLink), { code: "ENOENT" });
+    assert.equal(await readFile(retained, "utf8"), "retained bytes");
+    if (process.platform !== "win32")
+      await assert.rejects(discard(resolve(retained, "not-a-directory")), { code: "ENOTDIR" });
+  } finally {
+    await discard(root);
+  }
+});
 
 test("Release workflow checkout preserves authoritative Git-object bytes", async () => {
   const path = ".github/workflows/release.yml";
