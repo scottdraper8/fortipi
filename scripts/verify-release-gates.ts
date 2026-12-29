@@ -22,7 +22,7 @@ import {
   assertCompatibilityDetail,
   validateReleaseReport,
 } from "../tools/compatibility-watch/release.ts";
-import { readArtifactZip } from "./artifact-zip.ts";
+import { openArtifactZipSelection, readArtifactZip } from "./artifact-zip.ts";
 import { repository } from "./build-workspaces.ts";
 import { cloudflareAccessChecks, npmAccessChecks } from "./check-access.ts";
 import { nativeRunnerRange } from "./native-runner-support.ts";
@@ -314,6 +314,14 @@ export function freshness(time: string, hours: number, now = Date.now()): void {
     "Stale/future proof",
   );
 }
+export function isProtectedArtifactDirectory(stat: Stats): boolean {
+  return (
+    stat.isDirectory() &&
+    (stat.uid === 0 || stat.uid === process.getuid?.()) &&
+    ((stat.mode & 0o022) === 0 || (stat.uid === 0 && (stat.mode & 0o1000) !== 0))
+  );
+}
+
 async function regularStat(path: string): Promise<Stats> {
   let parent = dirname(resolve(path));
   while (true) {
@@ -818,11 +826,19 @@ export async function remoteHash(
   }
   return hash.digest("hex");
 }
+type DirectoryArtifactTransport = {
+  openArtifactSelection?(
+    artifact: ArtifactReference,
+    maximumArchiveBytes: number,
+    policy: Parameters<typeof openArtifactZipSelection>[1],
+  ): Promise<Awaited<ReturnType<typeof openArtifactZipSelection>> & { close(): Promise<void> }>;
+};
+
 /** Fixed API origin; bounded responses and errors never include bodies or authorization material. */
 export function githubRequest(
   token: string | undefined,
   transport: typeof fetch = fetch,
-): BoundedGitHubRequest {
+): BoundedGitHubRequest & DirectoryArtifactTransport {
   let count = 0;
   const permitted = () =>
     assert.notEqual(
@@ -830,7 +846,7 @@ export function githubRequest(
       "true",
       "GitHub requests are forbidden in this credential stage",
     );
-  const request: BoundedGitHubRequest = Object.assign(
+  const request = Object.assign(
     async (path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: unknown) => {
       permitted();
       assert.ok(
@@ -855,6 +871,55 @@ export function githubRequest(
       return JSON.parse(data);
     },
     {
+      async openArtifactSelection(
+        artifact: ArtifactReference,
+        maximumArchiveBytes: number,
+        policy: Parameters<typeof openArtifactZipSelection>[1],
+      ) {
+        permitted();
+        const artifactId = integer(artifact.artifactId);
+        const expectedDigest = artifact.artifactDigest;
+        assert.match(expectedDigest, /^sha256:[a-f0-9]{64}$/);
+        assert.ok(Number.isSafeInteger(maximumArchiveBytes) && maximumArchiveBytes > 0);
+        const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const scratch = await realpath(tmpdir());
+        for (let parent = scratch; ; parent = dirname(parent)) {
+          assert.ok(
+            isProtectedArtifactDirectory(await lstat(parent)),
+            "Unsafe directory artifact scratch",
+          );
+          if (dirname(parent) === parent) break;
+        }
+        const directory = await mkdtemp(resolve(scratch, "fortipi-artifact-"));
+        try {
+          const path = resolve(directory, "artifact.zip");
+          assert.equal(
+            `sha256:${await remoteHash(`https://api.github.com/repos/${REPOSITORY}/actions/artifacts/${artifactId}/zip`, headers, transport, path, maximumArchiveBytes)}`,
+            expectedDigest,
+            "GitHub archive digest mismatch",
+          );
+          const members = await openArtifactZipSelection(path, policy);
+          let closed = false;
+          return {
+            has(name: string) {
+              assert.ok(!closed, "Directory artifact is closed");
+              return members.has(name);
+            },
+            read(name: string) {
+              assert.ok(!closed, "Directory artifact is closed");
+              return members.read(name);
+            },
+            async close() {
+              closed = true;
+              await rm(directory, { recursive: true, force: true });
+            },
+          };
+        } catch (error) {
+          await rm(directory, { recursive: true, force: true });
+          throw error;
+        }
+      },
       verifyArtifactMembers: async (
         artifact: ArtifactReference,
         bounds: Readonly<Record<string, number>>,
