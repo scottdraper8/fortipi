@@ -799,7 +799,10 @@ function packageAddress(path: string): { directory: string; name: string; local:
   sourcePath(local);
   return { directory: parts.slice(0, end).join("/"), name, local };
 }
-function packedMode(file: RuntimeFileRecord, manifest: Readonly<Record<string, unknown>>): number {
+export function packedMode(
+  file: RuntimeFileRecord,
+  manifest: Readonly<Record<string, unknown>>,
+): number {
   const bin = manifest.bin;
   const paths =
     typeof bin === "string" ? [bin] : bin && typeof bin === "object" ? Object.values(bin) : [];
@@ -807,6 +810,20 @@ function packedMode(file: RuntimeFileRecord, manifest: Readonly<Record<string, u
     paths.some((path) => typeof path === "string" && posix.normalize(path) === file.path)
     ? 0o755
     : 0o644;
+}
+
+/** Source member recognition only; callers must bind owner, placement and exact bytes. */
+export function isReviewedRuntimeSdkMember(
+  archive: Pick<RuntimeArchiveSource, "id" | "archiveSha256">,
+  local: string,
+): boolean {
+  return (
+    archive.id === "@anthropic-ai/sdk@0.129.0" &&
+    archive.archiveSha256 === "dafba131471d2fe98faddbaed7fb8d590efa334dff881fdee6a0d8a6e1e2dfb2" &&
+    /^(?:src\/)?lib\/credentials\/(?:credential-chain|identity-token|oidc-federation|token-cache|types|user-oauth)\.(?:js|mjs|d\.ts|d\.mts|ts)(?:\.map)?$/.test(
+      local,
+    )
+  );
 }
 
 /**
