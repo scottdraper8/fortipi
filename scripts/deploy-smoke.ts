@@ -64,8 +64,10 @@ import {
   readJson,
   readProofBundle,
   regularBytes,
+  reserveReadinessContext,
   safePath,
   saveJson,
+  selectReadinessAccessProof,
   sha256,
   string,
   trustedMain,
@@ -571,6 +573,7 @@ export async function installDeployment(
   targetPath: string,
   directory: string,
   out: string,
+  assertFresh?: () => void,
 ): Promise<void> {
   const { candidate } = await loadWorkflowCandidate(candidatePath);
   assert.ok(candidate.publishable, "Synthetic artifacts cannot deploy");
@@ -582,10 +585,12 @@ export async function installDeployment(
     ["fortipi-cli"],
     false,
     await resolveCandidateReadContext(candidatePath),
+    assertFresh,
   );
   const config = resolve(directory, "operator.json");
   await saveJson(config, target.operator);
   const prepared = resolve(directory, "prepared");
+  assertFresh?.();
   const result = await execute(
     process.execPath,
     [
@@ -620,7 +625,7 @@ export async function operateDeployment(
   installationPath: string,
   out: string,
   confirmation: string,
-  proofsPath: string,
+  proofSources: string | { lineage: string; deployment: string; deploymentSha256: string },
   previous?: string,
   cutover: { directory: string; phase: CutoverDeployPhase } = {
     directory: dirname(out),
@@ -639,6 +644,7 @@ export async function operateDeployment(
   },
 ): Promise<void> {
   const providerAuthority = assertProviderAuthorityOnly();
+  const proofsPath = typeof proofSources === "string" ? proofSources : proofSources.lineage;
   let phase: DeploymentPhase = "load";
   let processResult: unknown = null;
   let cliErrorCode: string | null = null;
@@ -662,7 +668,10 @@ export async function operateDeployment(
         "--candidate",
         candidatePath,
         "--proofs",
-        proofsPath,
+        typeof proofSources === "string" ? proofSources : proofSources.deployment,
+        ...(typeof proofSources === "string"
+          ? []
+          : ["--proofs-sha256", proofSources.deploymentSha256]),
         "--account-binding-sha256",
         target.accountBindingSha256,
       ],
@@ -1386,47 +1395,75 @@ export async function prepareReadiness(
   directory: string,
   out: string,
 ): Promise<void> {
-  const loaded = await loadWorkflowCandidate(candidatePath);
-  const bundle = object(await readJson(proofsPath));
-  assert.ok(Array.isArray(bundle.proofs));
+  assertTokenFreeAuthority();
   const descriptors = await readJson(targetsPath);
   assert.ok(Array.isArray(descriptors));
   assert.equal(descriptors.length, 1, "Each readiness job uses exactly one protected target slot");
-  await mkdir(directory, { mode: 0o700 });
-  const installations: { path: string; previous: string }[] = [];
-  for (const raw of descriptors) {
-    const descriptor = object(raw);
-    const target = descriptor.target;
-    assertTarget(target);
-    const previous = object(descriptor.previous);
-    integer(previous.artifactId);
-    const file = safePath(string(previous.path));
-    const proof: Record<string, unknown> | undefined = bundle.proofs
-      .map(object)
-      .find((p) => object(p.artifact).artifactId === previous.artifactId);
-    assert.ok(proof, "Unknown prior deployment producer");
-    const receiptPath = resolve(string(proof.directory), file);
-    const targetPath = resolve(directory, `${target.backend}.json`);
-    await saveJson(targetPath, target);
-    const installation = resolve(directory, `${target.backend}-installation.json`);
-    await installDeployment(
-      candidatePath,
-      targetPath,
-      resolve(directory, target.backend),
-      installation,
+  const { target, previous } = object(descriptors[0]);
+  assertTarget(target);
+  const prior = object(previous);
+  const artifactId = integer(prior.artifactId);
+  const file = safePath(string(prior.path));
+  const loaded = await loadWorkflowCandidate(candidatePath);
+  const { candidateArtifact, proofs } = await readProofBundle(proofsPath);
+  assert.equal(candidateArtifact.candidateSha256, loaded.hash);
+  const originals = proofs.filter((p) => p.artifact.artifactId === artifactId);
+  const original = originals[0];
+  assert.ok(
+    originals.length === 1 && original?.receipt.kind === "live",
+    "Expected one prior live deployment producer",
+  );
+  const prerequisites = proofs.filter(
+    ({ receipt }) => receipt.kind === "integrated" || receipt.kind === "native",
+  );
+  for (const kind of ["integrated", "native"]) {
+    assert.equal(
+      prerequisites.filter(({ receipt }) => receipt.kind === kind).length,
+      1,
+      `Missing/duplicate ${kind} prerequisite`,
     );
-    installations.push({ path: installation, previous: receiptPath });
   }
-  await saveJson(out, {
+  const { proof: access, assertFresh } = await selectReadinessAccessProof(
+    loaded.candidate,
+    loaded.hash,
+    proofs,
+    githubRequest(process.env.GITHUB_TOKEN),
+    target.accountBindingSha256,
+  );
+  const publishContext = await reserveReadinessContext(directory, out);
+  const deploymentProofsPath = resolve(directory, "deployment-proofs.json");
+  const deploymentProofsSha256 = await saveJson(deploymentProofsPath, {
     schemaVersion: 1,
-    candidateSha256: loaded.hash,
-    candidatePath: resolve(candidatePath),
-    proofsPath: resolve(proofsPath),
-    installations,
+    candidateArtifact,
+    proofs: [...prerequisites, access].map(({ artifact, directory }) => ({ artifact, directory })),
   });
+  const targetPath = resolve(directory, `${target.backend}.json`);
+  await saveJson(targetPath, target);
+  const installation = resolve(directory, `${target.backend}-installation.json`);
+  await installDeployment(
+    candidatePath,
+    targetPath,
+    resolve(directory, target.backend),
+    installation,
+    assertFresh,
+  );
+  await publishContext(
+    {
+      schemaVersion: 2,
+      candidateSha256: loaded.hash,
+      candidatePath: resolve(candidatePath),
+      proofsPath: resolve(proofsPath),
+      deploymentProofsPath,
+      deploymentProofsSha256,
+      installations: [{ path: installation, previous: resolve(original.directory, file) }],
+    },
+    assertFresh,
+  );
 }
 export async function refreshReadiness(contextPath: string, out: string): Promise<void> {
   const context = object(await readJson(contextPath));
+  assert.equal(context.schemaVersion, 2, "Unsupported readiness context version");
+  const deploymentSha256 = digest(context.deploymentProofsSha256);
   const loaded = await loadWorkflowCandidate(string(context.candidatePath));
   assert.equal(context.candidateSha256, loaded.hash);
   assert.ok(Array.isArray(context.installations));
@@ -1439,7 +1476,11 @@ export async function refreshReadiness(contextPath: string, out: string): Promis
       string(item.path),
       path,
       `verify ${loaded.candidate.tag} ${loaded.candidate.sourceCommit} ${loaded.candidate.scope}`,
-      string(context.proofsPath),
+      {
+        lineage: string(context.proofsPath),
+        deployment: string(context.deploymentProofsPath),
+        deploymentSha256,
+      },
       string(item.previous),
     );
     const deployment = await readJson(path);

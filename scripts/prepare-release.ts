@@ -271,8 +271,17 @@ async function checked(
   timeout = 300_000,
   progress = false,
   onSpawn?: (child: ChildProcess) => void,
+  beforeSpawn?: () => void,
 ): Promise<string> {
-  const result = await execute(command, args, cwd, env, timeout, progress, onSpawn);
+  const result = await prepareExecution(
+    command,
+    args,
+    cwd,
+    env,
+    timeout,
+    progress,
+    onSpawn,
+  )(beforeSpawn);
   if (result.code !== 0 || result.timedOut)
     console.error(
       JSON.stringify({
@@ -2780,6 +2789,7 @@ export async function installCandidate(
   selection: string[] = packageOrder.map((p) => `fortipi-${p}`),
   verificationTools = false,
   context?: CandidateReadContext,
+  assertFresh?: () => void,
 ): Promise<{ consumer: string; cliBin: string; candidateSha256: string }> {
   const { candidate, hash, directory } = await loadCandidate(path, context);
   await mkdir(destination, { mode: 0o700 });
@@ -2888,6 +2898,9 @@ export async function installCandidate(
       consumer,
       childEnvironment(),
       600000,
+      false,
+      undefined,
+      assertFresh,
     );
     assert.equal(failed, false, "Candidate registry boundary rejected install request");
     const review = object(await readJson(resolve(directory, "supply-chain/inventory.json")));
