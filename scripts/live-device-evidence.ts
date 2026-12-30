@@ -92,6 +92,7 @@ import {
   cliArgs,
   type DeploymentIdentity,
   freshness,
+  type GitHubRequest,
   githubRequest,
   integer,
   inventory,
@@ -192,8 +193,8 @@ export async function findReference(
   context: CurrentDeviceJobContext,
   expectedId?: number,
   allowPriorAttempts = false,
+  request: GitHubRequest = githubRequest(process.env.GITHUB_TOKEN),
 ): Promise<ArtifactReference> {
-  const request = githubRequest(process.env.GITHUB_TOKEN);
   const selected: { artifact: Record<string, unknown>; runAttempt: number }[] = [];
   const exactName = name(prefix, loaded, context);
   const attemptPrefix = `${prefix}-${loaded.candidate.sourceCommit}-${loaded.candidate.scope}-${context.runId}-`;

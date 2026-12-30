@@ -1026,10 +1026,21 @@ test("cleanup retries only the exact idempotent operation for classified transie
 
 test("historical cleanup recovery revisits only authenticated unknown credentials", async () => {
   const owned = await ownership();
-  owned.body.mode = "verify-existing";
-  owned.body.issuanceDeployment = phase(owned, "a");
-  owned.body.nativeClosure = "not-started";
-  owned.body.workspaceId = "workspace";
+  declaredA(owned);
+  owned.body.phases.push(
+    {
+      phase: "b",
+      target: selectionTarget(owned.body.reviewedTarget, [...owned.body.executorIds].reverse()),
+      intentAt: new Date().toISOString(),
+      deployment: phase(owned, "b"),
+    },
+    {
+      phase: "f",
+      target: owned.body.reviewedTarget,
+      intentAt: new Date().toISOString(),
+      deployment: phase(owned, "f"),
+    },
+  );
   let allowRevocation = false,
     revocations = 0;
   const roles = new RoleContext("https://fortipi.example.workers.dev", admin);

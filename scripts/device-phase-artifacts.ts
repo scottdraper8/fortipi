@@ -1396,7 +1396,9 @@ export async function readSelectionOwnershipArtifacts(
     assert.equal(bound.ownership.runId, bound.context.runId);
     assert.equal(bound.custody.runId, bound.context.runId);
     assert.equal(bound.ownership.runAttempt, bound.custody.runAttempt);
-    assert.ok(bound.ownership.runAttempt <= bound.context.runAttempt);
+    if (bound.context.operation === "verify")
+      assert.equal(bound.ownership.runAttempt, bound.context.runAttempt);
+    else assert.ok(bound.ownership.runAttempt <= bound.context.runAttempt);
     const current = await authorizeCurrentDeviceJob(bound, request);
     const originalProducer: Producer = {
       ...current.producer,
@@ -1453,7 +1455,13 @@ export async function readSelectionOwnershipArtifacts(
     assert.notEqual(bound.ownership.artifactId, bound.custody.artifactId);
     freshness(original.completedAt, 6);
     assert.ok(selected.ownership && selected.custody);
-    return immutable({ ownership: selected.ownership, custody: selected.custody, conclusion });
+    return immutable({
+      ownership: selected.ownership,
+      custody: selected.custody,
+      conclusion,
+      current,
+      job: observed,
+    });
   } catch {
     throw new Error(reason);
   }
@@ -1487,6 +1495,8 @@ export async function readSelectionCleanupArtifact(
       await run(bound.loaded, request, cleanupProducer, "completed");
     } else {
       assert.equal(bound.context.job, "operate");
+      if (bound.context.operation === "verify")
+        assert.equal(bound.reference.runAttempt, bound.context.runAttempt);
       current = await authorizeCurrentDeviceJob(
         { loaded: bound.loaded, context: bound.context },
         request,

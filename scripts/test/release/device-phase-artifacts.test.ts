@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import type {
+  CommitReceipt,
+  Configuration,
+  Task,
+} from "../../../packages/fortipi-contract/dist/index.js";
+import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
+import { RoleContext } from "../../../tests/clients/roles.ts";
 import { readArtifactZip } from "../../artifact-zip.ts";
 import { repository } from "../../build-workspaces.ts";
+import type { TargetDescriptor } from "../../deploy-smoke.ts";
 import {
   authenticateHistoricalOperateArtifact,
   authorizeCurrentDeviceJob,
   authorizeSelectionRecoveryJob,
   type CurrentDeviceJobContext,
+  type DeviceJobObservation,
   type DeviceOwnershipJournal,
   type DevicePhase,
   type DevicePhaseMetadata,
@@ -23,8 +32,27 @@ import {
   readSelectionCleanupArtifact,
   readSelectionOwnershipArtifacts,
 } from "../../device-phase-artifacts.ts";
+import { findReference } from "../../live-device-evidence.ts";
 import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
+import {
+  assertSelectionOwnership,
+  authenticateVerifySelectionAttempt,
+  cleanupVerifySelection,
+  createSelectionOwnership,
+  runSelectionVerification,
+  type SelectionCaseProof,
+  type SelectionEvidence,
+  SelectionJournal,
+  selectionEvidenceCases,
+  selectionSetupFailure,
+} from "../../live-selection-evidence.ts";
 import { authenticateOriginalLiveArchive } from "../../original-live-rollout.ts";
+import {
+  freeRetainedVersions,
+  releaseWorkspaceRequestId,
+  selectionLedgerLabels,
+  stableReleaseAgentRequestId,
+} from "../../release-resource-identities.ts";
 import {
   type ArtifactReference,
   canonicalJson,
@@ -34,9 +62,12 @@ import {
   git,
   githubRequest,
   inventory,
+  object,
   REPOSITORY,
   REPOSITORY_ID,
+  readJson,
   remoteHash,
+  saveJson,
   sha256,
   verifyProducer,
 } from "../../verify-release-gates.ts";
@@ -53,6 +84,7 @@ const jobNames = {
   operate: "operate",
   "selection-recovery": "selection-cleanup-recovery",
 } as const;
+const rerunJobIds = { cleanup: 291, operate: 299 } as const;
 const names = {
   initial: [
     "deployment.json",
@@ -83,6 +115,881 @@ test("selection ownership and custody authenticate the failed initial job window
     await assert.rejects(readSelectionOwnershipArtifacts(f.selectionInput, f.request));
   }
 });
+
+async function verifySelectionFixture(
+  t: TestContext,
+  fault?:
+    | "intent"
+    | "observation"
+    | "observation-and-intent"
+    | "stale-observation"
+    | "deployment-mismatch"
+    | "cli-mismatch"
+    | "missing-cli"
+    | "selection-path"
+    | "complete-write",
+) {
+  const f = await fixture(t, "cleanup");
+  f.context.operation = "verify";
+  const initial = f.currentInitial;
+  assert.ok(initial?.id);
+  const initialJob: DeviceJobObservation = {
+    producer: f.producer,
+    checkedAt: new Date(f.currentTime("initial")).toISOString(),
+    job: {
+      id: initial.id,
+      name: initial.name,
+      runnerId: initial.runner_id,
+      runnerName: initial.runner_name,
+      labels: initial.labels,
+      startedAt: initial.started_at,
+      completedAt: initial.completed_at,
+    },
+  };
+  const operator = object(
+    await readJson(
+      resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+    ),
+  );
+  const configuration = object(operator.runtime) as unknown as Configuration;
+  const current: DeploymentIdentity = {
+    ...f.input.deployment,
+    checkedAt:
+      fault === "stale-observation"
+        ? new Date(Date.parse(initial.started_at) - 1).toISOString()
+        : initialJob.checkedAt,
+    runtimeConfigSha256: sha256(canonicalJson(configuration)),
+    publicConfigurationVersion: configuration.version,
+  };
+  operator.deployment = {
+    ...object(operator.deployment),
+    name: current.workerName,
+    origin: current.origin,
+  };
+  const target: TargetDescriptor = {
+    schemaVersion: 1,
+    backend: "free",
+    accountBindingSha256: current.accountBindingSha256,
+    operator,
+  };
+  const state = { loaded: f.input.loaded, target, job: initialJob };
+  const performed = createSelectionOwnership(state, ["archived-a", "archived-b"]);
+  const manifest = { version: 1 as const, entries: [] },
+    manifestHash = await manifestDigest(manifest),
+    workspaceId = "archived-workspace",
+    agentId = "archived-agent";
+  const revisions = ([1, 2, 3, 4, 5, 6] as const).map((version) => {
+    const label = selectionLedgerLabels[version - 1];
+    assert.ok(label);
+    const baseRevision = version > 1 ? `r${version - 1}` : null;
+    return {
+      version,
+      label,
+      baseRevision,
+      revision: `r${version}`,
+      manifestHash,
+      bindingVersion: 1,
+    };
+  });
+  const receipts = revisions.slice(1).map((row): CommitReceipt => {
+    assert.ok(row.baseRevision);
+    return {
+      commitId: `commit-${row.revision}`,
+      operationId: `op-${row.revision}`,
+      workspaceId,
+      baseRevision: row.baseRevision,
+      revision: row.revision,
+      manifestHash,
+      commitDigest: sha256(row.revision),
+      sourceFactId: `fact-${row.revision}`,
+      committedAt: 1,
+      providerKind: "computer",
+      storeRef: { stageId: `stage-${row.revision}` },
+    };
+  });
+  const binding = {
+    workspaceId,
+    bindingVersion: 1,
+    config: { kind: "computer" as const },
+    revision: "r6",
+    manifestHash,
+    availability: "available" as const,
+  };
+  // The upstream live-proof reader is out of this seam. Supply the historical
+  // fields the actual read-only case observer consumes, not a qualifying proof.
+  const cases = selectionEvidenceCases.map((name, index) => {
+    const conversationId = `archived-conversation-${index}`;
+    const task: Task = {
+      taskId: `archived-task-${index}`,
+      conversationId,
+      version: 1,
+      status: { state: "cancelled" },
+    };
+    return {
+      name,
+      conversationId,
+      task,
+      agentId,
+      admission: { ...task, eventSeq: 1 },
+      admittedEventSeq: 1,
+      events: [],
+      before: { binding, files: [] },
+      after: { binding, files: [] },
+      expected: { refusal: "stale-revision" },
+    };
+  }) as unknown as SelectionCaseProof[];
+  const history: SelectionEvidence = {
+    schemaVersion: 1,
+    mode: "performed",
+    sourceCommit: current.sourceCommit,
+    candidateSha256: current.candidateSha256,
+    reviewedTarget: target,
+    executorIds: performed.body.executorIds,
+    phases: [],
+    cases,
+    cleanup: {
+      schemaVersion: 1,
+      state: "complete",
+      stages: [],
+      jobs: [],
+      admissions: [],
+      roles: [],
+      executors: performed.body.executorRevocations.map((row) => ({
+        target: row.target,
+        state: "complete",
+        receipt: { requestId: row.requestId },
+      })),
+      finalDeployment: current,
+    },
+    resources: {
+      agentRequestId: stableReleaseAgentRequestId,
+      agentName: "selection-acceptance",
+      agentId,
+      model: { providerId: "synthetic-provider", modelId: "synthetic-model" },
+      workspaceId,
+      workspaceRequestId: releaseWorkspaceRequestId(current.candidateSha256, "workspace"),
+      retention: {
+        workspaceId,
+        retainedLimit: freeRetainedVersions,
+        currentRevision: "r6",
+        revisions: revisions.map((row, index) => {
+          const receipt = receipts[index - 1];
+          return {
+            ...row,
+            commitId: receipt?.commitId ?? null,
+            commitDigest: receipt?.commitDigest ?? null,
+            receiptSha256: receipt ? sha256(canonicalJson(receipt)) : null,
+          };
+        }),
+      },
+    },
+  };
+  const directory = await temporary("fortipi-verify-selection-");
+  const ownerDir = resolve(directory, "ownership"),
+    custodyDir = resolve(directory, "custody");
+  const ownerPath = resolve(ownerDir, "selection-ownership.json"),
+    custodyPath = resolve(custodyDir, "selection-custody.json"),
+    out = resolve(directory, "deployment.json"),
+    cliPath = `${out}.cli.json`,
+    selectionPath = resolve(directory, "selection.json");
+  const blockIntent = fault === "intent" || fault === "observation-and-intent";
+  t.after(async () => {
+    if (blockIntent || fault === "complete-write") await chmod(ownerDir, 0o700);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const cli = { version: current.workerVersionId, synthetic: true };
+  await saveJson(
+    out,
+    fault === "deployment-mismatch"
+      ? { ...current, checkedAt: new Date(f.currentTime("initial") + 1).toISOString() }
+      : current,
+  );
+  if (fault !== "missing-cli")
+    await writeFile(cliPath, JSON.stringify({ ...cli, synthetic: fault !== "cli-mismatch" }), {
+      mode: 0o400,
+    });
+  const providerOutputs = await Promise.all(
+    [out, ...(fault === "missing-cli" ? [] : [cliPath])].map(async (path) => ({
+      path,
+      inode: (await stat(path)).ino,
+      bytes: await readFile(path),
+    })),
+  );
+  if (fault === "selection-path") await mkdir(selectionPath);
+  const key = "synthetic-selection-fixture-value",
+    roles = new RoleContext(current.origin, key);
+  const calls: string[] = [];
+  const refusedRead = new Error("controlled selection read refusal");
+  const snapshots: { owner: unknown; custody: unknown }[] = [];
+  const save = SelectionJournal.prototype.save;
+  const tracedSave = t.mock.method(
+    SelectionJournal.prototype,
+    "save",
+    async function (this: SelectionJournal) {
+      if (this.ownership.body.setupStage === "complete") {
+        assert.deepEqual(object(await readJson(selectionPath)).history, history);
+        assert.deepEqual(await readJson(out), current);
+        assert.deepEqual(await readJson(cliPath), cli);
+        if (fault === "complete-write") await chmod(ownerDir, 0o500);
+      }
+      await save.call(this);
+      snapshots.push({ owner: await readJson(ownerPath), custody: await readJson(custodyPath) });
+      if (fault === "observation-and-intent" && this.ownership.body.setupFailure)
+        await chmod(ownerDir, 0o500);
+    },
+  );
+  roles.call = (async ({
+    operationId,
+    path,
+    query,
+  }: {
+    operationId: string;
+    path: Record<string, string>;
+    query: Record<string, unknown>;
+  }) => {
+    calls.push(operationId);
+    const conversation = cases.find((proof) => proof.conversationId === path.id);
+    switch (operationId) {
+      case "getConfiguration":
+        return configuration;
+      case "describeTask":
+        return cases.find((proof) => proof.task.taskId === path.id)?.task;
+      case "getConversation":
+        return { conversation: { conversationId: conversation?.conversationId, agentId } };
+      case "getWorkspaceManifest":
+        return { workspaceId, revision: query.revision, manifest, manifestHash };
+      case "getCommitReceipt":
+        return receipts.find((receipt) => receipt.commitId === path.commitId);
+      case "replayEvents":
+        return { events: [{ eventSeq: 1 }], hasMore: false, retainedFloor: 0 };
+      case "describeWorkspace":
+        if (fault === "intent") await chmod(ownerDir, 0o500);
+        if (fault === "observation" || fault === "observation-and-intent") throw refusedRead;
+        return binding;
+      default:
+        assert.fail("Unexpected application operation");
+    }
+  }) as RoleContext["call"];
+  t.mock.timers.enable({ apis: ["Date"], now: f.currentTime("initial") });
+  try {
+    const run = runSelectionVerification(state, {
+      directory,
+      out,
+      current,
+      cli,
+      history,
+      roles,
+      key,
+    });
+    if (fault === "intent" || fault === "complete-write")
+      await assert.rejects(run, /Selection journal operation unavailable/);
+    else if (fault === "observation" || fault === "observation-and-intent")
+      await assert.rejects(run, (error) => error === refusedRead);
+    else if (fault === "stale-observation")
+      await assert.rejects(
+        run,
+        /Verify selection journal times out of order or outside initial job window/,
+      );
+    else if (fault === "deployment-mismatch" || fault === "cli-mismatch")
+      await assert.rejects(run, /output differs from provider checkpoint/);
+    else if (fault === "missing-cli") await assert.rejects(run, { code: "ENOENT" });
+    else if (fault === "selection-path") await assert.rejects(run, { code: "EEXIST" });
+    else await run;
+  } finally {
+    tracedSave.mock.restore();
+    t.mock.timers.reset();
+  }
+  assert.equal(calls.at(0), "getConfiguration");
+  assert.equal(calls.at(-1), "describeWorkspace");
+  const first = snapshots[0];
+  assert.ok(first);
+  assertSelectionOwnership(first.owner);
+  assert.equal(first.owner.body.setupStage, "verify-selection");
+  assert.equal(first.owner.body.cleanupIntentAt, undefined);
+  assert.equal(first.owner.body.cleanup, undefined);
+  for (const { owner, custody } of snapshots) {
+    assertSelectionOwnership(owner);
+    assert.equal(owner.body.mode, "verify-existing");
+    assert.equal(owner.jobId, initialJob.job.id);
+    assert.deepEqual(owner.producer, initialJob.producer);
+    assert.deepEqual(owner.body.issuanceDeployment, current);
+    assert.deepEqual(owner.body.executorIds, ["archived-a", "archived-b"]);
+    assert.notEqual(owner.body.agentRequestId, history.resources?.agentRequestId);
+    assert.notEqual(owner.body.workspaceRequestId, history.resources?.workspaceRequestId);
+    for (const key of [
+      "phases",
+      "stages",
+      "jobs",
+      "admissions",
+      "exports",
+      "executorRevocations",
+    ] as const)
+      assert.deepEqual(owner.body[key], []);
+    assert.deepEqual(object(custody).body, { roles: {} });
+  }
+  const owned = await readJson(ownerPath);
+  assertSelectionOwnership(owned);
+  if (fault)
+    assert.ok(snapshots.every(({ owner }) => object(object(owner).body).setupStage !== "complete"));
+  for (const { path, inode, bytes } of providerOutputs) {
+    assert.equal((await stat(path)).ino, inode);
+    assert.deepEqual(await readFile(path), bytes);
+  }
+  for (const path of [ownerPath, custodyPath]) assert.equal((await stat(path)).mode & 0o777, 0o600);
+  return {
+    f,
+    directory,
+    ownerDir,
+    custodyDir,
+    ownerPath,
+    custodyPath,
+    owned,
+    performed,
+    current,
+    initialJob,
+    history,
+    target,
+  };
+}
+
+test("failed verify cleanup intent cannot publish a projection or selection success", async (t) => {
+  const { directory, owned } = await verifySelectionFixture(t, "intent");
+  assert.equal(owned.body.cleanupIntentAt, undefined);
+  assert.equal(owned.body.cleanup, undefined);
+  await assert.rejects(stat(resolve(directory, "selection.json")), { code: "ENOENT" });
+  const diagnostic = object(
+    await readJson(resolve(directory, "diagnostic/selection-journal-failure.json")),
+  );
+  assert.equal(object(diagnostic.body).journalStep, "persist-ownership");
+});
+
+test("a failed verify observation retains its diagnostic and persists no-effect cleanup without success", async (t) => {
+  const { directory, owned, current } = await verifySelectionFixture(t, "observation");
+  assert.equal(owned.body.setupFailure?.stage, "verify-selection");
+  assert.equal(owned.body.setupFailure?.step, "verify-final-workspace");
+  assert.ok(owned.body.cleanupIntentAt);
+  assert.equal(owned.body.cleanup?.state, "complete");
+  assert.deepEqual(owned.body.cleanup?.finalDeployment, current);
+  await assert.rejects(stat(resolve(directory, "selection.json")), { code: "ENOENT" });
+});
+
+test("verify keeps a primary observation refusal when intent persistence also fails", async (t) => {
+  const { directory, owned } = await verifySelectionFixture(t, "observation-and-intent");
+  assert.equal(owned.body.cleanupIntentAt, undefined);
+  assert.equal(owned.body.setupFailure?.stage, "verify-selection");
+  assert.equal(owned.body.setupFailure?.step, "verify-final-workspace");
+  const diagnostic = object(
+    await readJson(resolve(directory, "diagnostic/selection-journal-failure.json")),
+  );
+  assert.equal(object(diagnostic.body).journalStep, "persist-ownership");
+  await assert.rejects(stat(resolve(directory, "selection.json")), { code: "ENOENT" });
+});
+
+test("local verify refuses an observation before the authenticated initial job", async (t) => {
+  const { directory, owned } = await verifySelectionFixture(t, "stale-observation");
+  assert.equal(owned.body.setupFailure?.stage, "cleanup");
+  assert.equal(owned.body.cleanupIntentAt, undefined);
+  await assert.rejects(stat(resolve(directory, "selection.json")), { code: "ENOENT" });
+});
+
+test("verify reuses exact provider outputs and persists selection before saving complete", async (t) => {
+  const { directory, owned } = await verifySelectionFixture(t);
+  assert.equal(owned.body.setupStage, "complete");
+  assert.ok((await stat(resolve(directory, "selection.json"))).isFile());
+});
+
+for (const fault of [
+  "deployment-mismatch",
+  "cli-mismatch",
+  "missing-cli",
+  "selection-path",
+  "complete-write",
+] as const) {
+  test(`verify finalization refuses ${fault} without publishing completion`, async (t) => {
+    const { directory, owned } = await verifySelectionFixture(t, fault);
+    assert.equal(owned.body.setupStage, "finalize");
+    if (fault === "complete-write") {
+      const diagnostic = object(
+        await readJson(resolve(directory, "diagnostic/selection-journal-failure.json")),
+      );
+      assert.equal(object(diagnostic.body).stage, "finalize");
+      assert.equal(object(diagnostic.body).journalStep, "persist-ownership");
+    } else {
+      assert.equal(owned.body.setupFailure?.stage, "finalize");
+      assert.equal(owned.body.setupFailure?.step, "enter-stage");
+    }
+    const selectionPath = resolve(directory, "selection.json");
+    if (fault === "selection-path") assert.ok((await stat(selectionPath)).isDirectory());
+    else await assert.rejects(stat(selectionPath), { code: "ENOENT" });
+  });
+}
+
+test("file-backed verify journal, independent cleanup and operate require exact current no-effect lineage", async (t) => {
+  const {
+    f,
+    directory,
+    ownerDir,
+    custodyDir,
+    ownerPath,
+    custodyPath,
+    owned,
+    performed,
+    current,
+    initialJob,
+    history,
+    target,
+  } = await verifySelectionFixture(t);
+  assert.equal(owned.body.setupStage, "complete");
+  assert.ok(owned.body.cleanupIntentAt);
+  const expected = {
+    schemaVersion: 1,
+    state: "complete",
+    roles: [
+      "writer",
+      "peer-a",
+      "peer-b",
+      ...[
+        "preferred-a",
+        "preferred-b",
+        "override-a",
+        "stale-revision",
+        "stale-executor",
+        "expired-grant",
+      ].flatMap((name) => [`${name}-client`, `${name}-export`]),
+    ].map((name) => ({ name, state: "not-issued" })),
+    stages: [],
+    jobs: [],
+    admissions: [],
+    executors: [],
+    finalDeployment: current,
+  };
+  assert.deepEqual(owned.body.cleanup, expected);
+  const selection = object(await readJson(resolve(directory, "selection.json")));
+  assert.deepEqual(selection.history, history);
+  assert.equal(object(selection.observation).providerDeploymentId, current.deploymentId);
+  assert.equal(object(selection.observation).casesSha256, sha256(canonicalJson(history.cases)));
+  const ownership = await f.addCurrent("selection-ownership", "initial", ownerDir);
+  const custody = await f.addCurrent("selection-custody", "initial", custodyDir);
+  const savedCustody = object(await readJson(custodyPath));
+  f.context.job = "cleanup";
+  f.activeJob("live-device-cleanup");
+  const cleanupInput = { loaded: f.input.loaded, context: f.context, target, ownership, custody };
+  const output = resolve(directory, "cleanup");
+  const cleanupPath = resolve(output, "selection-cleanup.json");
+  const cleanup = (update: Partial<typeof cleanupInput> = {}) =>
+    cleanupVerifySelection({ ...cleanupInput, ...update, out: output }, f.productionRequest());
+  const initialDirectory = resolve(directory, "public-initial");
+  const publicInitial = async ({
+    deployment = current,
+    payload = deployment,
+    jobId = initialJob.job.id,
+    runAttempt = initialJob.producer.runAttempt,
+  }: {
+    deployment?: DeploymentIdentity;
+    payload?: DeploymentIdentity;
+    jobId?: number;
+    runAttempt?: number;
+  } = {}) => {
+    const records = {
+      "deployment.json": payload,
+      "deployment.cli.json": await readJson(resolve(directory, "deployment.json.cli.json")),
+      "ownership.json": { state: "ready" },
+      "seed.json": { schemaVersion: 1, seed: {} },
+      "selection.json": selection,
+    };
+    for (const [path, contents] of Object.entries(records))
+      await saveJson(resolve(initialDirectory, path), contents, false);
+    await saveJson(
+      resolve(initialDirectory, "device-initial.json"),
+      {
+        schemaVersion: 1,
+        phase: "initial",
+        mode: "verify-existing",
+        sourceCommit: current.sourceCommit,
+        candidateSha256: current.candidateSha256,
+        scope: owned.scope,
+        producer: { ...initialJob.producer, runAttempt },
+        jobId,
+        deployment,
+        checkedAt: initialJob.checkedAt,
+        files: (await inventory(initialDirectory)).filter(
+          (file) => file.path !== "device-initial.json",
+        ),
+        cutover: phaseCutoverReceipt(
+          f.input.loaded.candidate,
+          current.candidateSha256,
+          current.workerName,
+        ),
+      },
+      false,
+    );
+    return f.addCurrent("deployment-initial", "initial", initialDirectory, runAttempt);
+  };
+  t.mock.timers.enable({ apis: ["Date"], now: f.currentTime("cleanup") });
+  try {
+    await assert.rejects(cleanup(), /One exact phase artifact required/);
+    await assert.rejects(stat(output), { code: "ENOENT" });
+    const otherAttempt = await publicInitial({ runAttempt: 2 });
+    await assert.rejects(cleanup(), /One exact phase artifact required/);
+    await assert.rejects(stat(output), { code: "ENOENT" });
+    f.forgetArtifact(otherAttempt);
+    const mismatch = {
+      ...current,
+      checkedAt: new Date(Date.parse(current.checkedAt) + 1).toISOString(),
+    };
+    for (const change of [{ deployment: mismatch, payload: current }, { payload: mismatch }]) {
+      const mismatched = await publicInitial(change);
+      const readsBefore = f.counts().originalReads;
+      await assert.rejects(cleanup(), /deployment differs from authenticated initial artifact/);
+      assert.equal(
+        f.counts().originalReads,
+        readsBefore + 6,
+        "Exact comparison after ZIP authentication",
+      );
+      await assert.rejects(stat(output), { code: "ENOENT" });
+      f.forgetArtifact(mismatched);
+    }
+    const wrongJob = await publicInitial({ jobId: initialJob.job.id + 1 });
+    await assert.rejects(cleanup(), /Device phase evidence unavailable/);
+    await assert.rejects(stat(output), { code: "ENOENT" });
+    f.forgetArtifact(wrongJob);
+    const exactInitial = await publicInitial();
+    const { loaded, context } = cleanupInput;
+    const request = f.productionRequest();
+    const anchor = await authorizeCurrentDeviceJob({ loaded, context }, request);
+    await assertLateVerifyJobRefusal(f, "reference-lookup", "replace", async () => {
+      const ownership = await findReference(
+        "selection-ownership",
+        loaded,
+        context,
+        undefined,
+        false,
+        request,
+      );
+      const custody = await findReference(
+        "selection-custody",
+        loaded,
+        context,
+        undefined,
+        false,
+        request,
+      );
+      await cleanupVerifySelection(
+        { ...cleanupInput, ownership, custody, out: output },
+        request,
+        anchor,
+      );
+    });
+    await assert.rejects(stat(output), { code: "ENOENT" });
+    for (const after of [custody, exactInitial]) {
+      await assertLateVerifyJobRefusal(f, after, "replace", cleanup);
+      await assert.rejects(stat(output), { code: "ENOENT" });
+    }
+    const readsBefore = f.counts().originalReads;
+    await cleanup();
+    assert.equal(f.counts().originalReads, readsBefore + 6, "Two production ZIP reads per archive");
+  } finally {
+    t.mock.timers.reset();
+  }
+  const result = object(await readJson(cleanupPath));
+  assert.equal((await stat(cleanupPath)).mode & 0o777, 0o600);
+  assert.equal(result.jobId, 91);
+  assert.deepEqual(result.ownership, ownership);
+  assert.deepEqual(result.custody, custody);
+  assert.deepEqual(result.body, expected);
+
+  const faultArchive = async (prefix: string, value: unknown) => {
+    const scratch = await temporary("fortipi-verify-selection-fault-");
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    await saveJson(resolve(scratch, `${prefix}.json`), value);
+    return f.addCurrent(prefix, prefix === "selection-cleanup" ? "cleanup" : "initial", scratch);
+  };
+  assertSelectionOwnership(performed);
+  assert.deepEqual(
+    performed.body.executorRevocations.map((row) => row.target.executorId),
+    ["archived-a", "archived-b"],
+  );
+  for (const executorRevocations of [[], [...performed.body.executorRevocations].reverse()])
+    assert.throws(() =>
+      assertSelectionOwnership({ ...performed, body: { ...performed.body, executorRevocations } }),
+    );
+  for (const shape of [
+    { setupAttempts: [] },
+    { setupStage: "create-conversations", setupStep: "enter-stage" },
+    { nativeClosure: "closed" },
+    ...(["phases", "stages", "jobs", "admissions", "exports"] as const).map((field) => ({
+      [field]: [{}],
+    })),
+    { roles: [...owned.body.roles].reverse() },
+  ])
+    assert.throws(() => assertSelectionOwnership({ ...owned, body: { ...owned.body, ...shape } }));
+  const noIntent = structuredClone(owned);
+  noIntent.body.setupStage = "verify-selection";
+  noIntent.body.setupStep = "enter-stage";
+  delete noIntent.body.cleanup;
+  delete noIntent.body.cleanupIntentAt;
+  assertSelectionOwnership(noIntent);
+  const badOwners = [
+    await faultArchive("selection-ownership", { ...performed, checkedAt: owned.checkedAt }),
+    await faultArchive("selection-ownership", { ...owned, jobId: 888 }),
+    await faultArchive("selection-ownership", {
+      ...owned,
+      body: { ...owned.body, executorRevocations: performed.body.executorRevocations },
+    }),
+    await faultArchive("selection-ownership", {
+      ...owned,
+      body: {
+        ...owned.body,
+        roles: [
+          { ...owned.body.roles[0], custodySha256: sha256("unowned") },
+          ...owned.body.roles.slice(1),
+        ],
+      },
+    }),
+    await faultArchive("selection-ownership", noIntent),
+  ];
+  const badCustodies = [
+    await faultArchive("selection-custody", {
+      ...savedCustody,
+      body: { roles: { writer: { unexpected: true } } },
+    }),
+    await faultArchive("selection-custody", {
+      ...savedCustody,
+      checkedAt: new Date(f.currentTime("initial") + 1).toISOString(),
+    }),
+  ];
+  const deniedOutput = resolve(directory, "denied");
+  const failedFinalization = structuredClone(owned);
+  failedFinalization.body.setupStage = "finalize";
+  failedFinalization.body.setupStep = "enter-stage";
+  failedFinalization.body.setupFailure = selectionSetupFailure("finalize", new Error());
+  assertSelectionOwnership(failedFinalization);
+  const finalizeOwnership = await faultArchive("selection-ownership", failedFinalization);
+  await assert.rejects(
+    cleanupVerifySelection(
+      { ...cleanupInput, ownership: finalizeOwnership, out: deniedOutput },
+      f.productionRequest(),
+    ),
+    /Successful verify initial journal incomplete/,
+  );
+  await assert.rejects(stat(deniedOutput), { code: "ENOENT" });
+  const at = (ms: number) => new Date(ms).toISOString();
+  assert.ok(initialJob.job.completedAt);
+  const alterObservation = (ms: number) => {
+    const issuanceDeployment = { ...current, checkedAt: at(ms) };
+    return { issuanceDeployment, cleanup: { ...expected, finalDeployment: issuanceDeployment } };
+  };
+  for (const change of [
+    alterObservation(Date.parse(initialJob.job.startedAt) - 1),
+    alterObservation(owned.body.createdAt + 1),
+    { createdAt: Date.parse(initialJob.job.startedAt) - 1 },
+    { cleanupIntentAt: at(owned.body.createdAt - 1) },
+    { cleanupIntentAt: at(Date.parse(owned.checkedAt) + 1) },
+    { cleanupIntentAt: at(Date.parse(initialJob.job.completedAt) + 1) },
+  ]) {
+    const badTime = { ...owned, body: { ...owned.body, ...change } };
+    const ownership = await faultArchive("selection-ownership", badTime);
+    await assert.rejects(
+      cleanupVerifySelection(
+        { ...cleanupInput, ownership, out: deniedOutput },
+        f.productionRequest(),
+      ),
+      /Verify selection journal times out of order or outside initial job window/,
+    );
+    await assert.rejects(stat(deniedOutput), { code: "ENOENT" });
+  }
+  for (const update of [
+    ...badOwners.map((ownership) => ({ ownership })),
+    ...badCustodies.map((custody) => ({ custody })),
+  ]) {
+    await assert.rejects(
+      cleanupVerifySelection(
+        { ...cleanupInput, ...update, out: deniedOutput },
+        f.productionRequest(),
+      ),
+    );
+    await assert.rejects(stat(deniedOutput), { code: "ENOENT" });
+  }
+  f.activeJob("operate");
+  f.context.job = "operate";
+  const reference = await f.addCurrent("selection-cleanup", "cleanup", output);
+  const operate = {
+    loaded: f.input.loaded,
+    context: f.context,
+    reference,
+    initialJob,
+    initialDeployment: current,
+    history,
+  };
+  const consume = (override: Partial<typeof operate> = {}) =>
+    authenticateVerifySelectionAttempt({ ...operate, ...override }, f.productionRequest());
+  await consume();
+  for (const after of [reference, custody])
+    for (const change of ["stop", "replace"] as const) {
+      const reads = f.counts().originalReads;
+      await assertLateVerifyJobRefusal(f, after, change, consume);
+      if (after === reference && change === "stop")
+        assert.equal(f.counts().originalReads, reads + 2, "Only the cleanup ZIP was read");
+    }
+  for (const [key, refs] of [
+    ["ownership", badOwners],
+    ["custody", badCustodies],
+  ] as const)
+    for (const ref of refs)
+      await assert.rejects(
+        consume({
+          reference: await faultArchive("selection-cleanup", { ...result, [key]: ref }),
+        }),
+      );
+  await assert.rejects(
+    consume({ history: { ...history, executorIds: ["foreign-a", "archived-b"] } }),
+  );
+  await assert.rejects(
+    consume({ initialJob: { ...initialJob, job: { ...initialJob.job, id: 888 } } }),
+  );
+  await assert.rejects(
+    consume({
+      initialDeployment: {
+        ...current,
+        checkedAt: new Date(f.currentTime("initial") + 1).toISOString(),
+      },
+    }),
+  );
+  const unexpectedRole = { ...expected.roles[0], receipt: { state: "complete" } };
+  await assert.rejects(
+    consume({
+      reference: await faultArchive("selection-cleanup", {
+        ...result,
+        body: { ...expected, roles: [unexpectedRole, ...expected.roles.slice(1)] },
+      }),
+    }),
+  );
+  for (const job of ["cleanup", "operate"] as const) {
+    const context = f.rerun(job);
+    const request = f.productionRequest();
+    const active = await authorizeCurrentDeviceJob({ loaded: f.input.loaded, context }, request);
+    assert.deepEqual(active.producer, { ...f.producer, runAttempt: 2 });
+    assert.equal(active.job.name, jobNames[job]);
+    assert.equal(active.job.id, rerunJobIds[job]);
+    assert.equal(active.job.completedAt, null);
+    const before = f.artifactAccess();
+    await assert.rejects(
+      job === "cleanup"
+        ? cleanupVerifySelection({ ...cleanupInput, context, out: deniedOutput }, request)
+        : authenticateVerifySelectionAttempt({ ...operate, context }, request),
+      /Device phase evidence unavailable/,
+    );
+    assert.deepEqual(f.artifactAccess(), before, `${job} must refuse before any artifact read`);
+    await assert.rejects(stat(deniedOutput), { code: "ENOENT" });
+  }
+  assert.deepEqual(await readJson(ownerPath), owned);
+  assert.deepEqual(await readJson(custodyPath), savedCustody);
+  assert.deepEqual(await readJson(cleanupPath), result);
+});
+
+test("rerun transport retains the completed prior attempt and its original ZIP", async (t) => {
+  const { f, ownerDir, ownerPath, owned } = await verifySelectionFixture(t);
+  const reference = await f.addCurrent("selection-ownership", "initial", ownerDir);
+  const request = f.productionRequest();
+  const run = `/repos/${REPOSITORY}/actions/runs/${reference.runId}`;
+  for (const job of ["cleanup", "operate"] as const) {
+    f.rerun(job);
+    const latest = object(await request(run));
+    assert.equal(latest.run_attempt, 2);
+    assert.equal(latest.status, "in_progress");
+    assert.deepEqual(await request(`${run}/attempts/2`), latest);
+    const active = object(await request(`${run}/attempts/2/jobs?per_page=100&page=1`));
+    assert.ok(Array.isArray(active.jobs));
+    const row = object(active.jobs.find((entry) => object(entry).name === jobNames[job]));
+    assert.equal(row.id, rerunJobIds[job]);
+    assert.equal(row.status, "in_progress");
+    assert.equal(row.conclusion, null);
+  }
+  const prior = object(await request(`${run}/attempts/1`));
+  assert.equal(prior.run_attempt, 1);
+  assert.equal(prior.status, "completed");
+  assert.equal(prior.conclusion, "success");
+  const completed = object(await request(`${run}/attempts/1/jobs?per_page=100&page=1`));
+  assert.ok(Array.isArray(completed.jobs));
+  for (const [name, id] of [
+    [jobNames.initial, owned.jobId],
+    [jobNames.cleanup, 91],
+  ] as const) {
+    const row = object(completed.jobs.find((entry) => object(entry).name === name));
+    assert.equal(row.id, id);
+    assert.equal(row.status, "completed");
+    assert.equal(row.conclusion, "success");
+  }
+  const metadata = object(
+    await request(`/repos/${REPOSITORY}/actions/artifacts/${reference.artifactId}`),
+  );
+  assert.equal(metadata.name, reference.artifactName);
+  assert.equal(metadata.digest, reference.artifactDigest);
+  assert.deepEqual(
+    await request.verifyArtifact(reference, "selection-ownership.json"),
+    await readFile(ownerPath),
+  );
+});
+
+test("failed and cancelled verify initial jobs project matching no-effect cleanup without a public artifact", async (t) => {
+  const { f, directory, ownerDir, custodyDir, owned, target } = await verifySelectionFixture(
+    t,
+    "observation",
+  );
+  const ownership = await f.addCurrent("selection-ownership", "initial", ownerDir);
+  const custody = await f.addCurrent("selection-custody", "initial", custodyDir);
+  f.context.job = "cleanup";
+  f.activeJob("live-device-cleanup");
+  const publish = (out: string) =>
+    cleanupVerifySelection(
+      { loaded: f.input.loaded, context: f.context, target, ownership, custody, out },
+      f.productionRequest(),
+    );
+  for (const conclusion of ["failure", "cancelled"] as const) {
+    f.initialConclusion(conclusion);
+    const listed = f.counts().activeArtifactListings;
+    if (conclusion === "failure") {
+      const denied = resolve(directory, "stopped-cleanup");
+      await assertLateVerifyJobRefusal(f, custody, "stop", () => publish(denied));
+      await assert.rejects(stat(denied), { code: "ENOENT" });
+    }
+    const out = resolve(directory, conclusion);
+    await publish(out);
+    assert.equal(
+      f.counts().activeArtifactListings,
+      listed,
+      "No public initial lookup for a failed or cancelled job",
+    );
+    const artifact = object(await readJson(resolve(out, "selection-cleanup.json")));
+    assert.deepEqual(artifact.body, owned.body.cleanup);
+    assert.deepEqual(artifact.ownership, ownership);
+    assert.deepEqual(artifact.custody, custody);
+  }
+});
+
+async function assertLateVerifyJobRefusal(
+  f: Awaited<ReturnType<typeof fixture>>,
+  after: ArtifactReference | "reference-lookup",
+  change: "stop" | "replace",
+  consume: () => Promise<void>,
+) {
+  const before = f.counts().changedJobReads;
+  const reset = f.changeActiveJobAfter(after, change);
+  try {
+    await assert.rejects(
+      consume,
+      change === "stop"
+        ? /Device phase evidence unavailable/
+        : /Current verify selection job changed/,
+    );
+    assert.ok(
+      f.counts().changedJobReads > before,
+      "Exact job reread after the selected evidence read",
+    );
+  } finally {
+    reset();
+  }
+}
 
 test("current immutable-main recovery job is independently authenticated before protected cleanup", async (t) => {
   const f = await fixture(t);
@@ -241,6 +1148,7 @@ async function fixture(
       reference: ArtifactReference;
       bytes: Buffer;
       phase: keyof typeof originalStart;
+      currentTime?: string;
     }
   >();
   const deployment: DeploymentIdentity = {
@@ -370,11 +1278,20 @@ async function fixture(
     selected = 0,
     apiCalls = 0,
     artifactLookups = 0,
+    activeArtifactListings = 0,
+    zipRequests = 0,
+    priorInitialConclusion = "success",
+    nextArtifactId = 1000,
     originalReads = 0,
     originalReadsAtFault = 0;
   const afterOriginalRead = () => originalReads > originalReadsAtFault;
   let historical = false;
   let activeJob = ownershipOnly ? "live-device-cleanup" : "operate";
+  let rerunJob: keyof typeof rerunJobIds | undefined;
+  let jobChange:
+    | { after: number | "reference-lookup"; triggered: boolean; change: "stop" | "replace" }
+    | undefined;
+  let changedJobReads = 0;
   const context: CurrentDeviceJobContext = {
     job: ownershipOnly ? "cleanup" : "operate",
     runId: 81,
@@ -399,7 +1316,7 @@ async function fixture(
       run_id: 81,
       head_sha: c.sourceCommit,
       status: "completed",
-      conclusion: "success",
+      conclusion: name === "initial" ? priorInitialConclusion : "success",
       started_at: wireTime(now - (prior.length - index) * 10000 - 10000),
       completed_at: wireTime(
         now - (fault === "wrong-order" ? 4000 : (prior.length - index) * 10000 + 2000),
@@ -408,11 +1325,49 @@ async function fixture(
       runner_name: `GitHub-hosted-prior-${name}`,
       labels: ["ubuntu-24.04"],
     }));
+  const labels = () =>
+    fault === "self-hosted" ? ["ubuntu-24.04", "self-hosted"] : ["ubuntu-24.04"];
+  const phaseJob = () => ({
+    id: fault === "current-job-after-original" && afterOriginalRead() ? 92 : 91,
+    name: fault === "job-name" ? "foreign-job" : jobNames[phase],
+    run_id: producer.runId,
+    head_sha: c.sourceCommit,
+    status: fault === "unfinished" ? "in_progress" : "completed",
+    conclusion:
+      fault === "unfinished"
+        ? null
+        : fault === "failed-job"
+          ? "failure"
+          : fault === "cancelled-job"
+            ? "cancelled"
+            : fault === "skipped-job"
+              ? "skipped"
+              : "success",
+    started_at: wireTime(now - 5000),
+    completed_at: wireTime(now - 1000),
+    runner_id: 191,
+    runner_name: "GitHub-hosted-phase",
+    labels: labels(),
+  });
+  const currentJob = (name: string, id: number, startedAt: number) => ({
+    id,
+    name,
+    run_id: producer.runId,
+    head_sha: c.sourceCommit,
+    status: "in_progress",
+    conclusion: null,
+    started_at: wireTime(startedAt),
+    completed_at: null,
+    runner_id: 199,
+    runner_name: "GitHub-hosted-current",
+    labels: labels(),
+  });
   const server = await httpFixture((req, res) => {
     assert.equal(req.method, "GET");
     assert.equal(req.headers.authorization, undefined);
     apiCalls++;
     const path = req.url ?? "";
+    if (path.endsWith("/zip")) zipRequests++;
     const send = (value: unknown) => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(value));
@@ -429,6 +1384,7 @@ async function fixture(
     if (original && path.startsWith("/original-")) {
       originalReads++;
       res.end(fault === "original-zip-drift" ? archive.bytes : original.bytes);
+      if (jobChange?.after === original.reference.artifactId) jobChange.triggered = true;
       return;
     }
     if (path.endsWith("/zip")) {
@@ -510,52 +1466,50 @@ async function fixture(
         updated_at: wireTime(now - 70_000),
       });
     }
-    if (path.includes("/jobs?"))
-      return send({
-        total_count: 2 + prior.length,
-        jobs: [
+    const runPath = `${base}/actions/runs/${producer.runId}`;
+    const attempt1 = `${runPath}/attempts/1`;
+    const attempt2 = `${runPath}/attempts/2`;
+    const jobPage = "/jobs?per_page=100&page=1";
+    if (rerunJob && path === `${attempt2}${jobPage}`) {
+      const active = currentJob(jobNames[rerunJob], rerunJobIds[rerunJob], now);
+      return send({ total_count: 1, jobs: [active] });
+    }
+    if (path === `${attempt1}${jobPage}`) {
+      if (rerunJob) {
+        const jobs = [
           ...priorJobs(),
+          phaseJob(),
           {
-            id: fault === "current-job-after-original" && afterOriginalRead() ? 92 : 91,
-            name: fault === "job-name" ? "foreign-job" : jobNames[phase],
-            run_id: 81,
-            head_sha: c.sourceCommit,
-            status: fault === "unfinished" ? "in_progress" : "completed",
-            conclusion:
-              fault === "unfinished"
-                ? null
-                : fault === "failed-job"
-                  ? "failure"
-                  : fault === "cancelled-job"
-                    ? "cancelled"
-                    : fault === "skipped-job"
-                      ? "skipped"
-                      : "success",
-            started_at: wireTime(now - 5000),
-            completed_at: wireTime(now - 1000),
-            runner_id: 191,
-            runner_name: "GitHub-hosted-phase",
-            labels: fault === "self-hosted" ? ["ubuntu-24.04", "self-hosted"] : ["ubuntu-24.04"],
+            ...currentJob(jobNames.operate, 99, now - 1000),
+            status: "completed",
+            conclusion: "success",
+            completed_at: wireTime(now),
           },
-          {
-            id: 99,
-            name: activeJob,
-            run_id: 81,
-            head_sha: c.sourceCommit,
-            status: "in_progress",
-            conclusion: null,
-            started_at: wireTime(now - 500),
-            completed_at: null,
-            runner_id: 199,
-            runner_name: "GitHub-hosted-current",
-            labels: fault === "self-hosted" ? ["ubuntu-24.04", "self-hosted"] : ["ubuntu-24.04"],
-          },
-        ],
-      });
+        ];
+        return send({ total_count: jobs.length, jobs });
+      }
+      // Only the exact active job changes; both aggregate run records stay in progress.
+      const change = jobChange?.triggered ? jobChange.change : undefined;
+      if (change) changedJobReads++;
+      const samePhase = activeJob === jobNames[phase];
+      const active = currentJob(
+        activeJob,
+        change === "replace" ? 100 : samePhase ? 91 : 99,
+        now - (samePhase ? 5000 : 500),
+      );
+      const jobs = [
+        ...priorJobs(),
+        ...(samePhase ? [] : [phaseJob()]),
+        change === "stop"
+          ? { ...active, status: "completed", conclusion: "cancelled", completed_at: wireTime(now) }
+          : active,
+      ];
+      return send({ total_count: jobs.length, jobs });
+    }
     if (path.includes("/actions/artifacts/")) {
       artifactLookups++;
       if (original) {
-        const { reference, phase, bytes } = original;
+        const { reference, phase, bytes, currentTime } = original;
         const wrongWindow = phase === "cleanup" ? "operate" : "cleanup";
         return send({
           id: reference.artifactId,
@@ -563,7 +1517,8 @@ async function fixture(
           digest: reference.artifactDigest,
           expired: false,
           size_in_bytes: bytes.length,
-          created_at: originalTime(fault === "original-window" ? wrongWindow : phase),
+          created_at:
+            currentTime ?? originalTime(fault === "original-window" ? wrongWindow : phase),
           expires_at: wireTime(
             fault === "original-expired" ||
               (fault === "original-expired-after-zip" && afterOriginalRead())
@@ -571,7 +1526,7 @@ async function fixture(
               : now + 60_000,
           ),
           workflow_run: {
-            id: originalProducer.runId,
+            id: reference.runId,
             repository_id: REPOSITORY_ID,
             head_repository_id: REPOSITORY_ID,
             head_sha: c.sourceCommit,
@@ -631,10 +1586,27 @@ async function fixture(
         },
       });
     }
-    if (path.includes("/actions/runs/81"))
+    if (path.startsWith(`${base}/actions/runs/81/artifacts?`)) {
+      activeArtifactListings++;
+      if (jobChange?.after === "reference-lookup") jobChange.triggered = true;
+      const artifacts = [...originals.values()]
+        .filter(({ reference }) => reference.runId === 81)
+        .map(({ reference }) => ({
+          id: reference.artifactId,
+          name: reference.artifactName,
+          digest: reference.artifactDigest,
+          expired: false,
+        }));
+      return send({ total_count: artifacts.length, artifacts });
+    }
+    if (path === runPath || path === attempt1 || (rerunJob && path === attempt2)) {
+      const superseded =
+        !!rerunJob || fault === "attempt" || (fault === "attempt-after-zip" && reads > 0);
+      const runAttempt = path === attempt2 || (path === runPath && superseded) ? 2 : 1;
+      const completed = historical || (!!rerunJob && runAttempt === 1);
       return send({
-        id: 81,
-        run_attempt: fault === "attempt" || (fault === "attempt-after-zip" && reads > 0) ? 2 : 1,
+        id: producer.runId,
+        run_attempt: runAttempt,
         workflow_id: context.job === "selection-recovery" ? 72 : 71,
         head_sha: fault === "source" ? "d".repeat(40) : c.sourceCommit,
         head_branch: "main",
@@ -643,8 +1615,8 @@ async function fixture(
           context.job === "selection-recovery"
             ? ".github/workflows/selection-cleanup-recovery.yml"
             : producer.workflowPath,
-        status: historical ? "completed" : "in_progress",
-        conclusion: historical
+        status: completed ? "completed" : "in_progress",
+        conclusion: completed
           ? fault === "failed-job"
             ? "failure"
             : fault === "cancelled-job"
@@ -653,8 +1625,9 @@ async function fixture(
           : null,
         repository: { id: REPOSITORY_ID },
         head_repository: { id: REPOSITORY_ID },
-        updated_at: wireTime(now - 1000),
+        updated_at: wireTime(rerunJob ? now : now - 1000),
       });
+    }
     res.statusCode = 404;
     res.end();
   });
@@ -709,10 +1682,30 @@ async function fixture(
     originalJob,
     originalTime,
     productionRequest: () => githubRequest(undefined, server.transport),
+    currentTime: (name: "initial" | "cleanup") => now - (name === "initial" ? 37_000 : 2_000),
+    currentInitial: priorJobs()[0],
+    async addCurrent(
+      prefix: string,
+      phase: "initial" | "cleanup",
+      directory: string,
+      runAttempt = context.runAttempt,
+    ) {
+      const zip = await directoryArchive(directory);
+      t.after(zip.close);
+      const reference = {
+        ...ref(nextArtifactId++, prefix),
+        runAttempt,
+        artifactName: `${prefix}-${c.sourceCommit}-${c.scope}-${context.runId}-${runAttempt}`,
+        artifactDigest: `sha256:${sha256(zip.bytes)}`,
+      };
+      const currentTime = wireTime(now - (phase === "initial" ? 36_000 : 2_000));
+      originals.set(reference.artifactId, { reference, bytes: zip.bytes, phase, currentTime });
+      return reference;
+    },
     async addOriginal(prefix: string, phase: keyof typeof originalStart, directory: string) {
       const zip = await directoryArchive(directory);
       t.after(zip.close);
-      const id = 1000 + originals.size;
+      const id = nextArtifactId++;
       const { runId, runAttempt } = originalProducer;
       const reference = {
         ...ref(id, prefix),
@@ -730,7 +1723,44 @@ async function fixture(
     selectionInput: { loaded: input.loaded, ownership: primary, custody: custodyRef, context },
     expectedPayloads,
     cipherBytes,
-    counts: () => ({ reads, selected, apiCalls, artifactLookups, originalReads }),
+    counts: () => ({
+      reads,
+      selected,
+      apiCalls,
+      artifactLookups,
+      originalReads,
+      activeArtifactListings,
+      changedJobReads,
+    }),
+    changeActiveJobAfter: (
+      after: ArtifactReference | "reference-lookup",
+      change: "stop" | "replace",
+    ) => {
+      jobChange = {
+        after: typeof after === "string" ? after : after.artifactId,
+        triggered: false,
+        change,
+      };
+      return () => {
+        jobChange = undefined;
+      };
+    },
+    artifactAccess: () => ({
+      artifactLookups,
+      activeArtifactListings,
+      zipRequests,
+      reads,
+      originalReads,
+    }),
+    rerun: (job: keyof typeof rerunJobIds): CurrentDeviceJobContext => {
+      assert.equal(phase, "cleanup");
+      rerunJob = job;
+      return { ...context, job, runAttempt: 2 };
+    },
+    forgetArtifact: (reference: ArtifactReference) => originals.delete(reference.artifactId),
+    initialConclusion: (conclusion: "failure" | "cancelled") => {
+      priorInitialConclusion = conclusion;
+    },
     fault: (value: string) => {
       fault = value;
       originalReadsAtFault = originalReads;
