@@ -95,8 +95,9 @@
   "exceptions": [],
   "resolutions": [
     {
-      "identity": "tar@8.1.0",
-      "importers": ["."]
+      "identity": "tar@8.2.3",
+      "importers": ["."],
+      "parents": ["node-gyp@13.2.0"]
     },
     {
       "identity": "ws@8.23.1",

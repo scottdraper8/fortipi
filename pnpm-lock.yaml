@@ -227,8 +227,8 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
       tar:
-        specifier: 8.1.0
-        version: 8.1.0
+        specifier: 8.2.3
+        version: 8.2.3
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -2173,8 +2173,8 @@ packages:
     resolution: {integrity: sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==}
     engines: {node: '>=18'}
 
-  tar@8.1.0:
-    resolution: {integrity: sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw==}
+  tar@8.2.3:
+    resolution: {integrity: sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==}
     engines: {node: '>=22'}
 
   tinyglobby@0.2.17:
@@ -3786,7 +3786,7 @@ snapshots:
       nopt: 10.0.1
       proc-log: 7.0.0
       semver: 7.8.6
-      tar: 8.1.0
+      tar: 8.2.3
       tinyglobby: 0.2.17
       undici: 8.14.1
       which: 7.0.0
@@ -3941,7 +3941,7 @@ snapshots:
 
   supports-color@10.2.2: {}
 
-  tar@8.1.0: {}
+  tar@8.2.3: {}
 
   tinyglobby@0.2.17:
     dependencies:
