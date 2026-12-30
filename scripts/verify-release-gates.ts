@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, lstatSync, renameSync, type Stats } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -422,6 +422,38 @@ export async function saveJson(path: string, value: unknown, exclusive = true): 
       await rm(target, { force: true });
     }
   }
+  await syncJsonParent(path);
+  return sha256(data);
+}
+
+export async function reserveReadinessContext(directory: string, out: string) {
+  const root = resolve(directory);
+  const path = resolve(root, "readiness-context.json");
+  assert.equal(resolve(out), path, "Readiness context must be readiness-context.json in its root");
+  await mkdir(root, { mode: 0o700 });
+  return async (value: unknown, assertFresh: () => void): Promise<void> => {
+    const staged = `${path}.${randomUUID()}.tmp`;
+    const handle = await open(staged, "wx", 0o600);
+    try {
+      try {
+        await handle.writeFile(`${canonicalJson(value)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      // The reserved private root excludes competing job writers between the check and rename.
+      assert.ok(!lstatSync(path, { throwIfNoEntry: false }), "Readiness context exists");
+      assertFresh();
+      renameSync(staged, path);
+    } catch (error) {
+      await rm(staged, { force: true });
+      throw error;
+    }
+    await syncJsonParent(path);
+  };
+}
+
+async function syncJsonParent(path: string): Promise<void> {
   if (process.platform !== "win32") {
     const parent = await open(dirname(path), "r");
     try {
@@ -430,7 +462,6 @@ export async function saveJson(path: string, value: unknown, exclusive = true): 
       await parent.close();
     }
   }
-  return sha256(data);
 }
 export async function inventory(
   root: string,
@@ -1056,7 +1087,7 @@ async function verifyProducerAuthority(
   now: number,
   expectedMetadataSha256: string | undefined,
   requireFreshness: boolean,
-): Promise<void> {
+): Promise<number> {
   assertProducer(producer);
   const rule = policy[kind];
   assert.equal(producer.workflowPath, `.github/workflows/${rule.workflow}`);
@@ -1135,7 +1166,8 @@ async function verifyProducerAuthority(
   const end = Date.parse(string(attempt.updated_at));
   const created = Date.parse(string(saved.created_at));
   assert.ok(created >= start && created <= end, "Artifact outside verified attempt window");
-  assert.ok(Date.parse(string(saved.expires_at)) > now, "Expired artifact");
+  const expiresAt = Date.parse(string(saved.expires_at));
+  assert.ok(expiresAt > now, "Expired artifact");
   assert.ok(
     jobs.some(
       (job) =>
@@ -1165,6 +1197,7 @@ async function verifyProducerAuthority(
       "Receipt bytes differ from actual producer archive",
     );
   }
+  return expiresAt;
 }
 
 export async function verifyProducer(
@@ -1175,7 +1208,7 @@ export async function verifyProducer(
   request: GitHubRequest,
   now = Date.now(),
   expectedMetadataSha256?: string,
-): Promise<void> {
+): Promise<number> {
   return verifyProducerAuthority(
     candidate,
     kind,
@@ -1194,7 +1227,7 @@ export async function verifyHistoricalCandidateProducer(
   request: GitHubRequest,
   now = Date.now(),
 ): Promise<void> {
-  return verifyProducerAuthority(
+  await verifyProducerAuthority(
     candidate,
     "candidate",
     candidate.producer,
@@ -1621,6 +1654,98 @@ export function cliArgs(args = process.argv.slice(3)): Record<string, string> {
   }
   return result;
 }
+const isAccessProof = ({ receipt }: ProofInput) =>
+  receipt.kind === "access" || receipt.kind === "cloudflare-access";
+
+async function authenticateDeploymentProof(
+  proof: ProofInput,
+  candidate: CandidateManifest,
+  candidateHash: string,
+  request: GitHubRequest,
+  now?: number,
+): Promise<number> {
+  const r = proof.receipt;
+  assertGate(r);
+  assert.equal(r.candidateSha256, candidateHash, "Proof receipt differs from candidate hash");
+  assert.equal(
+    proof.artifact.candidateSha256,
+    candidateHash,
+    "Proof reference differs from candidate hash",
+  );
+  assert.equal(r.sourceCommit, candidate.sourceCommit, "Proof source differs from candidate");
+  assert.equal(r.scope, candidate.scope, "Proof scope differs from candidate");
+  freshness(r.checkedAt, 24, now);
+  const path = resolve(proof.directory, "gate.json");
+  const gateBytes = await regularBytes(path);
+  assert.deepEqual(
+    JSON.parse(gateBytes.toString("utf8")),
+    r,
+    "Receipt object differs from saved bytes",
+  );
+  const gateHash = sha256(gateBytes);
+  const expiresAt = await verifyProducer(
+    candidate,
+    r.kind,
+    r.producer,
+    proof.artifact,
+    request,
+    now,
+    gateHash,
+  );
+  await verifyPayload(proof.directory, r.files, ["gate.json"]);
+  assert.equal(sha256(await regularBytes(path)), gateHash);
+  return expiresAt;
+}
+
+export async function selectReadinessAccessProof(
+  candidate: CandidateManifest,
+  candidateHash: string,
+  proofs: ProofInput[],
+  request: GitHubRequest,
+  targetAccountBindingSha256: string,
+): Promise<{ proof: ProofInput; assertFresh: () => void }> {
+  const access = proofs.filter(isAccessProof);
+  assert.ok(access.length >= 1 && access.length <= 2, "Expected one or two access prerequisites");
+  assert.ok(
+    access.filter((p) => p.receipt.kind === "access").length <= 1,
+    "Duplicate publication access proof",
+  );
+  assert.equal(
+    new Set(access.map((p) => p.artifact.artifactId)).size,
+    access.length,
+    "Duplicate access artifact",
+  );
+  const accounts: {
+    proof: ProofInput;
+    accountBindingSha256: string;
+    expiresAt: number;
+    checkedAt: string;
+  }[] = [];
+  for (const proof of access) {
+    const expiresAt = await authenticateDeploymentProof(proof, candidate, candidateHash, request);
+    const { accountBindingSha256 } = await readAccessGate(proof, candidate);
+    accounts.push({ proof, accountBindingSha256, expiresAt, checkedAt: proof.receipt.checkedAt });
+  }
+  // Uniqueness depends on the entire authenticated set remaining fresh.
+  const assertFresh = () => {
+    const now = Date.now();
+    for (const { expiresAt, checkedAt } of accounts) {
+      assert.ok(expiresAt > now, "Expired access artifact");
+      freshness(checkedAt, 24, now);
+    }
+  };
+  assertFresh();
+  const matches = accounts.filter(
+    ({ accountBindingSha256 }) => accountBindingSha256 === targetAccountBindingSha256,
+  );
+  const match = matches[0];
+  assert.ok(
+    matches.length === 1 && match,
+    "Exactly one authenticated access proof must match the target account",
+  );
+  return { proof: match.proof, assertFresh };
+}
+
 export async function verifyDeploymentGates(
   candidate: CandidateManifest,
   candidateHash: string,
@@ -1637,9 +1762,7 @@ export async function verifyDeploymentGates(
   digest(candidateHash);
   assert.equal(candidateArtifact.candidateSha256, candidateHash);
   digest(targetAccountBindingSha256);
-  const access = proofs.filter(
-    (p) => p.receipt.kind === "access" || p.receipt.kind === "cloudflare-access",
-  );
+  const access = proofs.filter(isAccessProof);
   assert.equal(access.length, 1, "Exactly one Cloudflare access prerequisite required");
   const accessKind = access[0]?.receipt.kind;
   assert.ok(accessKind === "access" || accessKind === "cloudflare-access");
@@ -1652,37 +1775,12 @@ export async function verifyDeploymentGates(
     assert.equal(matches.length, 1, `Missing/duplicate ${kind} prerequisite`);
     const proof = matches[0];
     assert.ok(proof);
-    const r = structuredClone(proof.receipt);
-    assertGate(r);
-    assert.equal(r.candidateSha256, candidateHash);
-    assert.equal(proof.artifact.candidateSha256, candidateHash);
-    assert.equal(r.sourceCommit, candidate.sourceCommit);
-    assert.equal(r.scope, candidate.scope);
-    freshness(r.checkedAt, 24, now);
-    const gateBytes = await regularBytes(resolve(proof.directory, "gate.json"));
-    assert.deepEqual(
-      JSON.parse(gateBytes.toString("utf8")),
-      r,
-      "Receipt object differs from saved bytes",
-    );
-    await verifyProducer(
-      candidate,
-      kind,
-      r.producer,
-      proof.artifact,
-      request,
-      now,
-      sha256(gateBytes),
-    );
-    await verifyPayload(proof.directory, r.files, ["gate.json"]);
-    assert.equal(
-      sha256(await regularBytes(resolve(proof.directory, "gate.json"))),
-      sha256(gateBytes),
-    );
+    await authenticateDeploymentProof(proof, candidate, candidateHash, request, now);
+    const r = proof.receipt;
     if (kind === "integrated")
       compatibilityTimes.push(
         await readCompatibilityGate(
-          { ...proof, receipt: r },
+          proof,
           candidate,
           candidateHash,
           candidateArtifact,
@@ -1691,7 +1789,7 @@ export async function verifyDeploymentGates(
         ),
       );
     if (kind === "access" || kind === "cloudflare-access") {
-      const result = await readAccessGate({ ...proof, receipt: r }, candidate, now);
+      const result = await readAccessGate(proof, candidate, now);
       assert.equal(
         result.accountBindingSha256,
         targetAccountBindingSha256,
@@ -1756,11 +1854,17 @@ export async function assembleProofs(
   }
   await saveJson(out, { schemaVersion: 1, candidateArtifact, proofs });
 }
-export async function readProofBundle(
-  path: string,
-): Promise<{ candidateArtifact: ArtifactReference; proofs: ProofInput[] }> {
-  const data = object(await readJson(path));
+export async function readProofBundle(path: string, expectedSha256?: string) {
+  const bytes = await regularBytes(path);
+  if (expectedSha256 !== undefined)
+    assert.equal(sha256(bytes), digest(expectedSha256), "Deployment proof bundle digest mismatch");
+  const data = object(JSON.parse(bytes.toString("utf8")));
   assert.equal(data.schemaVersion, 1);
+  return readProofInputs(data);
+}
+async function readProofInputs(
+  data: Record<string, unknown>,
+): Promise<{ candidateArtifact: ArtifactReference; proofs: ProofInput[] }> {
   assert.ok(Array.isArray(data.proofs));
   const proofs: ProofInput[] = [];
   for (const item of data.proofs) {
@@ -2061,24 +2165,15 @@ if (import.meta.main) {
     const candidatePath = resolve(string(args.candidate));
     const candidate = await readJson(candidatePath);
     assertCandidate(candidate);
-    const data = object(await readJson(resolve(string(args.proofs))));
-    assert.ok(Array.isArray(data.proofs));
-    const proofs: ProofInput[] = [];
-    for (const item of data.proofs) {
-      const p = object(item);
-      const directory = resolve(string(p.directory));
-      const receipt = await readJson(resolve(directory, "gate.json"));
-      assertGate(receipt);
-      proofs.push({
-        artifact: object(p.artifact) as unknown as ArtifactReference,
-        receipt,
-        directory,
-      });
-    }
+    const proofsPath = resolve(string(args.proofs));
+    const { candidateArtifact, proofs } =
+      process.argv[2] === "deployment"
+        ? await readProofBundle(proofsPath, args["proofs-sha256"])
+        : await readProofInputs(object(await readJson(proofsPath)));
     const base = [
       candidate,
       sha256(await regularBytes(candidatePath)),
-      object(data.candidateArtifact) as unknown as ArtifactReference,
+      candidateArtifact,
       proofs,
       githubRequest(process.env.GITHUB_TOKEN),
     ] as const;
