@@ -172,16 +172,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "d414dccaea47e4ce00b4e9019739efab0c1120f6",
-        "version": "v1.20261223.1",
-        "sha256": "51868500d2048eb7c2df7a885a85a21a56a35c2111a432cac7928db1b592921d",
+        "commit": "33db745f9b9c8c8588521e76fc589ac1b79c62ae",
+        "version": "v1.20261227.1",
+        "sha256": "534313a65945749a8ad55d69dccc6f3245ada040357c2fa4ee10395b0b958af4",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-25T04:38:58.000Z",
-      "reviewNote": "Reviewed workerd v1.20261219.1..v1.20261223.1 (4e3dfb4d..d414dcca; 84 commits). Fixes cover reentrant JS-RPC cancellation/input locks, hibernatable WebSocket acceptance/close, SQL rollback and cursor errors, stream rejection handling, stale IoContext calls, Buffer/MIME bounds and internal unsafe-eval access. V8, SQLite and zlib move; TypeScript event/AbortSignal, SQL storage and AsyncLocalStorage implementations are gated, and node:dgram remains behind experimental udp_egress. No CVE is disclosed. FortiPi's 2026-11-10 date enables none of these new gates; production is Cloudflare-managed and the exact local cohort remains Wrangler 4.172.1 / Miniflare/workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN as a reference only; adoption requires coherent RPC, DO, WebSocket, stream, SQL, memory and recovery qualification."
+      "reviewedAt": "2026-12-30T03:48:45.559Z",
+      "reviewNote": "SAFE_RETAIN, reference only. Reviewed workerd v1.20261223.1..v1.20261227.1 (53 commits/223 paths): SQLite rollback/counters, DO shutdown and WebSocket routing, RPC/stream lifetimes, headers, Loader Wasm and container stderr. On the unchanged local cohort, ordinary Store, Capacity and StorageBudget refusals left no partial state; valid retries and Workspace commit receipts survived reopen. The full ControlPlane fixture did not reach readiness because a protected vendor input blocked bundling. Retain Wrangler 4.172.1, Miniflare/workerd 1.20261207.1, workers-types 5.20261124.2, date 2026-11-10 and no_web_socket_compression. No runtime, flag or paid capability is adopted. The public tag contains the rollback fix; managed coverage is assumed by the operator, not attested. Exact-candidate integration and hosted gates remain required."
     },
     "node": {
       "catalogSha256": "0a488087c41ec420785d701b374ddaec6ba80d9cc422ad935b82918978dc6869",
