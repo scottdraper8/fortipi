@@ -202,7 +202,7 @@ export function projectRegistryOwnerClosure(
         transitivePeerDependencies: [...node.transitivePeerDependencies],
         externalSubtree: subtree ? structuredClone(subtree) : null,
       });
-      keys.push(...Object.values(required), ...Object.values(optional));
+      keys.push(...Object.values({ ...required, ...optional }));
     }
     const listed = new Set(owner.contexts);
     assert.ok(
