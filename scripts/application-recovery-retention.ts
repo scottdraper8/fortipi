@@ -44,7 +44,11 @@ export async function validateRecoveryRetention(input: {
   factsPath: string;
   proofsPath: string;
   request: GitHubRequest;
-}): Promise<{ bytes: Buffer; evidence: ArtifactReference | undefined }> {
+}): Promise<{
+  bytes: Buffer;
+  evidence: ArtifactReference | undefined;
+  performedPredecessor?: DeploymentIdentity;
+}> {
   assertGate(input.child);
   assert.equal(input.child.kind, "live");
   assert.equal(input.child.candidateSha256, input.candidateSha256);
@@ -213,5 +217,9 @@ export async function validateRecoveryRetention(input: {
   assert.equal(operation.operationEvidenceSha256, proof.transitionSha256);
   assert.deepEqual(operation.before, transition.before);
   assert.deepEqual(operation.after, transition.after);
-  return { bytes, evidence };
+  return {
+    bytes,
+    evidence,
+    ...(facts.mode === "perform" ? { performedPredecessor: transition.before } : {}),
+  };
 }
