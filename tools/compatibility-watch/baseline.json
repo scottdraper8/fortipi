@@ -21,19 +21,19 @@
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
       "snapshot": {
-        "commit": "f49b5fc508f04a2397764b2a5e27b3d723f01464",
+        "commit": "3cdd23a364c473fe09275d92f083bb8cbd930887",
         "version": null,
         "paths": {
-          "src/content/docs/durable-objects/platform": "5d5a22699ca36da54d0ce155beed2c42ea0694132343fd025200570baca778c5",
+          "src/content/docs/durable-objects/platform": "528f3af670f302bdef9c5e1cee8034db4c2b4a6a2c0ee86869f89ceccf4766bd",
           "src/content/partials/durable-objects": "f1f33ff34f201647d664fd941045435927ddd9300b9acb5770f7c01512eb4e03",
           "src/content/docs/durable-objects/deployments/durable-objects-code-updates.mdx": "41ed62a336bf4421e146934d0e341fe4f5b95d9e769f109cdc092b06e0e3c726",
           "src/content/docs/durable-objects/concepts/durable-object-lifecycle.mdx": "e684ecbd16fa36973dc848fd1635dc5a951434368e0846ff6834c2d277505b71"
         },
-        "sha256": "1e861f0488fdfd3bbead2f7d1b607949457abf5e38ba9593ea592a8ae889a596"
+        "sha256": "2bf0e07204b41e950d6d208ff234b3e878ea87b1dd373839917dcae410cee367"
       },
       "pins": {},
-      "reviewedAt": "2026-12-25T19:27:42.049Z",
-      "reviewNote": "Reviewed cloudflare-docs 6cdcdb14..f49b5fc5 across every watched Durable Objects policy path. The sole byte change replaces the expired SQLite billing-start notice with current policy: Workers Paid bills rows read, rows written and stored data after included usage, while Workers Free has separate storage limits and the pricing page remains authoritative. No allowance, rate, row-exhaustion/reset, lifecycle, alarm, code-update, storage interruption, WebSocket or deletion semantics changed in the watched corpus. FortiPi remains on conservative Free defaults, assumes no paid included usage, fails closed on unavailable Durable Objects and retains explicit recovery. SAFE_RETAIN; paid pricing does not grant Free capacity or deployment authority."
+      "reviewedAt": "2026-12-30T02:52:12.000Z",
+      "reviewNote": "Reviewed cloudflare-docs f49b5fc5..3cdd23a3 across the four watched Durable Objects policy paths. The only changed file is platform/pricing.mdx: one example now says each of 100 Durable Objects accepts 50 new WebSockets at the start of each daily eight-hour session and clients disconnect at the end. The watched documentation changes no pricing rate, allowance, billing rule or runtime contract. FortiPi retains conservative Free defaults and explicit paid gates. SAFE_RETAIN; example clarification only, not deployment authority or a managed-runtime claim."
     },
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
