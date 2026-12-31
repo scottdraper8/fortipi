@@ -1,0 +1,226 @@
+name: Exact Worker asset proof
+on:
+  push:
+    branches: [ci/fortipi-worker-assets-425fb74f1e7b]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+env:
+  CI: "true"
+  SOURCE_SHA: 425fb74f1e7b62e073b6b86e109a13bde187fba0
+  SOURCE_TREE: 189ceea72f98b4245bb359309e36ac4be71b3ce1
+  IMAGE_REFERENCE: >-
+    {"sourceCommit":"425fb74f1e7b62e073b6b86e109a13bde187fba0",
+    "runId":53006173354,"runAttempt":1,"artifactId":18346253415,
+    "artifactDigest":"sha256:604a44111be42d0e70b0220f3d7a69653c985bf14c1f47831417109e4407ef59",
+    "metadataSha256":"d5dcd628cd078e8fae9ca9b95cb9b66a2719b35f548b8d195b69f61757cf02dc"}
+  NPM_CONFIG_USERCONFIG: /dev/null
+  NPM_CONFIG_GLOBALCONFIG: /dev/null
+  npm_config_build_from_source: "true"
+  npm_config_node_gyp: ${{ github.workspace }}/node_modules/node-gyp/bin/node-gyp.js
+jobs:
+  worker-assets:
+    if: >-
+      github.event_name == 'push' && github.repository == 'scottdraper8/fortipi' &&
+      !github.event.repository.fork && !github.event.deleted &&
+      github.ref == 'refs/heads/ci/fortipi-worker-assets-425fb74f1e7b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            codeload.github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            registry.npmjs.org:443
+            nodejs.org:443
+            www.python.org:443
+            downloads.python.org:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            api.osv.dev:443
+            *.actions.githubusercontent.com:443
+            api.stepsecurity.io:443
+            agent.api.stepsecurity.io:443
+      - name: Require actual Linux hardener service
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scottdraper8/fortipi
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the exact clean proof source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          status=$(git status --porcelain=v1 --untracked-files=all)
+          test -z "$status"
+          test ! -e apps/worker/dist/worker
+          test ! -e packages/fortipi-cli/worker-assets
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.15.1"
+          check-latest: false
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "12.25.1"
+          dest: ${{ runner.temp }}/fortipi-worker-asset-pnpm
+          run_install: false
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+          check-latest: false
+      - name: Populate the pinned producer store
+        run: pnpm fetch --frozen-lockfile --ignore-scripts >/dev/null 2>&1
+      - name: Install frozen dependencies
+        run: node scripts/install-dependencies.ts >/dev/null 2>&1
+      - name: Install frozen evidence tooling
+        run: pnpm --dir tools/unstale install --frozen-lockfile >/dev/null 2>&1
+      - name: Verify blocked egress
+        run: node scripts/verify-foundation.ts --egress >/dev/null 2>&1
+      - name: Verify the locked dependency graph
+        run: node tools/unstale/review-supply-chain.ts --locks --check >/dev/null 2>&1
+      - name: Generate the reviewed dependency inventory and license inputs
+        run: node scripts/check-licenses.ts --foundation >/dev/null 2>&1
+      - name: Compile maintained evidence ports
+        run: node scripts/build-workspaces.ts build:evidence >/dev/null 2>&1
+      - name: Save the exact qualified image descriptor
+        run: node scripts/prepare-release.ts descriptor --kind image --out "$RUNNER_TEMP/image-reference.json" >/dev/null 2>&1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          repository: scottdraper8/fortipi
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(env.IMAGE_REFERENCE).runId }}
+          artifact-ids: ${{ fromJSON(env.IMAGE_REFERENCE).artifactId }}
+          path: ${{ runner.temp }}/qualified-image
+      - name: Authenticate both image lanes and import the exact context
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-release.ts image --descriptor "$RUNNER_TEMP/image-reference.json" --downloaded "$RUNNER_TEMP/qualified-image" >/dev/null 2>&1
+      - name: Build and package actual Worker assets with no deployment authority
+        run: |
+          private=$(mktemp -d "$RUNNER_TEMP/worker-asset-build.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private"/{home,config,data,cache,tmp,logs}
+          env -i PATH="$PATH" CI=true LANG=C.UTF-8 \
+            HOME="$private/home" XDG_CONFIG_HOME="$private/config" \
+            XDG_DATA_HOME="$private/data" XDG_CACHE_HOME="$private/cache" \
+            TMPDIR="$private/tmp" WRANGLER_LOG_PATH="$private/logs" \
+            WRANGLER_SEND_METRICS=false CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false \
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null \
+            FORTIPI_FORBID_GITHUB_REQUESTS=true \
+            node scripts/build-workspaces.ts build >/dev/null 2>&1
+      - name: Verify complete asset closure and bind the proof receipt
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          status=$(git status --porcelain=v1 --untracked-files=all)
+          test -z "$status"
+          node --input-type=module-typescript - >/dev/null 2>&1 <<'TS'
+          import assert from 'node:assert/strict';
+          import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          import { sha256, verifyAssets } from './packages/fortipi-cli/dist/assets.js';
+
+          const { SOURCE_SHA, SOURCE_TREE, IMAGE_REFERENCE, RUNNER_TEMP, GITHUB_REPOSITORY,
+            GITHUB_REF, GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_WORKFLOW_REF, GITHUB_WORKFLOW_SHA,
+            GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          assert.ok(SOURCE_SHA && SOURCE_TREE && IMAGE_REFERENCE && RUNNER_TEMP);
+          assert.equal(GITHUB_REPOSITORY, 'scottdraper8/fortipi');
+          assert.equal(GITHUB_EVENT_NAME, 'push');
+          assert.equal(GITHUB_REF, 'refs/heads/ci/fortipi-worker-assets-425fb74f1e7b');
+          const workflowPath = '.github/workflows/worker-asset-proof.yml';
+          assert.equal(GITHUB_WORKFLOW_REF, `${GITHUB_REPOSITORY}/${workflowPath}@${GITHUB_REF}`);
+          assert.match(GITHUB_SHA ?? '', /^[0-9a-f]{40}$/);
+          assert.notEqual(GITHUB_SHA, SOURCE_SHA);
+          assert.equal(GITHUB_WORKFLOW_SHA, GITHUB_SHA);
+          assert.match(GITHUB_RUN_ID ?? '', /^[1-9][0-9]*$/);
+          assert.match(GITHUB_RUN_ATTEMPT ?? '', /^[1-9][0-9]*$/);
+
+          const imageReference = JSON.parse(IMAGE_REFERENCE);
+          assert.deepEqual(JSON.parse(await readFile(join(RUNNER_TEMP, 'image-reference.json'), 'utf8')), imageReference);
+          assert.equal(imageReference.sourceCommit, SOURCE_SHA);
+          const metadata = await readFile('apps/worker/dist/container/image-metadata.json');
+          assert.equal(sha256(metadata), imageReference.metadataSha256);
+          const producerImage = JSON.parse(metadata.toString('utf8'));
+          assert.equal(producerImage.sourceCommit, SOURCE_SHA);
+          assert.equal(producerImage.builtManifestSource, 'docker-save-oci');
+
+          const assetRoot = 'packages/fortipi-cli/worker-assets';
+          const { manifest, manifestSha256 } = await verifyAssets(assetRoot);
+          assert.equal(manifest.sourceCommit, SOURCE_SHA);
+          assert.equal(manifest.lockSha256, sha256(await readFile('pnpm-lock.yaml')));
+          assert.equal(manifest.entry, 'worker/index.js');
+          const entry = await lstat(join(assetRoot, manifest.entry));
+          assert.ok(entry.isFile() && entry.size > 0);
+          assert.ok(manifest.image);
+          assert.equal(manifest.image.sourceCommit, SOURCE_SHA);
+          assert.equal(manifest.image.imageId, producerImage.imageId);
+          assert.equal(manifest.image.builtManifestDigest, producerImage.builtManifestDigest);
+          // The packager canonicalizes metadata; its digest need not equal the producer JSON digest.
+          const embedded = await readFile(join(assetRoot, 'linux/image-metadata.json'));
+          assert.equal(sha256(embedded), manifest.image.metadataSha256);
+          assert.deepEqual(JSON.parse(embedded.toString('utf8')), producerImage);
+          const manifestBytes = await readFile(join(assetRoot, 'asset-manifest.json'));
+          assert.equal(sha256(manifestBytes), manifestSha256);
+
+          const receipt = {
+            schemaVersion: 1,
+            phase: 'verified-worker-asset-closure',
+            workflow: {
+              repository: GITHUB_REPOSITORY,
+              path: workflowPath,
+              event: GITHUB_EVENT_NAME,
+              ref: GITHUB_REF,
+              commit: GITHUB_WORKFLOW_SHA,
+              runId: GITHUB_RUN_ID,
+              runAttempt: GITHUB_RUN_ATTEMPT,
+            },
+            sourceCommit: SOURCE_SHA,
+            sourceTree: SOURCE_TREE,
+            imageReference,
+            image: {
+              imageId: manifest.image.imageId,
+              builtManifestDigest: manifest.image.builtManifestDigest,
+              embeddedMetadataSha256: manifest.image.metadataSha256,
+              contextInventorySha256: manifest.image.contextInventorySha256,
+            },
+            assetManifestSha256: manifestSha256,
+            entry: manifest.entry,
+            fileCount: manifest.files.length,
+          };
+          const output = join(RUNNER_TEMP, 'worker-asset-proof');
+          await mkdir(output, { mode: 0o700 });
+          await writeFile(join(output, 'asset-manifest.json'), manifestBytes, { flag: 'wx', mode: 0o600 });
+          await writeFile(join(output, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+          TS
+      - name: Require hardener still active
+        if: always()
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - name: Retain only the verified receipt and asset inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-asset-proof-${{ env.SOURCE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/worker-asset-proof/receipt.json
+            ${{ runner.temp }}/worker-asset-proof/asset-manifest.json
+          if-no-files-found: error
+          retention-days: 7
