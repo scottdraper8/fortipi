@@ -1,0 +1,72 @@
+name: Synthetic Workers HTTPS origin proof
+on:
+  push:
+    branches: [ci/fortipi-origin-proof-native-close-gate]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  synthetic-origin:
+    if: >-
+      github.event_name == 'push' && github.repository == 'scottdraper8/fortipi' &&
+      !github.event.repository.fork && !github.event.deleted &&
+      github.ref == 'refs/heads/ci/fortipi-origin-proof-native-close-gate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            nodejs.org:443
+            registry.npmjs.org:443
+            *.actions.githubusercontent.com:443
+            api.stepsecurity.io:443
+            agent.api.stepsecurity.io:443
+      - name: Require actual Linux hardener service
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.15.1"
+          check-latest: false
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "12.25.1"
+          run_install: false
+          cache: false
+      - run: node scripts/install-dependencies.ts
+      - run: node scripts/build-workspaces.ts build:evidence
+      - name: Prove canonical HTTPS and original native child closure through the isolated test namespace
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "170e7be6d1fc3778293f53d726529190b896dfbb"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          umask 077
+          node scripts/test/release/synthetic-workers-origin-linux.ts > "$RUNNER_TEMP/synthetic-origin.json"
+      - name: Require hardener still active
+        if: always()
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - name: Retain only the synthetic origin receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-origin-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/synthetic-origin.json
+          if-no-files-found: error
+          retention-days: 7

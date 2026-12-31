@@ -7297,7 +7297,7 @@ function originalSelectionExecutorMint(journal: SelectionJournal, name: string) 
   return original.issued;
 }
 
-function openJournaledSelectionNativePeer(
+export function openJournaledSelectionNativePeer(
   journal: SelectionJournal,
   name: string,
   input: Parameters<typeof openSelectionNativePeer>[0],

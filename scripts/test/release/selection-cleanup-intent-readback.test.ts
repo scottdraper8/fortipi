@@ -18,12 +18,18 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { TLSSocket } from "node:tls";
+import { fileURLToPath } from "node:url";
 import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
+import { effectiveLimits, Ledger } from "../../../packages/fortipi-executor/dist/index.js";
+import { assignment } from "../../../packages/fortipi-executor/test/fixtures/daemon.ts";
 import { syntheticWorkersHostname } from "../../../tests/clients/fixture-tls.ts";
 import { emptySelectionScope } from "../../../tests/clients/live-selection-tools.ts";
 import { RoleContext } from "../../../tests/clients/roles.ts";
+import type { Installed } from "../../../tests/distribution/install.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
   assertSelectionOwnership,
@@ -34,6 +40,7 @@ import {
   captureFileSelectionWriterSettlement,
   createSelectionOwnership,
   fileSelectionJournal,
+  openJournaledSelectionNativePeer,
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
   readFileSelectionNativeSettlement,
@@ -606,20 +613,47 @@ test(
 
 async function nativeSettlementFixture(
   t: TestContext,
-  { alignedTimeline = false, aliasClient = false } = {},
+  {
+    alignedTimeline = false,
+    aliasClient = false,
+    isolated,
+    deferIntent = false,
+  }: {
+    alignedTimeline?: boolean;
+    aliasClient?: boolean;
+    isolated?: Parameters<typeof fixture>[1];
+    deferIntent?: boolean;
+  } = {},
 ) {
-  const original = await fixture(t);
+  const original = await fixture(t, isolated);
   const { owned, path, directory } = original;
   const { body } = owned;
   const deployment = body.issuanceDeployment;
   assert.ok(deployment);
+  if (deferIntent) {
+    const offset = Date.now() - Date.parse(checkedAt) - 120_000;
+    const shift = (value: string) => new Date(Date.parse(value) + offset).toISOString();
+    owned.checkedAt = shift(owned.checkedAt);
+    body.createdAt += offset;
+    deployment.checkedAt = shift(deployment.checkedAt);
+    for (const phase of body.phases) {
+      phase.intentAt = shift(phase.intentAt);
+      assert.ok(phase.deployment);
+      phase.deployment.checkedAt = shift(phase.deployment.checkedAt);
+    }
+  }
   if (alignedTimeline) {
     const phase = body.phases[1];
     assert.ok(phase);
     phase.intentAt = deployment.checkedAt;
   }
   const roles = new RoleContext(deployment.origin, staleFixtureAdmin);
-  const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
+  const journal = fileSelectionJournal(
+    directory,
+    owned,
+    roles,
+    deferIntent ? randomUUID() : "unused-fixture",
+  );
   const workspaceId = "native-settlement-workspace";
   const agentId = "native-settlement-agent";
   body.workspaceId = workspaceId;
@@ -743,11 +777,10 @@ async function nativeSettlementFixture(
   delete body.cleanupIntentAt;
   await journal.save();
   const beforeDurableTick = performance.now();
-  await persistFileSelectionCleanupIntent(journal);
+  if (!deferIntent) await persistFileSelectionCleanupIntent(journal);
   const startedTick = performance.now();
-  const recordedIntentAt = owned.body.cleanupIntentAt;
-  assert.ok(recordedIntentAt);
   const when = new Date(Date.now()).toISOString();
+  const recordedIntentAt = owned.body.cleanupIntentAt ?? when;
   const peers = body.executorRevocations.map(({ target }, index) => {
     const ledgerId = `ledger-${index}`,
       ledgerInstanceId = `ledger-instance-${index}`;
@@ -1007,6 +1040,234 @@ test("native close capture refuses substitutes before invoking peer methods", po
   assert.equal(accessed, false);
   assert.deepEqual(await readFile(f.path), before);
   assert.deepEqual(await readFile(f.intent), marker);
+});
+
+test("original native peer close stops the actual owned Linux daemons", {
+  timeout: 25_000,
+  skip:
+    !process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT &&
+    "requires the dedicated synthetic Linux namespace",
+}, async (t) => {
+  const root = process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT;
+  assert.ok(root);
+  await assertIsolatedSyntheticOrigin(root);
+  const origin = `https://${syntheticWorkersHostname}`;
+  let step = "fixture";
+  const native = await nativeSettlementFixture(t, {
+    isolated: { scratch: resolve(root, "original-native-close"), origin },
+    deferIntent: true,
+  });
+  const { lineage, executions } = native.observations;
+  const { body } = native.owned;
+  const workspaceId = body.workspaceId;
+  assert.ok(workspaceId);
+  const peers: Awaited<ReturnType<typeof openJournaledSelectionNativePeer>>[] = [];
+  const paths: string[] = [];
+  const guards: string[] = [];
+  const sourceDist = new URL("../../../packages/fortipi-executor/dist/", import.meta.url);
+  const manifest = candidate();
+  assert.equal(manifest.sourceCommit, native.owned.sourceCommit);
+  assert.equal(manifest.scope, native.owned.scope);
+  const installed = {
+    candidate: manifest,
+    hash: native.owned.candidateSha256,
+    bins: { "fortipi-executor": fileURLToPath(new URL("bin.js", sourceDist)) },
+    resolveExport(specifier: string) {
+      assert.equal(specifier, `@${manifest.scope}/fortipi-executor`);
+      return fileURLToPath(new URL("index.js", sourceDist));
+    },
+  } as unknown as Installed;
+  const base = { lineage, executions };
+  const sourceMints = body.executorIds.map((_, index) => {
+    const owner = body.roles.find(({ name }) => name === (index === 0 ? "peer-a" : "peer-b"));
+    assert.ok(owner?.credential && owner.mint?.role === "executor" && owner.mint.grants[0]);
+    const spec = {
+      name: owner.name,
+      mint: structuredClone(owner.mint),
+      credential: structuredClone(owner.credential),
+    };
+    owner.issuance = "not-attempted";
+    delete owner.credential;
+    delete owner.mint;
+    delete owner.mintSha256;
+    return spec;
+  });
+  await native.journal.save();
+  let minted = 0;
+  let invalidMint = false;
+  const mintServer = createServer(
+    {
+      key: await readFile(resolve(root, "leaf.key")),
+      cert: await readFile(resolve(root, "leaf.pem")),
+    },
+    async (req, res) => {
+      try {
+        const spec = sourceMints[minted++];
+        assert.ok(spec);
+        assert.equal(req.method, "POST");
+        assert.equal(req.url, "/v1/admin/credentials");
+        assert.equal(req.headers.authorization, `Bearer ${staleFixtureAdmin}`);
+        const data: Buffer[] = [];
+        for await (const chunk of req) data.push(chunk as Buffer);
+        assert.deepEqual(JSON.parse(Buffer.concat(data).toString("utf8")), spec.mint);
+        res.writeHead(201, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            state: "issued",
+            role: "executor",
+            token: `synthetic_minted_native_${minted}_not_a_credential`,
+            credential: spec.credential,
+            expiresAt: spec.mint.expiresAt,
+          }),
+        );
+      } catch {
+        invalidMint = true;
+        res.destroy();
+      }
+    },
+  );
+  mintServer.listen(443, "127.0.0.1");
+  await once(mintServer, "listening");
+  const issued: Awaited<ReturnType<SelectionJournal["mint"]>>[] = [];
+  try {
+    step = "mint";
+    for (const spec of sourceMints) {
+      const { requestId: _requestId, ...input } = spec.mint;
+      issued.push(await native.journal.mint(spec.name, input));
+    }
+    assert.equal(invalidMint, false);
+    assert.equal(minted, 2);
+  } catch {
+    throw new Error(`Synthetic native close proof: ${step}`);
+  } finally {
+    const closed = once(mintServer, "close");
+    mintServer.close();
+    mintServer.closeAllConnections();
+    await closed;
+  }
+  try {
+    for (const [index, executorId] of body.executorIds.entries()) {
+      step = "open";
+      const spec = sourceMints[index];
+      const role = issued[index];
+      const grant = spec?.mint.grants[0];
+      assert.ok(spec && role && grant);
+      const peer = await openJournaledSelectionNativePeer(native.journal, spec.name, {
+        installed,
+        roles: native.roles,
+        role,
+        executorId,
+        resources: grant.resources,
+        logicalApplicationId: "synthetic-native-close",
+        workspace: {
+          binding: {
+            workspaceId,
+            bindingVersion: 1,
+            revision: "peer-root-revision",
+            manifestHash: sha256("peer-root-manifest"),
+            config: { kind: "computer" },
+            availability: "available",
+          },
+          files: [],
+        },
+        async seedSyntheticLedger(directory, ledgerId) {
+          paths.push(dirname(dirname(directory)));
+          guards.push(resolve(directory, "daemon.guard.sqlite"));
+          const ledger = await Ledger.open(directory, ledgerId, effectiveLimits({}));
+          try {
+            for (const expected of executions.filter(
+              ({ identity }) => identity.target.executorId === executorId,
+            )) {
+              const id = expected.identity.executionId;
+              const scratch = resolve(directory, "scratch", id);
+              await mkdir(scratch, { recursive: true, mode: 0o700 });
+              const stat = await lstat(scratch);
+              await rm(scratch, { recursive: true });
+              const template = await assignment("synthetic-unexecuted");
+              const row = ledger.admit(
+                { ...template, identity: expected.identity, workspaceId },
+                "synthetic-unexecuted-row",
+              );
+              row.state = "closed";
+              row.committed = {
+                identity: expected.identity,
+                evidence: { kind: "committed", receipt: expected.receipt },
+                terminalVersion: 2,
+                eventSeq: 3,
+              };
+              ledger.put(row);
+              ledger.saveRecord("stages", `scratch_${id}`, { path: scratch, executionId: id });
+              ledger.saveRecord("stages", `scratch_root_${id}`, { key: `${stat.dev}:${stat.ino}` });
+              ledger.saveRecord("stages", `cleanup_done_${id}`, {
+                manifestHash: expected.receipt.manifestHash,
+              });
+            }
+          } finally {
+            ledger.close();
+          }
+        },
+      });
+      peers.push(peer);
+    }
+    step = "guard";
+    for (const path of guards) {
+      let held = false;
+      for (let attempt = 0; attempt < 100 && !held; attempt++) {
+        let db: DatabaseSync | undefined;
+        try {
+          await lstat(path);
+          db = new DatabaseSync(path, { readOnly: true, timeout: 100 });
+          db.prepare("SELECT name FROM sqlite_master").all();
+        } catch (error) {
+          if (error instanceof Error && /database is locked/.test(error.message)) held = true;
+          else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        } finally {
+          db?.close();
+        }
+        if (!held) await delay(40);
+      }
+      assert.equal(held, true);
+    }
+    await persistFileSelectionCleanupIntent(native.journal);
+    const before = await readFile(native.path);
+    const reservation = await readFile(native.intent);
+    step = "refuse";
+    const refusal = { message: "File-backed native selection settlement capture refused" };
+    await assert.rejects(
+      captureFileSelectionNativeSettlement(native.journal, base, [...peers].reverse()),
+      refusal,
+    );
+    for (const path of paths) assert.ok((await lstat(path)).isDirectory());
+    step = "close";
+    const result = await captureFileSelectionNativeSettlement(native.journal, base, peers);
+    step = "readback";
+    assert.deepEqual(
+      result.verification.jobIds,
+      executions.map(({ identity }) => identity.jobId),
+    );
+    assert.equal(result.verification.ownershipSha256, sha256(before));
+    assert.deepEqual(
+      result.observations.peers.map(({ close }) => [close.exitCode, close.directoryRemoved]),
+      [
+        [0, true],
+        [0, true],
+      ],
+    );
+    assert.deepEqual(
+      result.observations.peers.map(({ drain }) => drain.executions.length),
+      [2, 1],
+    );
+    assert.deepEqual(await readFile(native.path), before);
+    assert.deepEqual(await readFile(native.intent), reservation);
+    for (const path of paths) await assert.rejects(lstat(path), { code: "ENOENT" });
+    await assert.rejects(
+      captureFileSelectionNativeSettlement(native.journal, base, peers),
+      refusal,
+    );
+  } catch {
+    throw new Error(`Synthetic native close proof: ${step}`);
+  } finally {
+    await Promise.allSettled(peers.map((peer) => peer.close()));
+  }
 });
 
 const writerOwnershipFaults = [

@@ -88,6 +88,7 @@ export async function openSelectionNativePeer(
     resources: ResourceScope;
     logicalApplicationId: string;
     workspace: RecoveryWorkspaceCanary;
+    seedSyntheticLedger?: (directory: string, ledgerId: string) => Promise<void>;
   },
   retainClose?: (peer: object, close: NativeSelectionClose) => void,
 ) {
@@ -338,6 +339,10 @@ export async function openSelectionNativePeer(
     await command(["init"]);
     const { observation: initial, safeRoot } = await ledgerRead();
     originalRoot = safeRoot;
+    if (input.seedSyntheticLedger) {
+      assert.ok(process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT);
+      await input.seedSyntheticLedger(resolve(state, profile.ledgerId), profile.ledgerId);
+    }
     await command(["policy", "--trusted-host", "--accept-daemon-user-files-and-network"]);
     daemon = spawn(process.execPath, [bin, "start", "--profile", profilePath], {
       cwd: directory,
