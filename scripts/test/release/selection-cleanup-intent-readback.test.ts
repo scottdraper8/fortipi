@@ -709,6 +709,10 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
       assert.equal(revocation.receipt, undefined);
       assert.equal(arrivals, expectedRequests);
       assert.equal(invalid, false);
+    } catch {
+      throw new Error(
+        `Synthetic capture case ${name}: ${invalid ? "invalid-request" : `requests-${Math.min(arrivals, 9)}`}`,
+      );
     } finally {
       const closed = once(server, "close");
       server.close();

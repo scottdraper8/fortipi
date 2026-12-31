@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
-import { chown, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, get } from "node:https";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
@@ -22,6 +22,25 @@ const script = fileURLToPath(import.meta.url);
 const network = "/proc/self/ns/net";
 const mounts = "/proc/self/ns/mnt";
 const captureTest = "owned stale executor capture uses the isolated Workers HTTPS origin";
+const stages = [
+  "controller",
+  "namespaces",
+  "fixture",
+  "trust",
+  "unprivileged-port",
+  "capture",
+  "receipt",
+] as const;
+let stage: (typeof stages)[number] = "controller";
+const captureRefusal =
+  /Synthetic capture case capture-(?:success|ambiguous|occupied|wrong|unsaved): (?:invalid-request|requests-[0-9])/;
+let control: string | undefined;
+
+function childControl(error: unknown, field: "stdout" | "stderr") {
+  if (!error || typeof error !== "object") return;
+  const output = (error as Record<string, unknown>)[field];
+  if (typeof output === "string") return output;
+}
 
 async function run(tool: keyof typeof tools, args: string[]) {
   return (await execute(tools[tool], args, { timeout: 60_000, maxBuffer: 32_768 })).stdout;
@@ -68,6 +87,7 @@ async function verifyNamespaceAncestor(pid: string) {
 }
 
 async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }) {
+  stage = "unprivileged-port";
   await execute("/usr/sbin/sysctl", ["-w", "net.ipv4.ip_unprivileged_port_start=443"], {
     timeout: 5000,
   });
@@ -76,6 +96,7 @@ async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }
   const test = fileURLToPath(
     new URL("./selection-cleanup-intent-readback.test.ts", import.meta.url),
   );
+  stage = "capture";
   const capture = await execute(
     "/usr/bin/setpriv",
     [
@@ -103,7 +124,10 @@ async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }
         FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT: tls.directory,
       },
     },
-  );
+  ).catch((error: unknown) => {
+    control = captureRefusal.exec(childControl(error, "stdout") ?? "")?.[0];
+    throw new Error("Synthetic capture did not complete");
+  });
   assert.match(capture.stdout, new RegExp(`^ok 1 - ${captureTest}$`, "m"));
   assert.match(capture.stdout, /^# pass 1$/m);
   assert.match(capture.stdout, /^# skipped 0$/m);
@@ -111,6 +135,7 @@ async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }
 }
 
 async function proveInNamespace(controller: string) {
+  stage = "namespaces";
   assert.equal(process.platform, "linux");
   assert.equal(process.getuid?.(), 0);
   const owner = await verifyNamespaceAncestor(controller);
@@ -119,6 +144,7 @@ async function proveInNamespace(controller: string) {
   await run("ip", ["link", "set", "dev", "lo", "up"]);
   await proveOnlyLoopback();
 
+  stage = "fixture";
   const tls = await fixtureTLS("synthetic-workers-origin");
   try {
     const hosts = join(tls.directory, "hosts-fixture");
@@ -126,8 +152,11 @@ async function proveInNamespace(controller: string) {
       flag: "wx",
       mode: 0o600,
     });
+    await chmod(hosts, 0o644);
     await run("mount", ["--bind", hosts, "/etc/hosts"]);
     try {
+      await run("mount", ["-o", "remount,bind,ro", "/etc/hosts"]);
+      stage = "trust";
       assert.deepEqual(await lookup(syntheticWorkersHostname, { all: true }), [
         { address: "127.0.0.1", family: 4 },
       ]);
@@ -239,7 +268,16 @@ async function main() {
     script,
     "namespace",
     String(process.pid),
-  ]);
+  ]).catch((error: unknown) => {
+    const stderr = childControl(error, "stderr");
+    if (stderr !== undefined) {
+      const label = /^Synthetic Workers HTTPS fixture refused: ([a-z-]+)$/m.exec(stderr)?.[1];
+      stage = stages.find((candidate) => candidate === label) ?? stage;
+      control = captureRefusal.exec(stderr)?.[0];
+    }
+    throw new Error("Synthetic namespace did not complete");
+  });
+  stage = "receipt";
   assert.ok(result.length < 1024);
   const value = JSON.parse(result);
   assert.equal(value.outcome, "pass");
@@ -252,7 +290,8 @@ if (import.meta.main) {
   try {
     await main();
   } catch {
-    process.stderr.write("Synthetic Workers HTTPS fixture refused\n");
+    process.stderr.write(`Synthetic Workers HTTPS fixture refused: ${stage}\n`);
+    if (control) process.stderr.write(`${control}\n`);
     process.exitCode = 1;
   }
 }
