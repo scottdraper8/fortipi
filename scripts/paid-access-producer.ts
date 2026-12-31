@@ -27,6 +27,7 @@ const maximumArtifactPages = 5;
 // The paid reader allows two 8 KiB members; bounded ZIP transport adds 64 KiB of overhead.
 const maximumArchiveBytes = 2 * 8192 + 65_536;
 const maximumWorkflowBytes = 65_536;
+const maximumTargetBytes = 65_536;
 
 interface PaidProducerInput {
   candidate: unknown;
@@ -34,6 +35,16 @@ interface PaidProducerInput {
   candidateArtifact: ArtifactReference;
   paidArtifact: ArtifactReference;
   gateSha256: string;
+}
+
+function monotonicClock(clock: () => number) {
+  let last = Number.MIN_SAFE_INTEGER;
+  return () => {
+    const now = clock();
+    assert.ok(Number.isSafeInteger(now) && now >= last, "Paid verification clock moved backwards");
+    last = now;
+    return now;
+  };
 }
 
 function time(value: unknown): number {
@@ -185,8 +196,9 @@ async function authenticatePaidAccessProducer(
   input: PaidProducerInput,
   approvedWorkflowSha256: string,
   request: BoundedGitHubRequest,
-  clock: () => number = Date.now,
+  clock: () => number,
 ) {
+  const sampleClock = monotonicClock(clock);
   const { candidate, candidateArtifact, paidArtifact, candidateSha256, gateSha256 } =
     structuredClone(input);
   assertCandidate(candidate);
@@ -225,7 +237,7 @@ async function authenticatePaidAccessProducer(
     candidate.producer,
     candidateArtifact,
     request,
-    clock(),
+    sampleClock(),
   );
   const workflow = object(await request(`${base}/actions/workflows/${workflowFile}`));
   assert.equal(workflow.path, workflowPath, "Paid workflow path differs");
@@ -288,7 +300,7 @@ async function authenticatePaidAccessProducer(
     freshness(new Date(history.attempt.end).toISOString(), 24, now);
     freshness(new Date(metadata.createdAt).toISOString(), 24, now);
   };
-  const beforeRead = clock();
+  const beforeRead = sampleClock();
   assertFresh(beforeRead);
   const result = await readPaidCloudflareAccessArchive(
     { candidateSha256, sourceCommit, scope },
@@ -305,14 +317,13 @@ async function authenticatePaidAccessProducer(
   await trustedMain(candidate, request);
   const finalHistory = await runHistory(request, runPath, attemptPath, producer, sourceCommit);
   assert.deepEqual(finalHistory, history, "Original paid run or attempt window changed");
-  const observedAt = clock();
-  assert.ok(observedAt >= beforeRead, "Paid verification clock moved backwards");
+  const observedAt = sampleClock();
   assertFresh(observedAt);
   freshness(result.checkedAt, 24, observedAt);
   return {
     proof: { ...result, writerJobId: writer.id, expiresAt: metadata.expiresAt },
     candidateExpiresAt,
-    observedAt,
+    sampleClock,
   };
 }
 
@@ -329,16 +340,23 @@ export async function verifyPaidAccessProducer(
 /** Bind checked read access to this target for same-process use, not deployment authority. */
 export async function bindPaidAccessToTarget(
   input: PaidProducerInput,
-  target: unknown,
+  targetJson: unknown,
   approvedWorkflowSha256: string,
   request: BoundedGitHubRequest,
   clock: () => number = Date.now,
 ) {
-  const expected = structuredClone(target);
+  assert.ok(
+    typeof targetJson === "string" &&
+      targetJson.length <= maximumTargetBytes &&
+      Buffer.byteLength(targetJson) <= maximumTargetBytes,
+    "Paid target requires bounded canonical JSON",
+  );
+  const expected: unknown = JSON.parse(targetJson);
   assertTarget(expected);
+  assert.ok(`${canonicalJson(expected)}\n` === targetJson, "Paid target JSON is not canonical");
   assert.equal(expected.slot, "paid-validation", "Original paid access requires a paid target");
-  const targetSha256 = sha256(`${canonicalJson(expected)}\n`);
-  const { proof, candidateExpiresAt, observedAt } = await authenticatePaidAccessProducer(
+  const targetSha256 = sha256(targetJson);
+  const { proof, candidateExpiresAt, sampleClock } = await authenticatePaidAccessProducer(
     input,
     approvedWorkflowSha256,
     request,
@@ -349,22 +367,14 @@ export async function bindPaidAccessToTarget(
     "Paid access account differs from target",
   );
   const { checkedAt, expiresAt } = proof;
-  let lastCheckedAt = observedAt;
-  function assertCurrent(currentTarget: unknown) {
-    const now = clock();
-    assert.ok(
-      Number.isSafeInteger(now) && now >= lastCheckedAt,
-      "Paid verification clock moved backwards",
-    );
-    lastCheckedAt = now;
+  function readCurrentTarget(currentTargetJson: unknown) {
+    const now = sampleClock();
     assert.ok(candidateExpiresAt > now, "Expired candidate artifact");
     assert.ok(expiresAt > now, "Expired paid artifact");
     freshness(checkedAt, 24, now);
-    assert.ok(
-      sha256(`${canonicalJson(currentTarget)}\n`) === targetSha256,
-      "Bound paid target differs",
-    );
+    assert.ok(currentTargetJson === targetJson, "Bound paid target differs");
+    return structuredClone(expected);
   }
-  assertCurrent(expected);
-  return Object.freeze({ targetSha256, proof: Object.freeze(proof), assertCurrent });
+  readCurrentTarget(targetJson);
+  return Object.freeze({ targetSha256, proof: Object.freeze(proof), readCurrentTarget });
 }

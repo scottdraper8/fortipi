@@ -248,6 +248,7 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     [paidDetail, { ...metadata, workflow_run: lineage }],
   ]);
   const requests: string[] = [];
+  let afterCandidateDownload: () => void = () => {};
   let afterDownload: () => void = () => {};
   let clock = now;
   const transport: typeof fetch = async (url, options) => {
@@ -258,7 +259,10 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     assert.equal(new Headers(options?.headers).has("authorization"), false);
     const path = `${address.pathname}${address.search}`;
     requests.push(path);
-    if (path === candidateZip) return new Response(Uint8Array.from(retained.bytes));
+    if (path === candidateZip) {
+      afterCandidateDownload();
+      return new Response(Uint8Array.from(retained.bytes));
+    }
     if (path === paidZip) {
       afterDownload();
       return new Response(Uint8Array.from(paid.bytes));
@@ -283,6 +287,9 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     routes,
     requests,
     input,
+    onCandidateZip(callback: () => void) {
+      afterCandidateDownload = callback;
+    },
     onPaidZip(callback: () => void) {
       afterDownload = callback;
     },
@@ -364,15 +371,16 @@ async function reviewedTarget(backend: "cloud-js" | "linux" | "free") {
   };
 }
 
-test("paid access binds each reviewed target independently before caller mutation", async (t) => {
+test("paid access returns the same validated target bytes for each backend", async (t) => {
   for (const backend of ["cloud-js", "linux"] as const) {
     const f = fixture(t);
     const target = await reviewedTarget(backend);
     const reviewed = structuredClone(target);
+    const targetJson = encode(reviewed).toString("utf8");
     f.onPaidZip(() => {
       object(target.operator.deployment).origin = "https://changed.fixture.workers.dev";
     });
-    const observation = await f.bind(target);
+    const observation = await f.bind(targetJson);
     assert.deepEqual(
       f.requests.filter((path) => path.endsWith("/zip")),
       [candidateZip, paidZip],
@@ -380,10 +388,19 @@ test("paid access binds each reviewed target independently before caller mutatio
     assert.equal(observation.targetSha256, sha256(encode(reviewed)));
     assert.equal(observation.proof.accountBindingSha256, accountBindingSha256);
     assert.equal(observation.proof.slot, "paid-validation");
-    observation.assertCurrent(reviewed);
-    assert.throws(() => observation.assertCurrent(target), /Bound paid target differs/);
+    const bound = observation.readCurrentTarget(targetJson);
+    assert.deepEqual(bound, reviewed);
+    object(object(bound.operator).deployment).origin = "https://other.fixture.workers.dev";
+    assert.deepEqual(observation.readCurrentTarget(targetJson), reviewed);
+    assert.throws(
+      () => observation.readCurrentTarget(encode(target).toString("utf8")),
+      /Bound paid target differs/,
+    );
     const other = await reviewedTarget(backend === "linux" ? "cloud-js" : "linux");
-    assert.throws(() => observation.assertCurrent(other), /Bound paid target differs/);
+    assert.throws(
+      () => observation.readCurrentTarget(encode(other).toString("utf8")),
+      /Bound paid target differs/,
+    );
     f.archives(1);
   }
 });
@@ -391,25 +408,60 @@ test("paid access binds each reviewed target independently before caller mutatio
 test("invalid and non-paid targets make no request; a wrong paid account fails after authentication", async (t) => {
   const f = fixture(t);
   const target = await reviewedTarget("cloud-js");
+  const { slot: _slot, ...withoutSlot } = target;
   for (const bad of [
     await reviewedTarget("free"),
-    { ...target, slot: undefined },
+    withoutSlot,
     { ...target, slot: "production" },
     { ...target, paidAuthorized: false },
     { ...target, operator: {} },
   ]) {
-    await assert.rejects(f.bind(bad));
+    await assert.rejects(f.bind(encode(bad).toString("utf8")));
+    assert.deepEqual(f.requests, []);
+  }
+  const nonData = structuredClone(target);
+  Object.defineProperty(object(nonData.operator.deployment), "accountId", {
+    value: "synthetic-hidden-field",
+    enumerable: false,
+  });
+  for (const bad of [
+    nonData,
+    ` ${encode(target).toString("utf8")}`,
+    encode(target)
+      .toString("utf8")
+      .replace('"schemaVersion":1,', '"schemaVersion":1,"schemaVersion":1,'),
+    " ".repeat(65_537),
+  ]) {
+    await assert.rejects(
+      f.bind(bad),
+      /Paid target (requires bounded canonical JSON|JSON is not canonical)/,
+    );
     assert.deepEqual(f.requests, []);
   }
   await assert.rejects(
-    f.bind({ ...target, accountBindingSha256: "e".repeat(64) }),
+    f.bind(encode({ ...target, accountBindingSha256: `${"3".repeat(63)}e` }).toString("utf8")),
     /Paid access account differs from target/,
   );
   f.archives(1);
+  assert.deepEqual(f.requests.slice(-2), [attemptPath, runPath]);
+});
+
+test("paid target authentication refuses time rollback or late producer drift", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  const rollback = fixture(t);
+  rollback.onCandidateZip(() => rollback.setClock(-1));
+  await assert.rejects(rollback.bind(target), /clock moved backwards/);
+  assert.ok(rollback.requests.includes(candidateZip));
+  rollback.archives(0);
+
+  const changed = fixture(t);
+  changed.onPaidZip(() => changed.patch(runPath, { run_attempt: 3 }));
+  await assert.rejects(changed.bind(target), /Superseded paid attempt/);
+  changed.archives(1);
 });
 
 test("paid target handoff rechecks each independent validity boundary without I/O", async (t) => {
-  const target = await reviewedTarget("cloud-js");
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
   for (const reason of [
     "candidate expiry",
     "paid expiry",
@@ -425,23 +477,23 @@ test("paid target handoff rechecks each independent validity boundary without I/
     }
     const binding = await f.bind(target);
     const requests = f.requests.length;
-    binding.assertCurrent(target);
+    binding.readCurrentTarget(target);
     if (reason === "candidate expiry" || reason === "paid expiry") {
       f.setClock(1);
       assert.throws(
-        () => binding.assertCurrent(target),
+        () => binding.readCurrentTarget(target),
         reason === "candidate expiry" ? /Expired candidate artifact/ : /Expired paid artifact/,
       );
     } else if (reason === "receipt age") {
       f.setClock(86_360);
-      binding.assertCurrent(target);
+      binding.readCurrentTarget(target);
       f.setClock(86_360.001);
-      assert.throws(() => binding.assertCurrent(target), /Stale\/future proof/);
+      assert.throws(() => binding.readCurrentTarget(target), /Stale\/future proof/);
     } else {
       f.setClock(1);
-      binding.assertCurrent(target);
+      binding.readCurrentTarget(target);
       f.setClock(0);
-      assert.throws(() => binding.assertCurrent(target), /clock moved backwards/);
+      assert.throws(() => binding.readCurrentTarget(target), /clock moved backwards/);
     }
     assert.equal(f.requests.length, requests);
   }
