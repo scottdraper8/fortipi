@@ -22,7 +22,11 @@ import {
   assertCompatibilityDetail,
   validateReleaseReport,
 } from "../tools/compatibility-watch/release.ts";
-import { openArtifactZipSelection, readArtifactZip } from "./artifact-zip.ts";
+import {
+  type ArtifactZipReadOptions,
+  openArtifactZipSelection,
+  readArtifactZip,
+} from "./artifact-zip.ts";
 import { repository } from "./build-workspaces.ts";
 import { cloudflareAccessChecks, npmAccessChecks } from "./check-access.ts";
 import { nativeRunnerRange } from "./native-runner-support.ts";
@@ -806,6 +810,7 @@ export type BoundedGitHubRequest = GitHubRequest & {
   verifyArtifactMembers(
     artifact: ArtifactReference,
     bounds: Readonly<Record<string, number>>,
+    options?: ArtifactZipReadOptions,
   ): Promise<{ names: readonly string[]; members: Readonly<Record<string, Buffer>> }>;
 };
 export async function remoteHash(
@@ -954,6 +959,7 @@ export function githubRequest(
       verifyArtifactMembers: async (
         artifact: ArtifactReference,
         bounds: Readonly<Record<string, number>>,
+        options?: ArtifactZipReadOptions,
       ) => {
         permitted();
         const artifactId = integer(artifact.artifactId);
@@ -984,7 +990,7 @@ export function githubRequest(
           const members: Record<string, Buffer> = Object.create(null);
           let names: string[] | undefined;
           for (const [name, descriptor] of entries) {
-            const selected = await readArtifactZip(path, name);
+            const selected = await readArtifactZip(path, name, options);
             assert.deepEqual([...selected.names].sort(), entries.map(([key]) => key).sort());
             if (names) assert.deepEqual(selected.names, names);
             names = selected.names;
@@ -1264,6 +1270,156 @@ export function assertAccessResult(
   freshness(string(result.checkedAt), 24, now);
   if (cf) digest(result.accountBindingSha256);
   else assert.equal(result.scope, scope, "npm scope differs from candidate");
+}
+/** Decodes only an already-authenticated member's payload; does not establish producer or target authority. */
+export function decodePaidCloudflareAccessPayload(
+  bytes: Uint8Array,
+  now?: number,
+): { slot: "paid-validation"; accountBindingSha256: string; checkedAt: string } {
+  assert.ok(bytes.byteLength <= 8192, "Paid Cloudflare access payload exceeds byte limit");
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const result = object(JSON.parse(text));
+  closed(result, ["schemaVersion", "kind", "slot", "checkedAt", "checks", "accountBindingSha256"]);
+  assert.ok(
+    result.schemaVersion === 2 && result.kind === "cloudflare" && result.slot === "paid-validation",
+    "Invalid paid Cloudflare access version, kind or slot",
+  );
+  const { checks, accountBindingSha256 } = result;
+  assert.ok(
+    Array.isArray(checks) &&
+      checks.length === cloudflareAccessChecks.length &&
+      cloudflareAccessChecks.every((check, index) => checks[index] === check),
+    "Invalid paid Cloudflare access checks",
+  );
+  assert.ok(
+    typeof accountBindingSha256 === "string" &&
+      accountBindingSha256.length === 64 &&
+      hashPattern.test(accountBindingSha256),
+    "Invalid paid Cloudflare access account binding",
+  );
+  const checkedAt = string(result.checkedAt, 24);
+  const instant = new Date(checkedAt);
+  assert.ok(
+    Number.isFinite(instant.getTime()) && instant.toISOString() === checkedAt,
+    "Invalid paid Cloudflare access timestamp",
+  );
+  freshness(checkedAt, 24, now);
+  assert.ok(text === `${canonicalJson(result)}\n`, "Noncanonical paid Cloudflare access payload");
+  return { slot: result.slot, accountBindingSha256, checkedAt };
+}
+function paidArchiveInput(value: unknown, keys: readonly string[]): Record<string, unknown> {
+  const row = object(value);
+  assert.ok([Object.prototype, null].includes(Object.getPrototypeOf(row)));
+  const descriptors = Object.getOwnPropertyDescriptors(row);
+  assert.equal(Reflect.ownKeys(descriptors).length, keys.length, "Unexpected paid archive fields");
+  return Object.fromEntries(
+    keys.map((key) => {
+      const field = Object.hasOwn(descriptors, key) ? descriptors[key] : undefined;
+      assert.ok(field?.enumerable && "value" in field, `Invalid paid archive field: ${key}`);
+      return [key, field.value];
+    }),
+  );
+}
+
+/** Checks archived bytes and bindings only. The caller must separately authenticate the candidate and original producer/job. */
+export async function readPaidCloudflareAccessArchive(
+  candidate: { candidateSha256: string; sourceCommit: string; scope: string },
+  reference: ArtifactReference,
+  expectedGateSha256: string,
+  request: BoundedGitHubRequest,
+  now?: number,
+): Promise<ReturnType<typeof decodePaidCloudflareAccessPayload> & { producer: Producer }> {
+  const identity = paidArchiveInput(candidate, ["candidateSha256", "sourceCommit", "scope"]);
+  const candidateSha256 = digest(identity.candidateSha256);
+  const sourceCommit = string(identity.sourceCommit, 40);
+  assert.match(sourceCommit, commitPattern);
+  const scope = string(identity.scope);
+  assert.match(scope, /^[a-z0-9][a-z0-9._-]*$/);
+  const ref = paidArchiveInput(reference, [
+    "runId",
+    "runAttempt",
+    "artifactId",
+    "artifactName",
+    "artifactDigest",
+    "candidateSha256",
+  ]);
+  const runId = integer(ref.runId);
+  const runAttempt = integer(ref.runAttempt);
+  const artifactId = integer(ref.artifactId);
+  const artifactDigest = string(ref.artifactDigest, 71);
+  assert.match(artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  const artifactName = string(ref.artifactName);
+  const kind = "paid-cloudflare-access";
+  assert.equal(
+    artifactName,
+    `${kind}-${sourceCommit}-${scope}-${runId}-${runAttempt}`,
+    "Paid access artifact name differs",
+  );
+  assert.equal(ref.candidateSha256, candidateSha256, "Paid access reference candidate differs");
+  const gateSha256 = digest(expectedGateSha256);
+
+  const { members } = await request.verifyArtifactMembers(
+    { runId, runAttempt, artifactId, artifactDigest, artifactName, candidateSha256 },
+    { "gate.json": 8192, "cloudflare.json": 8192 },
+    { rejectDirectories: true },
+  );
+  const gateBytes = members["gate.json"];
+  assert.ok(gateBytes && sha256(gateBytes) === gateSha256, "Paid access gate digest differs");
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(gateBytes);
+  const gate = object(JSON.parse(text));
+  closed(gate, [
+    "schemaVersion",
+    "kind",
+    "candidateSha256",
+    "sourceCommit",
+    "scope",
+    "producer",
+    "checkedAt",
+    "claims",
+    "platforms",
+    "deployments",
+    "files",
+  ]);
+  assert.equal(gate.schemaVersion, 1, "Invalid paid access gate version");
+  assert.equal(gate.kind, kind, "Invalid paid access gate kind");
+  assert.equal(gate.candidateSha256, candidateSha256, "Paid access gate candidate differs");
+  assert.equal(gate.sourceCommit, sourceCommit, "Paid access gate source differs");
+  assert.equal(gate.scope, scope, "Paid access gate scope differs");
+  const producer = gate.producer;
+  assertProducer(producer);
+  assert.equal(
+    producer.workflowPath,
+    ".github/workflows/access-paid-preflight.yml",
+    "Paid access workflow path differs",
+  );
+  assert.equal(producer.runId, runId, "Paid access producer run differs");
+  assert.equal(producer.runAttempt, runAttempt, "Paid access producer attempt differs");
+  assert.deepEqual(gate.platforms, [], "Unexpected paid access platforms");
+  assert.deepEqual(gate.deployments, [], "Unexpected paid access deployments");
+  assert.ok(
+    Array.isArray(gate.claims) && gate.claims.length === 1,
+    "Expected one paid access claim",
+  );
+  assert.ok(
+    Array.isArray(gate.files) && gate.files.length === 1,
+    "Expected one paid access inventory row",
+  );
+  records(gate.files);
+  const file = gate.files[0];
+  assert.ok(file && file.path === "cloudflare.json", "Unexpected paid access inventory path");
+  assert.deepEqual(
+    gate.claims[0],
+    { id: "cloudflare-read-access", outcome: "pass", result: file },
+    "Invalid paid access claim or inventory binding",
+  );
+  assert.ok(text === `${canonicalJson(gate)}\n`, "Noncanonical paid access gate");
+
+  const payload = members["cloudflare.json"];
+  assert.ok(payload && payload.length === file.size, "Paid access payload size differs");
+  assert.equal(sha256(payload), file.sha256, "Paid access payload digest differs");
+  const access = decodePaidCloudflareAccessPayload(payload, now);
+  assert.equal(gate.checkedAt, access.checkedAt, "Paid access receipt differs from original time");
+  return { ...access, producer };
 }
 /** Payload validation only. Callers must authenticate the original producer/archive first. */
 export async function readAccessGate(

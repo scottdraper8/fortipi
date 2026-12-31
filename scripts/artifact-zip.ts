@@ -9,6 +9,10 @@ export interface ArtifactZipMember {
   bytes: Buffer;
 }
 
+export interface ArtifactZipReadOptions {
+  rejectDirectories?: true;
+}
+
 const namesBound = 4_000_000;
 const memberBound = 8_000_000;
 function namePath(name: string): string {
@@ -171,7 +175,11 @@ function literalMember(member: string) {
 }
 
 /** Native ZIP transport only; caller owns artifact digest, common paths and payload closure. */
-export async function readArtifactZip(path: string, member: string): Promise<ArtifactZipMember> {
+export async function readArtifactZip(
+  path: string,
+  member: string,
+  options?: ArtifactZipReadOptions,
+): Promise<ArtifactZipMember> {
   literalMember(member);
   const run = await zipRunner(path);
   if (process.platform === "win32") {
@@ -189,7 +197,10 @@ export async function readArtifactZip(path: string, member: string): Promise<Art
       env,
       "C:\\Windows\\System32",
     );
-    const names = listing(listed).filter((name) => !name.endsWith("/"));
+    const entries = listing(listed);
+    const names = entries.filter((name) => !name.endsWith("/"));
+    if (options?.rejectDirectories)
+      assert.equal(entries.length, names.length, "ZIP directory entries rejected");
     assert.ok(names.includes(member), "Metadata missing from actual archive");
     const bytes = await run(
       tool,
@@ -201,6 +212,8 @@ export async function readArtifactZip(path: string, member: string): Promise<Art
     return { names, bytes };
   }
   const zip = await posixInventory(path, run, namesBound);
+  if (options?.rejectDirectories)
+    assert.equal(zip.directories.size, 0, "ZIP directory entries rejected");
   assert.ok(zip.files.has(member), "Metadata missing from actual archive");
   const bytes = await zip.read(member, memberBound);
   return { names: [...zip.files.keys()], bytes };

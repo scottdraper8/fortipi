@@ -1,0 +1,638 @@
+import assert from "node:assert/strict";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { after, before, type TestContext, test } from "node:test";
+import { verifyPaidAccessProducer } from "../../paid-access-producer.ts";
+import { canonicalJson, githubRequest, sha256 } from "../../verify-release-gates.ts";
+import {
+  candidate,
+  directoryArchive,
+  fact,
+  metadataArchive,
+  temporary,
+  workflow,
+} from "./fixtures.ts";
+
+const repo = "/repos/scottdraper8/fortipi";
+const repositoryId = 1453249080;
+const paidWorkflowPath = ".github/workflows/access-paid-preflight.yml";
+// Inert source bytes. The fictional actions do not run and no workflow is installed.
+const paidSource = `on: workflow_dispatch
+permissions: {}
+jobs:
+  admit-paid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: synthetic-fixture/admission@0000000000000000000000000000000000000000
+  cloudflare-paid:
+    needs: admit-paid
+    environment: paid-validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: synthetic-fixture/upload-archive@0000000000000000000000000000000000000000
+`;
+const approvedWorkflowSha256 = "c317814e6cd9dd2a89764bfde1f2f4928a7ae1979800729acdbb30b7d6950349";
+const mainPath = `${repo}/git/ref/heads/main`;
+const workflowRoute = `${repo}/actions/workflows/access-paid-preflight.yml`;
+const original = candidate();
+const now = Date.parse("2026-01-02T03:04:05.000Z");
+const at = (seconds: number) => new Date(now + seconds * 1000).toISOString();
+const restTime = (seconds: number) => at(seconds).replace(".000Z", "Z");
+original.createdAt = at(-240);
+const contentPath = `${repo}/contents/${paidWorkflowPath}?ref=${original.sourceCommit}`;
+const producer = {
+  workflowPath: paidWorkflowPath,
+  workflowSha256: approvedWorkflowSha256,
+  workflowId: 41,
+  runId: 123,
+  runAttempt: 2,
+};
+const runPath = `${repo}/actions/runs/123`;
+const attemptPath = `${runPath}/attempts/2`;
+const jobsPath = `${attemptPath}/jobs?per_page=100&page=1`;
+const listPath = (page: number) => `${runPath}/artifacts?per_page=100&page=${page}`;
+const paidDetail = `${repo}/actions/artifacts/967`;
+const paidZip = `${paidDetail}/zip`;
+const candidateZip = `${repo}/actions/artifacts/70/zip`;
+const checkedAt = at(-40);
+const accountBindingSha256 = "3".repeat(64);
+const encode = (value: unknown) => Buffer.from(`${canonicalJson(value)}\n`);
+
+async function paidPacket(projectedProducer = producer, time = checkedAt) {
+  const payload = encode({
+    schemaVersion: 2,
+    kind: "cloudflare",
+    slot: "paid-validation",
+    accountBindingSha256,
+    checkedAt: time,
+    checks: [
+      "account-metadata",
+      "workers-list",
+      "workers-ai-catalog",
+      "analytics-datasets-enabled",
+      "workers-dev-subdomain",
+    ],
+  });
+  const result = fact("cloudflare.json", payload);
+  const gate = encode({
+    schemaVersion: 1,
+    kind: "paid-cloudflare-access",
+    candidateSha256: sha256(encode(original)),
+    sourceCommit: original.sourceCommit,
+    scope: original.scope,
+    producer: projectedProducer,
+    checkedAt: time,
+    claims: [{ id: "cloudflare-read-access", outcome: "pass", result }],
+    files: [result],
+    platforms: [],
+    deployments: [],
+  });
+  const directory = await temporary("fortipi-paid-producer-members-");
+  try {
+    await writeFile(join(directory, "gate.json"), gate, { mode: 0o600 });
+    await writeFile(join(directory, "cloudflare.json"), payload, { mode: 0o600 });
+    const zip = await directoryArchive(directory);
+    return { ...zip, gateSha256: sha256(gate) };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+let exactCandidate: Awaited<ReturnType<typeof metadataArchive>>;
+let exactPaid: Awaited<ReturnType<typeof paidPacket>>;
+before(async () => {
+  exactCandidate = await metadataArchive(original);
+  exactPaid = await paidPacket();
+});
+after(async () => {
+  await exactCandidate?.close();
+  await exactPaid?.close();
+});
+
+function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
+  const { sourceCommit, scope } = original;
+  const candidateSha256 = exactCandidate.metadataSha256;
+  const candidateArtifact = {
+    candidateSha256,
+    runId: 10,
+    runAttempt: 2,
+    artifactId: 70,
+    artifactName: `candidate-${sourceCommit}-${scope}-10-2`,
+    artifactDigest: `sha256:${sha256(retained.bytes)}`,
+  };
+  const paidArtifact = {
+    candidateSha256,
+    runId: 123,
+    runAttempt: 2,
+    artifactId: 967,
+    artifactName: `paid-cloudflare-access-${sourceCommit}-${scope}-123-2`,
+    artifactDigest: `sha256:${sha256(paid.bytes)}`,
+  };
+  const lineage = {
+    id: 123,
+    head_branch: "main",
+    head_sha: sourceCommit,
+    repository_id: repositoryId,
+    head_repository_id: repositoryId,
+  };
+  const metadata = {
+    id: 967,
+    name: paidArtifact.artifactName,
+    digest: paidArtifact.artifactDigest,
+    size_in_bytes: paid.bytes.length,
+    expired: false,
+    created_at: restTime(-30),
+    expires_at: restTime(172_800),
+  };
+  const paidRun = {
+    id: 123,
+    workflow_id: 41,
+    run_attempt: 2,
+    event: "workflow_dispatch",
+    path: `${paidWorkflowPath}@main`,
+    status: "completed",
+    conclusion: "success",
+    repository: { id: repositoryId },
+    head_repository: { id: repositoryId },
+    head_sha: sourceCommit,
+    head_branch: "main",
+    run_started_at: restTime(-100),
+    updated_at: restTime(-10),
+  };
+  const candidatePath = `${repo}/actions/runs/10`;
+  const candidateRun = {
+    ...paidRun,
+    id: 10,
+    workflow_id: 1,
+    path: ".github/workflows/release.yml",
+    run_started_at: restTime(-300),
+    updated_at: restTime(-120),
+  };
+  const job = {
+    run_id: 123,
+    head_sha: sourceCommit,
+    head_branch: "main",
+    status: "completed",
+    conclusion: "success",
+  };
+  const admission = {
+    ...job,
+    id: 91,
+    name: "admit-paid",
+    started_at: restTime(-90),
+    completed_at: restTime(-60),
+    run_attempt: 2,
+  };
+  const writer = {
+    ...job,
+    id: 92,
+    name: "cloudflare-paid",
+    started_at: restTime(-60),
+    completed_at: restTime(-20),
+  };
+  const routes = new Map<string, unknown>([
+    [repo, { id: repositoryId, full_name: "scottdraper8/fortipi" }],
+    [mainPath, { object: { sha: sourceCommit } }],
+    [`${repo}/git/matching-refs/tags/v0.1.0`, []],
+    [
+      `${repo}/actions/workflows/1`,
+      { id: 1, path: ".github/workflows/release.yml", state: "active" },
+    ],
+    [candidatePath, candidateRun],
+    [`${candidatePath}/attempts/2`, candidateRun],
+    [
+      `${repo}/contents/.github/workflows/release.yml?ref=${sourceCommit}`,
+      { encoding: "base64", content: Buffer.from(workflow).toString("base64") },
+    ],
+    [
+      `${candidatePath}/attempts/2/jobs?per_page=100&page=1`,
+      {
+        total_count: 1,
+        jobs: [
+          {
+            name: "candidate",
+            status: "completed",
+            conclusion: "success",
+            started_at: restTime(-280),
+            completed_at: restTime(-130),
+          },
+        ],
+      },
+    ],
+    [
+      `${repo}/actions/artifacts/70`,
+      {
+        name: candidateArtifact.artifactName,
+        digest: candidateArtifact.artifactDigest,
+        expired: false,
+        created_at: restTime(-240),
+        expires_at: restTime(172_800),
+        workflow_run: { ...lineage, id: 10 },
+      },
+    ],
+    [workflowRoute, { id: 41, path: paidWorkflowPath, state: "active" }],
+    [
+      contentPath,
+      {
+        type: "file",
+        path: paidWorkflowPath,
+        encoding: "base64",
+        content: `${Buffer.from(paidSource).toString("base64")}\n`,
+      },
+    ],
+    [runPath, paidRun],
+    [attemptPath, { ...paidRun, run_started_at: restTime(-95) }],
+    [jobsPath, { total_count: 2, jobs: [writer, admission] }],
+    [listPath(1), { total_count: 1, artifacts: [metadata] }],
+    [paidDetail, { ...metadata, workflow_run: lineage }],
+  ]);
+  const requests: string[] = [];
+  let afterDownload: () => void = () => {};
+  let clock = now;
+  const transport: typeof fetch = async (url, options) => {
+    assert.equal(typeof url, "string");
+    const address = new URL(String(url));
+    assert.equal(address.origin, "https://api.github.com");
+    assert.equal(options?.method ?? "GET", "GET");
+    assert.equal(new Headers(options?.headers).has("authorization"), false);
+    const path = `${address.pathname}${address.search}`;
+    requests.push(path);
+    if (path === candidateZip) return new Response(Uint8Array.from(retained.bytes));
+    if (path === paidZip) {
+      afterDownload();
+      return new Response(Uint8Array.from(paid.bytes));
+    }
+    assert.ok(routes.has(path), `Unexpected synthetic GET ${path}`);
+    return Response.json(routes.get(path));
+  };
+  const request = githubRequest(undefined, transport);
+  const bounded = t.mock.method(request, "verifyArtifactMembers");
+  const input = {
+    candidate: structuredClone(original),
+    candidateSha256,
+    candidateArtifact,
+    paidArtifact,
+    gateSha256: paid.gateSha256,
+  };
+  return {
+    admission,
+    writer,
+    metadata,
+    lineage,
+    routes,
+    requests,
+    input,
+    onPaidZip(callback: () => void) {
+      afterDownload = callback;
+    },
+    setClock(seconds: number) {
+      clock = now + seconds * 1000;
+    },
+    patch(path: string, change: Record<string, unknown>) {
+      assert.ok(routes.has(path));
+      routes.set(path, { ...Object(routes.get(path)), ...change });
+    },
+    archives(count: number) {
+      assert.equal(requests.filter((path) => path === paidZip).length, count);
+      assert.equal(bounded.mock.callCount(), count);
+      for (const call of bounded.mock.calls) {
+        assert.deepEqual(call.arguments, [
+          paidArtifact,
+          { "gate.json": 8192, "cloudflare.json": 8192 },
+          { rejectDirectories: true },
+        ]);
+      }
+    },
+    verify(workflowDigest = approvedWorkflowSha256) {
+      return verifyPaidAccessProducer(input, workflowDigest, request, () => clock);
+    },
+  };
+}
+
+test("reads the actual candidate and one paid ZIP, with optional job attempt omitted and original artifact REST lineage", async (t) => {
+  const f = fixture(t);
+  const unselected = Array.from({ length: 100 }, (_, i) => ({
+    ...f.metadata,
+    id: 1000 + i,
+    name: `old-${i}`,
+    expired: true,
+  }));
+  f.routes.set(listPath(1), { total_count: 101, artifacts: unselected });
+  f.routes.set(listPath(2), { total_count: 101, artifacts: [f.metadata] });
+  assert.deepEqual(await f.verify(), {
+    slot: "paid-validation",
+    accountBindingSha256,
+    checkedAt,
+    producer,
+    writerJobId: 92,
+    expiresAt: Date.parse(at(172_800)),
+  });
+  const zip = f.requests.indexOf(paidZip);
+  assert.deepEqual(
+    f.requests.filter((path) => path.endsWith("/zip")),
+    [candidateZip, paidZip],
+  );
+  for (const path of [contentPath, jobsPath, listPath(1), listPath(2), paidDetail])
+    assert.ok(f.requests.indexOf(path) >= 0 && f.requests.indexOf(path) < zip, path);
+  for (const path of [mainPath, attemptPath, runPath]) {
+    assert.ok(f.requests.indexOf(path) >= 0 && f.requests.indexOf(path) < zip, path);
+    assert.ok(f.requests.lastIndexOf(path) > zip, path);
+    assert.equal(f.requests.filter((read) => read === path).length, 2, path);
+  }
+  f.archives(1);
+});
+
+test("candidate bytes and both references must agree before a paid archive read", async (t) => {
+  const altered = await metadataArchive({ ...original, createdAt: at(-239) });
+  t.after(() => altered.close());
+  const swap = fixture(t, exactPaid, altered);
+  await assert.rejects(swap.verify(), /Candidate bytes differ from actual producer archive/);
+  assert.ok(swap.requests.includes(candidateZip));
+  swap.archives(0);
+  for (const key of ["candidateArtifact", "paidArtifact"] as const) {
+    const f = fixture(t);
+    f.input[key].candidateSha256 = sha256("different candidate");
+    await assert.rejects(f.verify(), /reference.*differs/);
+    assert.deepEqual(f.requests, []);
+  }
+  const f = fixture(t);
+  f.input.candidate.createdAt = at(-239);
+  await assert.rejects(f.verify(), /Candidate metadata digest differs/);
+  assert.deepEqual(f.requests, []);
+});
+
+test("current publishable candidate and existing publisher constraints precede paid proof", async (t) => {
+  const tag = fixture(t);
+  tag.routes.set(`${repo}/git/matching-refs/tags/v0.1.0`, [
+    { ref: "refs/tags/v0.1.0", object: { type: "commit", sha: "b".repeat(40) } },
+  ]);
+  await assert.rejects(tag.verify(), /Existing tag conflicts/);
+  tag.archives(0);
+  const f = fixture(t);
+  const synthetic = f.input.candidate;
+  synthetic.publishable = false;
+  synthetic.scope = "fortipi-ci-test";
+  for (const pkg of synthetic.packages) pkg.name = `@${synthetic.scope}/${pkg.sourceName}`;
+  const hash = sha256(encode(synthetic));
+  f.input.candidateSha256 = hash;
+  for (const ref of [f.input.candidateArtifact, f.input.paidArtifact]) {
+    ref.candidateSha256 = hash;
+    ref.artifactName = ref.artifactName.replace(original.scope, synthetic.scope);
+  }
+  await assert.rejects(f.verify(), /Synthetic candidate is never privileged/);
+  assert.deepEqual(f.requests, []);
+});
+
+test("wrong workflow identity, digest, path, dispatch, head, attempt or success never reach the paid ZIP", async (t) => {
+  for (const [path, change, error] of [
+    [workflowRoute, { state: "disabled_manually" }, /workflow not active/],
+    [workflowRoute, { path: ".github/workflows/access-preflight.yml" }, /workflow path differs/],
+    [workflowRoute, { id: 42 }, /run workflow differs/],
+    [
+      contentPath,
+      { content: Buffer.from(`${paidSource}# unapproved\n`).toString("base64") },
+      /workflow source digest differs/,
+    ],
+    [runPath, { event: "push" }, /run event differs/],
+    [attemptPath, { event: "push" }, /run event differs/],
+    [runPath, { run_attempt: 3 }, /Superseded paid attempt/],
+    [attemptPath, { run_attempt: 1 }, /Superseded paid attempt/],
+    [attemptPath, { head_sha: "b".repeat(40) }, /run head differs/],
+    [runPath, { head_repository: { id: 1 } }, /head repository differs/],
+    [attemptPath, { head_branch: "other" }, /run branch differs/],
+    [runPath, { path: `${paidWorkflowPath}@refs/heads/replay` }, /run workflow path differs/],
+    [attemptPath, { conclusion: "cancelled" }, /run not successful/],
+    [runPath, { status: "in_progress" }, /run not successful/],
+  ] as const) {
+    const f = fixture(t);
+    f.patch(path, change);
+    await assert.rejects(f.verify(), error);
+    f.archives(0);
+  }
+  const f = fixture(t);
+  await assert.rejects(f.verify(sha256("unapproved digest")), /workflow source digest differs/);
+  f.archives(0);
+});
+
+test("only two distinct successful original jobs can establish the ordered writer window", async (t) => {
+  for (const [change, error] of [
+    [{ name: "other" }, /one cloudflare-paid job/],
+    [{ id: 91 }, /Duplicate paid job ID/],
+    [{ run_id: 124 }, /job run differs/],
+    [{ run_attempt: 1 }, /job attempt differs/],
+    [{ head_sha: "b".repeat(40) }, /job head differs/],
+    [{ head_branch: "other" }, /job branch differs/],
+    [{ conclusion: "skipped" }, /not successful/],
+    [{ started_at: restTime(-70) }, /before admission completed/],
+    [{ completed_at: restTime(0) }, /outside attempt window/],
+    [{ started_at: restTime(-10) }, /Reversed producer window/],
+  ] as const) {
+    const f = fixture(t);
+    f.patch(jobsPath, { jobs: [f.admission, { ...f.writer, ...change }] });
+    await assert.rejects(f.verify(), error);
+    f.archives(0);
+  }
+  for (const [total, count] of [
+    [3, 3],
+    [2, 1],
+    [3, 2],
+  ]) {
+    const f = fixture(t);
+    f.routes.set(jobsPath, {
+      total_count: total,
+      jobs: [f.admission, f.writer, { ...f.writer, id: 93, name: "alias" }].slice(0, count),
+    });
+    await assert.rejects(f.verify(), /exactly two paid attempt jobs/);
+    f.archives(0);
+  }
+  const f = fixture(t);
+  f.patch(attemptPath, { run_started_at: restTime(-110) });
+  await assert.rejects(f.verify(), /attempt outside run window/);
+  f.archives(0);
+});
+
+test("complete bounded run listing catches an expired same-name archive on a later page", async (t) => {
+  for (const variant of [
+    "duplicate",
+    "short",
+    "changed-count",
+    "repeated-id",
+    "over-limit",
+  ] as const) {
+    const f = fixture(t);
+    const first = [
+      f.metadata,
+      ...Array.from({ length: 99 }, (_, i) => ({
+        ...f.metadata,
+        id: 1000 + i,
+        name: `other-${i}`,
+      })),
+    ];
+    const other = { ...f.metadata, id: 968, name: "other", expired: true };
+    const later =
+      variant === "duplicate"
+        ? { ...other, name: f.metadata.name }
+        : variant === "repeated-id"
+          ? { ...other, id: 1000 }
+          : other;
+    f.routes.set(listPath(1), {
+      total_count: variant === "over-limit" ? 501 : 101,
+      artifacts: first,
+    });
+    f.routes.set(listPath(2), {
+      total_count: variant === "changed-count" ? 100 : 101,
+      artifacts: variant === "short" ? [] : [later],
+    });
+    const error = {
+      duplicate: /Duplicate paid artifact name/,
+      short: /Incomplete paid artifact listing/,
+      "changed-count": /listing count changed/,
+      "repeated-id": /Repeated artifact ID/,
+      "over-limit": /pagination bound/,
+    }[variant];
+    await assert.rejects(f.verify(), error);
+    assert.ok(f.requests.includes(listPath(2)) === (variant !== "over-limit"));
+    assert.ok(!f.requests.includes(paidDetail));
+    f.archives(0);
+  }
+});
+
+test("a malformed unrelated archive name invalidates the completed listing before any paid ZIP read", async (t) => {
+  for (const name of [undefined, 12, ""]) {
+    const f = fixture(t);
+    f.patch(listPath(1), {
+      total_count: 2,
+      artifacts: [f.metadata, { ...f.metadata, id: 968, name }],
+    });
+    await assert.rejects(f.verify(), /Invalid string/);
+    assert.ok(!f.requests.includes(paidDetail));
+    f.archives(0);
+  }
+});
+
+test("the nominated archive must match original writer metadata before any paid member read", async (t) => {
+  const nomination = fixture(t);
+  nomination.patch(listPath(1), { artifacts: [{ ...nomination.metadata, id: 968 }] });
+  await assert.rejects(nomination.verify(), /Missing nominated paid artifact/);
+  assert.ok(!nomination.requests.includes(paidDetail));
+  nomination.archives(0);
+  for (const [change, error] of [
+    [{ id: 968 }, /artifact ID differs/],
+    [{ name: "alias" }, /artifact name differs/],
+    [{ digest: `sha256:${sha256("other ZIP")}` }, /artifact digest differs/],
+    [{ size_in_bytes: 0 }, /positive identity/],
+    [{ size_in_bytes: 81_921 }, /artifact size bound/],
+    [{ expired: true }, /Expired paid artifact/],
+    [{ expires_at: restTime(120) }, /listing differs/],
+    [{ created_at: at(-30) }, /listing differs/],
+    [{ created_at: restTime(-80) }, /created outside writer window/],
+  ] as const) {
+    const f = fixture(t);
+    f.patch(paidDetail, change);
+    await assert.rejects(f.verify(), error);
+    f.archives(0);
+  }
+  const expired = fixture(t);
+  expired.patch(paidDetail, { expires_at: restTime(0) });
+  expired.patch(listPath(1), { artifacts: [{ ...expired.metadata, expires_at: restTime(0) }] });
+  await assert.rejects(expired.verify(), /Expired paid artifact/);
+  expired.archives(0);
+  for (const [change, error] of [
+    [{ id: 124 }, /artifact run differs/],
+    [{ head_repository_id: 1 }, /artifact head repository differs/],
+    [{ repository_id: 1 }, /artifact repository differs/],
+    [{ head_sha: "b".repeat(40) }, /artifact head differs/],
+    [{ head_branch: "other" }, /artifact branch differs/],
+  ] as const) {
+    const f = fixture(t);
+    f.patch(paidDetail, { workflow_run: { ...f.lineage, ...change } });
+    await assert.rejects(f.verify(), error);
+    f.archives(0);
+  }
+});
+
+test("an exact ZIP cannot supply its own gate hash or substitute a foreign producer", async (t) => {
+  const f = fixture(t);
+  f.input.gateSha256 = sha256("other gate bytes");
+  await assert.rejects(f.verify(), /gate digest differs/);
+  f.archives(1);
+  for (const change of [{ workflowId: 42 }, { workflowSha256: sha256("different workflow") }]) {
+    const paid = await paidPacket({ ...producer, ...change });
+    t.after(() => paid.close());
+    const foreign = fixture(t, paid);
+    await assert.rejects(foreign.verify(), /producer differs from original history/);
+    foreign.archives(1);
+    assert.ok(!foreign.requests.includes(`${repo}/actions/workflows/42`));
+  }
+  const legacy = await paidPacket({
+    ...producer,
+    workflowPath: ".github/workflows/access-preflight.yml",
+  });
+  t.after(() => legacy.close());
+  const oldPath = fixture(t, legacy);
+  await assert.rejects(oldPath.verify(), /Paid access workflow path differs/);
+  oldPath.archives(1);
+});
+
+test("matching gate and payload timestamps must still be from the original writer window", async (t) => {
+  const paid = await paidPacket(producer, at(-80));
+  t.after(() => paid.close());
+  const f = fixture(t, paid);
+  await assert.rejects(f.verify(), /result checked outside writer window/);
+  f.archives(1);
+});
+
+test("a result inside the writer window must still precede archive creation at its reported precision", async (t) => {
+  const lastMillisecond = at(-30).replace(".000Z", ".999Z");
+  for (const [creation, observation, accepted] of [
+    [restTime(-45), at(-40), false],
+    [at(-30), lastMillisecond, false],
+    [at(-30), at(-30), true],
+    [restTime(-30), lastMillisecond, true],
+    [restTime(-30), at(-29), false],
+  ] as const) {
+    const paid = await paidPacket(producer, observation);
+    t.after(() => paid.close());
+    const f = fixture(t, paid);
+    f.patch(paidDetail, { created_at: creation });
+    f.patch(listPath(1), { artifacts: [{ ...f.metadata, created_at: creation }] });
+    if (accepted) assert.equal((await f.verify()).checkedAt, observation);
+    else await assert.rejects(f.verify(), /Paid result checked after archive creation/);
+    f.archives(1);
+  }
+});
+
+test("re-observation refuses main, latest attempt or original run-window drift during the ZIP read", async (t) => {
+  for (const [route, change, error] of [
+    [mainPath, { object: { sha: "b".repeat(40) } }, /Main advanced/],
+    [runPath, { run_attempt: 3 }, /Superseded paid attempt/],
+    [attemptPath, { conclusion: "failure" }, /run not successful/],
+    [runPath, { updated_at: restTime(-9) }, /window changed/],
+  ] as const) {
+    const f = fixture(t);
+    f.onPaidZip(() => f.patch(route, change));
+    await assert.rejects(f.verify(), error);
+    assert.ok(f.requests.lastIndexOf(route) > f.requests.indexOf(paidZip));
+    f.archives(1);
+  }
+});
+
+test("final time fences the original expiry and the age of the original result", async (t) => {
+  const expired = fixture(t);
+  expired.patch(paidDetail, { expires_at: restTime(5) });
+  expired.patch(listPath(1), { artifacts: [{ ...expired.metadata, expires_at: restTime(5) }] });
+  expired.onPaidZip(() => expired.setClock(5));
+  await assert.rejects(expired.verify(), /Expired paid artifact/);
+  expired.archives(1);
+
+  const candidateExpiry = fixture(t);
+  candidateExpiry.patch(`${repo}/actions/artifacts/70`, { expires_at: restTime(5) });
+  candidateExpiry.onPaidZip(() => candidateExpiry.setClock(5));
+  await assert.rejects(candidateExpiry.verify(), /Expired candidate artifact/);
+  candidateExpiry.archives(1);
+
+  const stale = fixture(t);
+  stale.onPaidZip(() => stale.setClock(86_361));
+  await assert.rejects(stale.verify(), /Stale\/future proof/);
+  stale.archives(1);
+});
