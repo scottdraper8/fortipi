@@ -474,6 +474,7 @@ async function namespace(binding: Boundary, framePath: string) {
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_REPOSITORY: "scottdraper8/fortipi",
     GITHUB_REPOSITORY_ID: "1453249080",
+    GITHUB_SERVER_URL: "https://github.com",
     GITHUB_SHA: binding.sourceCommit,
     GITHUB_REF: "refs/heads/main",
     GITHUB_EVENT_NAME: "workflow_dispatch",
