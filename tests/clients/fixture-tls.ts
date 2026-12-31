@@ -14,9 +14,14 @@ export interface FixtureTLS {
   leafSpki: string;
   openssl: string;
 }
+export const syntheticWorkersHostname = "fortipi-selection-proof.example.workers.dev";
+
 /** Disposable synthetic loopback identity. No system trust, real key, auth file
  * or certificate-ignore setting is read or changed. */
-export async function fixtureTLS(): Promise<FixtureTLS> {
+export async function fixtureTLS(
+  mode: "loopback" | "synthetic-workers-origin" = "loopback",
+): Promise<FixtureTLS> {
+  assert.ok(mode === "loopback" || mode === "synthetic-workers-origin");
   const directory = await realpath(await mkdtemp(resolve(tmpdir(), "fortipi-evidence-tls-")));
   await chmod(directory, 0o700);
   const ca = resolve(directory, "ca.pem"),
@@ -80,9 +85,10 @@ export async function fixtureTLS(): Promise<FixtureTLS> {
       "-out",
       "leaf.csr",
     );
+    const names = `IP:127.0.0.1,DNS:localhost${mode === "synthetic-workers-origin" ? `,DNS:${syntheticWorkersHostname}` : ""}`;
     await writeFile(
       resolve(directory, "leaf.ext"),
-      "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n",
+      `basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${names}\n`,
       { flag: "wx", mode: 0o600 },
     );
     await tool(
@@ -107,6 +113,11 @@ export async function fixtureTLS(): Promise<FixtureTLS> {
     await chmod(caKey, 0o600);
     await chmod(key, 0o600);
     const identity = await verifyFixtureTLS({ directory, ca, key, cert });
+    if (mode === "synthetic-workers-origin")
+      assert.equal(
+        new X509Certificate(await readFile(cert)).checkHost(syntheticWorkersHostname),
+        syntheticWorkersHostname,
+      );
     return { directory, ca, key, cert, leafSpki: identity.leafSpki, openssl };
   } catch {
     await rm(directory, { recursive: true, force: true });

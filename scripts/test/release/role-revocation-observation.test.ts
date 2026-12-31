@@ -443,7 +443,11 @@ test("the collector closes only its own original consecutive history, including 
       await roles.callObservedRevocation(request);
     }
     const evidence = roles.readRevocationCollector(handle);
-    assert.deepEqual(evidence, { request, response: { status: 200, body: complete } });
+    assert.deepEqual(evidence, {
+      request,
+      response: { status: 200, body: complete },
+      observationCount: replies.length,
+    });
     evidence.request.body.requestId = "local-mutation";
     assert.deepEqual(roles.readRevocationCollector(handle).request, request);
     await assert.rejects(roles.callObservedRevocation(request), collectorRefusal);
