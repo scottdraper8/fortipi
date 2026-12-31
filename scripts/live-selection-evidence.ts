@@ -3629,6 +3629,8 @@ export async function captureFileSelectionNativeSettlement(
     const observations = { ...supplied, peers: closed };
     const verification = await readFileSelectionNativeSettlement(journal, observations);
     assert.equal(verification.ownershipSha256, sha256(bytes));
+    checkMemory();
+    checkClosers();
     return { verification, observations };
   } catch {
     throw new Error("File-backed native selection settlement capture refused");
