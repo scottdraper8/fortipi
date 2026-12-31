@@ -23,6 +23,7 @@ import {
   type OperationRequest,
   type OperationValue,
   type ResourceScope,
+  type RevocationComplete,
   routeCatalog,
   schemaRefs,
   schemaRegistry,
@@ -32,6 +33,7 @@ import {
   type WorkspaceBinding,
   type WorkspaceLeaseAcquire,
   type WorkspaceOperationLease,
+  wireLimits,
 } from "../packages/fortipi-contract/dist/index.js";
 import { deviceReadRequests } from "../tests/clients/live-device.ts";
 import { openSelectionNativePeer } from "../tests/clients/live-execution-controls.ts";
@@ -70,6 +72,7 @@ import {
   type CurrentDeviceJobContext,
   currentDeviceJobContext,
   type DeviceJobObservation,
+  type DevicePhaseArtifact,
   type DevicePhaseRequest,
   deviceTargetIdentitySha256,
   type LoadedDeviceCandidate,
@@ -461,7 +464,12 @@ export interface SelectionOwnership {
     stages: SelectionStage[];
     jobs: { conversationId: string; jobId: string; taskId: string; cancelRequestId: string }[];
     admissions: SelectionOwnedAdmission[];
-    exports: { conversationId: string; requestId: string; operationId?: string }[];
+    exports: {
+      conversationId: string;
+      requestId: string;
+      operationId?: string;
+      exportCredential?: CredentialRef;
+    }[];
     executorRevocations: { target: NativeTarget; requestId: string; receipt?: unknown }[];
     nativeClosure: "not-started" | "running" | "closed" | "unknown";
     cleanup?: SelectionCleanup;
@@ -699,15 +707,29 @@ export async function assertFreshSelectionWorkspace(binding: WorkspaceBinding, m
   assert.equal(await manifestDigest(manifest), binding.manifestHash);
 }
 
+type SelectionCaseOutcome =
+  | { jobId: string; receiptSha256: string }
+  | { refusal: NonNullable<SelectionCaseProof["expected"]["refusal"]> };
+type SelectionCaseObservation = {
+  name: SelectionCase;
+  conversationId: string;
+  taskId: string;
+  before: RecoveryWorkspaceCanary["files"];
+  after: RecoveryWorkspaceCanary["files"];
+} & SelectionCaseOutcome;
+
+export interface SelectionReadOnlyObservation {
+  schemaVersion: 1;
+  providerDeploymentId: string;
+  workerVersionId: string;
+  casesSha256: string;
+  checkedAt: string;
+  cases: SelectionCaseObservation[];
+}
+
 export interface SelectionAcceptanceData {
   history: SelectionEvidence;
-  observation: {
-    providerDeploymentId: string;
-    workerVersionId: string;
-    casesSha256: string;
-    checkedAt: string;
-    cases: unknown[];
-  };
+  observation: SelectionReadOnlyObservation;
   observedDeployment: DeploymentIdentity;
   initial: ArtifactReference;
   cleanup: ArtifactReference;
@@ -727,33 +749,8 @@ export function assertSelectionAcceptanceData(
   );
   assertSelectionEvidence(data.history, current);
   assertDeployment(data.observedDeployment);
-  const observation = rawObject(data.observation, [
-    "providerDeploymentId",
-    "workerVersionId",
-    "casesSha256",
-    "checkedAt",
-    "cases",
-  ]);
-  assert.equal(observation.providerDeploymentId, data.observedDeployment.deploymentId);
-  assert.equal(observation.workerVersionId, data.observedDeployment.workerVersionId);
-  assert.equal(observation.casesSha256, sha256(canonicalJson(data.history.cases)));
-  assert.ok(Array.isArray(observation.cases) && observation.cases.length === 6);
-  assert.deepEqual(
-    observation.cases.map((c) => object(c).name),
-    data.history.cases.map((c) => c.name),
-  );
-  for (const phase of [data.observedDeployment])
-    for (const key of [
-      "candidateSha256",
-      "sourceCommit",
-      "origin",
-      "workerName",
-      "accountBindingSha256",
-      "configSha256",
-      "runtimeConfigSha256",
-      "backend",
-    ] as const)
-      assert.equal(phase[key], current[key]);
+  assert.deepEqual(stable(data.observedDeployment), stable(current));
+  assertSelectionReadOnlyObservation(data.observation, data.observedDeployment, data.history);
 }
 export function selectionTarget(final: TargetDescriptor, ranked: string[]): TargetDescriptor {
   assertTarget(final);
@@ -1332,19 +1329,7 @@ export class SelectionJournal {
     }
   }
   frame(role: SelectionOwnedRole): LiveDeviceCustodyFrame {
-    const deployment = this.ownership.body.issuanceDeployment;
-    assert.ok(deployment && role.credential && role.mint?.expiresAt);
-    return {
-      sourceCommit: this.ownership.sourceCommit,
-      candidateSha256: this.ownership.candidateSha256,
-      repositoryId: REPOSITORY_ID,
-      runId: this.ownership.producer.runId,
-      runAttempt: this.ownership.producer.runAttempt,
-      targetIdentitySha256: deviceTargetIdentitySha256(deployment),
-      credentialRef: role.credential,
-      createdAt: this.ownership.body.createdAt,
-      expiresAt: role.mint.expiresAt,
-    };
+    return selectionRoleCustodyFrame(this.ownership, role);
   }
   async mint(
     name: string,
@@ -2541,6 +2526,25 @@ export async function finalizeRecoverySelectionDraft(
   return { draft, phaseBProvider, phaseFProvider };
 }
 
+function selectionRoleCustodyFrame(
+  owned: SelectionOwnership,
+  role: SelectionOwnedRole,
+): LiveDeviceCustodyFrame {
+  const deployment = owned.body.issuanceDeployment;
+  assert.ok(deployment && role.credential && role.mint?.expiresAt);
+  return {
+    sourceCommit: owned.sourceCommit,
+    candidateSha256: owned.candidateSha256,
+    repositoryId: REPOSITORY_ID,
+    runId: owned.producer.runId,
+    runAttempt: owned.producer.runAttempt,
+    targetIdentitySha256: deviceTargetIdentitySha256(deployment),
+    credentialRef: role.credential,
+    createdAt: owned.body.createdAt,
+    expiresAt: role.mint.expiresAt,
+  };
+}
+
 function selectionCustodyDocument(
   owned: SelectionOwnership,
   roles: Record<string, LiveDeviceCustodyEnvelope>,
@@ -2627,7 +2631,7 @@ function verifySelectionPair(value: unknown, custody: unknown, initialJob: Devic
   return { owned: value, deployment };
 }
 
-function assertVerifySelectionHistory(owned: SelectionOwnership, history: SelectionEvidence) {
+function assertOwnedSelectionHistory(owned: SelectionOwnership, history: SelectionEvidence) {
   assert.equal(owned.sourceCommit, history.sourceCommit);
   assert.equal(owned.candidateSha256, history.candidateSha256);
   assert.deepEqual(owned.body.reviewedTarget, history.reviewedTarget);
@@ -2684,7 +2688,7 @@ export async function runSelectionVerification(
   const owned = createVerifySelectionOwnership(state, current, history),
     journal = fileSelectionJournal(directory, owned, roles, key),
     body = owned.body;
-  assertVerifySelectionHistory(owned, history);
+  assertOwnedSelectionHistory(owned, history);
   await journal.save();
   let saved = structuredClone(owned);
   const progress = (
@@ -2741,7 +2745,7 @@ export async function runSelectionVerification(
   try {
     progress("finalize", null, "enter-stage");
     assert.ok(observation);
-    assertVerifySelectionHistory(owned, history);
+    assertOwnedSelectionHistory(owned, history);
     await journal.save();
     for (const [path, expected] of [
       [out, current],
@@ -2987,8 +2991,8 @@ export async function operateSelection(input: {
       providerCheckpoints: true,
       resources: partial.resources,
     };
-    const observation = await verifyExistingSelectionReadOnly(roles, phaseF.deployment, evidence);
     assertSelectionEvidence(evidence, phaseF.deployment);
+    const observation = await verifyExistingSelectionReadOnly(roles, phaseF.deployment, evidence);
     await saveJson(input.out, phaseF.deployment, false);
     await saveJson(`${input.out}.cli.json`, phaseF.cli, false);
     await saveJson(
@@ -3079,8 +3083,8 @@ export async function operateSelection(input: {
       recovery: draft,
       resources: partial.resources,
     };
-    const observation = await verifyExistingSelectionReadOnly(roles, phaseF, evidence);
     assertSelectionEvidence(evidence, phaseF);
+    const observation = await verifyExistingSelectionReadOnly(roles, phaseF, evidence);
     await saveJson(input.out, phaseF, false);
     await saveJson(`${input.out}.cli.json`, phaseFProvider.cli, false);
     await saveJson(resolve(recovery.directory, "post-cutover-recovery-draft.json"), draft, false);
@@ -3241,7 +3245,7 @@ export async function operateSelection(input: {
       assert.equal(completion.deploymentSha256, sha256(canonicalJson(current)));
       const phaseF = await completeRecoveryPhase("f");
       assert.deepEqual(stable(current), stable(phaseF));
-      await verifyExistingSelectionReadOnly(roles, current, evidence);
+      const observation = await verifyExistingSelectionReadOnly(roles, current, evidence);
       const currentOwnership: SelectionOwnership = {
         ...retainedOwnership,
         producer: owned.producer,
@@ -3313,7 +3317,7 @@ export async function operateSelection(input: {
       );
       await saveJson(
         resolve(input.directory, "selection.json"),
-        { ...selectionDocument, history: currentEvidence },
+        { history: currentEvidence, observation },
         false,
       );
       await saveJson(
@@ -3398,7 +3402,7 @@ export async function operateSelection(input: {
   let primaryFailure: { error: unknown } | undefined;
   try {
     await setSetupStage("phase-a-rollout");
-    const a = recovery
+    const issuance = recovery
       ? await (async () => {
           assert.equal(input.recoveryStage, "application-effects");
           const phaseA = await completeRecoveryPhase("a");
@@ -3457,9 +3461,9 @@ export async function operateSelection(input: {
         : (() => {
             throw new Error("Selection provider checkpoint unavailable");
           })();
-    owned.body.issuanceDeployment = a.deployment;
+    owned.body.issuanceDeployment = issuance.deployment;
     await journal.save();
-    const config = a.configuration;
+    const config = issuance.configuration;
     assert.equal(config.workspace.kind, "computer");
     await setSetupStage("list-models");
     let models = await roles.call({
@@ -3694,12 +3698,12 @@ export async function operateSelection(input: {
         );
       }
     }
-    await perform("preferred-a", a.configuration);
+    await perform("preferred-a", issuance.configuration);
     markSetupProgress("exercise-routing", "preferred-a", "settle-peers");
     await Promise.all(peers.map((p) => p.settled()));
     markSetupProgress("exercise-routing", "preferred-a", "snapshot-peers");
     const beforeRollout = await Promise.all(peers.map((p) => p.snapshot()));
-    const b = a;
+    const b = issuance;
     assert.ok(recovery || staged);
     assert.deepEqual(await Promise.all(peers.map((p) => p.snapshot())), beforeRollout);
     await setSetupStage("exercise-routing");
@@ -3997,6 +4001,67 @@ export async function operateSelection(input: {
   }
 }
 
+function assertCurrentSelectionWorkspaceContinuity(evidence: SelectionEvidence) {
+  assert.deepEqual(
+    evidence.cases.map((proof) => proof.name),
+    selectionEvidenceCases,
+  );
+  assert.ok(evidence.resources);
+  const ledger = evidence.resources.retention;
+  assertSelectionWorkspaceLedger(ledger);
+  const seed = ledger.revisions[1];
+  const first = evidence.cases[0];
+  assert.ok(seed && first);
+  const { workspaceId, bindingVersion, revision, manifestHash } = first.before.binding;
+  assert.deepEqual(
+    { workspaceId, bindingVersion, revision, manifestHash },
+    {
+      workspaceId: ledger.workspaceId,
+      bindingVersion: seed.bindingVersion,
+      revision: seed.revision,
+      manifestHash: seed.manifestHash,
+    },
+    "First selection case must start from the retained seed",
+  );
+
+  let workspace = first.before;
+  for (const [index, proof] of evidence.cases.entries()) {
+    assert.deepEqual(proof.before, workspace, `${proof.name} workspace before is disconnected`);
+    if (proof.name === "expired-grant" || proof.name === "stale-executor") {
+      assert.ok(!proof.job && !proof.receipt && proof.intervention?.kind !== "revision");
+      assert.deepEqual(proof.after, proof.before, `${proof.name} must not advance the workspace`);
+      continue;
+    }
+
+    let receipt = proof.receipt;
+    if (proof.name === "stale-revision") {
+      assert.ok(!proof.job && !receipt && proof.intervention?.kind === "revision");
+      receipt = proof.intervention.receipt;
+      assert.equal(receipt.jobId, undefined);
+      assert.equal(receipt.providerKind, "computer");
+    } else {
+      assert.ok(proof.job && receipt);
+    }
+    wire("CommitReceipt", receipt);
+    assert.equal(
+      receipt.baseRevision,
+      proof.before.binding.revision,
+      `${proof.name} receipt does not extend its workspace base`,
+    );
+    const version = ([3, 4, 5, 6] as const)[index];
+    assert.ok(version);
+    assert.deepEqual(
+      ledger.revisions[version - 1],
+      selectionRetentionRevision(version, proof.name, proof.after, receipt),
+      `${proof.name} receipt does not match the retained workspace revision`,
+    );
+    assert.equal(proof.after.binding.workspaceId, ledger.workspaceId);
+    workspace = proof.after;
+  }
+  assert.equal(ledger.currentRevision, workspace.binding.revision);
+  return ledger;
+}
+
 async function verifySelectionRetention(roles: ReleaseCaller, ledger: SelectionWorkspaceLedger) {
   assertSelectionWorkspaceLedger(ledger);
   for (const row of ledger.revisions) {
@@ -4027,23 +4092,148 @@ async function verifySelectionRetention(roles: ReleaseCaller, ledger: SelectionW
   }
 }
 
-function verifySelectionCaseObservation(proof: SelectionCaseProof) {
+function selectionCaseOutcome(
+  proof: SelectionCaseProof,
+  receipt?: CommitReceipt,
+): SelectionCaseOutcome {
+  if (proof.job) {
+    assert.ok(
+      receipt && proof.job.state === "completed" && proof.job.evidence.kind === "committed",
+    );
+    assert.deepEqual(receipt, proof.receipt);
+    assert.deepEqual(receipt, proof.job.evidence.receipt);
+    assert.equal(receipt.jobId, proof.job.jobId);
+    assert.equal(receipt.workspaceId, proof.after.binding.workspaceId);
+    assert.equal(receipt.baseRevision, proof.before.binding.revision);
+    assert.equal(receipt.revision, proof.after.binding.revision);
+    assert.equal(receipt.manifestHash, proof.after.binding.manifestHash);
+    return { jobId: proof.job.jobId, receiptSha256: sha256(canonicalJson(receipt)) };
+  }
+  assert.equal(receipt, undefined);
+  assert.ok(proof.expected.refusal);
+  return { refusal: proof.expected.refusal };
+}
+
+function selectionCaseObservation(
+  proof: SelectionCaseProof,
+  outcome: SelectionCaseOutcome,
+): SelectionCaseObservation {
+  const files = (workspace: RecoveryWorkspaceCanary) => {
+    const records = workspace.files.map(({ path, size, sha256 }) => ({ path, size, sha256 }));
+    wire("Manifest", {
+      version: 1,
+      entries: records.map((row) => ({ type: "file", mode: 420, ...row })),
+    });
+    return records;
+  };
   return {
     name: proof.name,
-    conversationId: proof.conversationId,
-    taskId: proof.task.taskId,
-    before: proof.before.files,
-    after: proof.after.files,
-    ...(proof.job ? { jobId: proof.job.jobId } : { refusal: proof.expected.refusal }),
+    conversationId: string(proof.conversationId),
+    taskId: string(proof.task.taskId),
+    before: files(proof.before),
+    after: files(proof.after),
+    ...outcome,
   };
 }
 
+function assertSelectionReadOnlyObservation(
+  value: unknown,
+  deployment: DeploymentIdentity,
+  history: SelectionEvidence,
+): asserts value is SelectionReadOnlyObservation {
+  assertCurrentSelectionWorkspaceContinuity(history);
+  const observation = rawObject(value, [
+    "schemaVersion",
+    "providerDeploymentId",
+    "workerVersionId",
+    "casesSha256",
+    "checkedAt",
+    "cases",
+  ]);
+  assert.equal(observation.schemaVersion, 1);
+  assert.equal(observation.providerDeploymentId, deployment.deploymentId);
+  assert.equal(observation.workerVersionId, deployment.workerVersionId);
+  assert.equal(observation.casesSha256, sha256(canonicalJson(history.cases)));
+  const checkedAt = string(observation.checkedAt);
+  assert.equal(new Date(checkedAt).toISOString(), checkedAt);
+  assert.ok(Date.parse(checkedAt) >= Date.parse(deployment.checkedAt));
+  assert.deepEqual(
+    observation.cases,
+    history.cases.map((proof) =>
+      selectionCaseObservation(proof, selectionCaseOutcome(proof, proof.receipt)),
+    ),
+  );
+}
+
+const selectionReplayLimit = 1000;
+
+async function verifySelectionEventBoundary(reader: ReleaseCaller, proof: SelectionCaseProof) {
+  assert.ok(proof.events.length <= selectionReplayLimit);
+  assert.equal(proof.admittedEventSeq, proof.admission.eventSeq);
+  const through = Math.max(...proof.events.map((event) => event.eventSeq), proof.admittedEventSeq);
+  assert.ok(Number.isSafeInteger(through) && through > 0 && through <= selectionReplayLimit);
+  const state = proof.task.status.state;
+  if (!proof.job) assert.ok(["completed", "failed", "interrupted", "cancelled"].includes(state));
+  const terminalType = state === "completed" ? "task.completed" : "task.interrupted";
+  let after = 0;
+  let closed = Boolean(proof.job);
+  const events: DurableEvent[] = [];
+  while (after < through || !closed) {
+    const limit = Math.min(
+      wireLimits.replayPage,
+      (closed ? through : selectionReplayLimit) - after,
+    );
+    assert.ok(limit > 0, "Selection replay limit exceeded before closure");
+    const page = (await reader.call({
+      operationId: "replayEvents",
+      path: { id: proof.conversationId },
+      query: { after, limit },
+      body: undefined,
+    })) as OperationValue<"replayEvents">;
+    wire("ReplayPage", page);
+    assert.equal(page.after, after);
+    assert.ok(page.retainedFloor <= 1 && page.events.length > 0 && page.events.length <= limit);
+    assert.equal(page.nextAfter, page.events.at(-1)?.eventSeq);
+    assert.ok(page.nextAfter <= page.through && page.through <= page.lastEventSeq);
+    assert.equal(page.hasMore, page.nextAfter < page.through);
+    for (const event of page.events) {
+      assert.equal(event.eventSeq, after + 1);
+      assert.equal(event.conversationId, proof.conversationId);
+      after = event.eventSeq;
+      events.push(event);
+      if (!proof.job) {
+        assert.ok(event.type !== "approval.requested" && !event.jobId, "Refusal acquired work");
+        if (
+          !closed &&
+          event.taskId === proof.task.taskId &&
+          (event.type === "task.completed" || event.type === "task.interrupted")
+        ) {
+          assert.equal(event.type, terminalType);
+          assert.ok(after > proof.admittedEventSeq);
+          assert.deepEqual(event.payload, proof.task);
+          closed = true;
+        }
+      }
+      if (after >= through && closed) break;
+    }
+    if (after < through || !closed)
+      assert.ok(page.hasMore, "Selection replay ended before closure");
+  }
+  for (const event of proof.events) assert.deepEqual(events[event.eventSeq - 1], event);
+  const admitted = events[proof.admittedEventSeq - 1];
+  assert.ok(admitted && admitted.type === "message.committed");
+  assert.equal(admitted.taskId, proof.task.taskId);
+  assert.equal(admitted.timestamp, proof.admittedAt);
+  assert.equal(object(admitted.payload).messageId, proof.admission.messageId);
+}
+
 export async function verifyExistingSelectionReadOnly(
-  roles: RoleContext,
+  roles: Pick<RoleContext, "call" | "readWorkspaceFile">,
   current: DeploymentIdentity,
   evidence: SelectionEvidence,
   progress: (name: SelectionCase, step: SelectionSetupStep) => void = () => {},
-) {
+): Promise<SelectionReadOnlyObservation> {
+  const ledger = assertCurrentSelectionWorkspaceContinuity(evidence);
   const reader = readOnlyReleaseCaller({ call: (input) => roles.call(input as never) });
   await awaitPhaseConfiguration(
     current,
@@ -4055,7 +4245,7 @@ export async function verifyExistingSelectionReadOnly(
         body: undefined,
       })) as Configuration,
   );
-  const observations: unknown[] = [];
+  const observations: SelectionCaseObservation[] = [];
   const readWorkspace = async (workspace: RecoveryWorkspaceCanary) => {
     const selected = (await reader.call({
       operationId: "getWorkspaceManifest",
@@ -4103,7 +4293,9 @@ export async function verifyExistingSelectionReadOnly(
     progress(proof.name, "verify-workspace");
     await readWorkspace(proof.before);
     await readWorkspace(proof.after);
+    let receipt: CommitReceipt | undefined;
     if (proof.job) {
+      progress(proof.name, "verify-job");
       const job = (await reader.call({
         operationId: "describeJob",
         path: { id: proof.job.jobId },
@@ -4113,7 +4305,7 @@ export async function verifyExistingSelectionReadOnly(
       wire("Job", job);
       assert.deepEqual(job, proof.job);
       assert.ok(proof.receipt);
-      const receipt = (await reader.call({
+      receipt = (await reader.call({
         operationId: "getCommitReceipt",
         path: {
           workspaceId: proof.receipt.workspaceId,
@@ -4123,40 +4315,12 @@ export async function verifyExistingSelectionReadOnly(
         body: undefined,
       })) as CommitReceipt;
       wire("CommitReceipt", receipt);
-      assert.deepEqual(receipt, proof.receipt);
     }
-    const through = Math.max(
-      ...proof.events.map((event) => event.eventSeq),
-      proof.admission.eventSeq,
-      proof.admittedEventSeq,
-    );
-    let after = 0;
-    const events: DurableEvent[] = [];
-    while (after < through) {
-      const page = (await reader.call({
-        operationId: "replayEvents",
-        path: { id: proof.conversationId },
-        query: { after },
-        body: undefined,
-      })) as OperationValue<"replayEvents">;
-      assert.ok(page.retainedFloor <= 1);
-      const previous = after;
-      for (const event of page.events.filter((event) => event.eventSeq <= through)) {
-        assert.equal(event.eventSeq, after + 1);
-        after = event.eventSeq;
-        events.push(event);
-      }
-      assert.ok(after > previous && (after >= through || page.hasMore));
-    }
-    for (const event of proof.events)
-      assert.deepEqual(
-        events.find((currentEvent) => currentEvent.eventSeq === event.eventSeq),
-        event,
-      );
-    observations.push(verifySelectionCaseObservation(proof));
+    progress(proof.name, "verify-events");
+    await verifySelectionEventBoundary(reader, proof);
+    observations.push(selectionCaseObservation(proof, selectionCaseOutcome(proof, receipt)));
   }
-  assert.ok(evidence.resources);
-  await verifySelectionRetention(reader, evidence.resources.retention);
+  await verifySelectionRetention(reader, ledger);
   const last = evidence.cases.at(-1);
   assert.ok(last);
   progress(last.name, "verify-final-workspace");
@@ -4168,6 +4332,7 @@ export async function verifyExistingSelectionReadOnly(
   });
   assert.deepEqual(binding, last.after.binding);
   return {
+    schemaVersion: 1,
     providerDeploymentId: current.deploymentId,
     workerVersionId: current.workerVersionId,
     casesSha256: sha256(canonicalJson(evidence.cases)),
@@ -4193,7 +4358,7 @@ export async function verifyExistingSelection(
   for (const proof of evidence.cases) {
     progress(proof.name, "verify-client-roles");
     const resources = {
-      ...caseScope(journal, proof.name),
+      ...caseScope(journal.ownership.body, proof.name),
       actions: [
         "conversations.read",
         "tasks.read",
@@ -4215,7 +4380,10 @@ export async function verifyExistingSelection(
         "admin",
       ));
     const client = await installedClient(installed, current.origin, role.token),
-      exporter = await installedClient(installed, current.origin, exportRole.token);
+      exporter = {
+        client: await installedClient(installed, current.origin, exportRole.token),
+        credential: exportRole.credential,
+      };
     progress(proof.name, "verify-task");
     const task = await request(() => client.tasks.get(proof.admission.taskId));
     assert.equal(task.conversationId, proof.conversationId);
@@ -4343,6 +4511,7 @@ async function originalSelection(
   const bytes = await regularBytes(resolve(proof.directory, path), 1048576);
   assert.equal(bytes.length, file.size);
   assert.equal(sha256(bytes), file.sha256);
+  // Authenticated archived history is v1 independently of the archived observation format.
   const document = rawObject(JSON.parse(bytes.toString("utf8")), ["history", "observation"]);
   assertSelectionEvidence(document.history, current);
   return document.history;
@@ -4361,14 +4530,14 @@ async function readVerifySelectionPair(
     input,
     request,
   );
-  assertSameVerifyJob(anchor, current, "Current verify selection job changed");
+  assertSameSelectionJob(anchor, current, "Current verify selection job changed");
   const { owned, deployment } = verifySelectionPair(ownership.value, custody.value, job);
   assert.deepEqual(owned.body.reviewedTarget, target);
   assert.equal(deployment.assetManifestSha256, input.loaded.candidate.assetManifestSha256);
   return { owned, deployment, job, conclusion };
 }
 
-function assertSameVerifyJob(
+function assertSameSelectionJob(
   expected: DeviceJobObservation,
   observed: DeviceJobObservation,
   message = "Verify selection initial job differs from authenticated job",
@@ -4377,10 +4546,10 @@ function assertSameVerifyJob(
   assert.deepEqual(observed.job, expected.job, message);
 }
 
-type VerifyJobInput = Pick<SelectionArtifactInput, "loaded" | "context">;
+type SelectionJobInput = Pick<SelectionArtifactInput, "loaded" | "context">;
 
 async function verifySelectionJobAnchor(
-  input: VerifyJobInput,
+  input: SelectionJobInput,
   request: DevicePhaseRequest,
   expectedCurrent?: DeviceJobObservation,
 ) {
@@ -4392,12 +4561,12 @@ async function verifySelectionJobAnchor(
 }
 
 async function reauthorizeCurrentVerifyJob(
-  input: VerifyJobInput,
+  input: SelectionJobInput,
   anchor: DeviceJobObservation,
   request: DevicePhaseRequest,
 ) {
   const refreshed = await authorizeCurrentDeviceJob(input, request);
-  assertSameVerifyJob(anchor, refreshed, "Current verify selection job changed");
+  assertSameSelectionJob(anchor, refreshed, "Current verify selection job changed");
 }
 
 export async function cleanupVerifySelection(
@@ -4439,7 +4608,7 @@ export async function cleanupVerifySelection(
       },
       request,
     );
-    assertSameVerifyJob(job, artifact.job);
+    assertSameSelectionJob(job, artifact.job);
     assert.ok(
       isDeepStrictEqual(artifact.metadata.deployment, deployment) &&
         isDeepStrictEqual(artifact.payloads["deployment.json"]?.data, deployment),
@@ -4567,12 +4736,392 @@ export async function authenticateVerifySelectionAttempt(
     request,
   );
   assert.equal(conclusion, "success");
-  assertSameVerifyJob(job, initialJob);
+  assertSameSelectionJob(job, initialJob);
   assert.equal(owned.body.setupStage, "complete");
   assert.deepEqual(deployment, initialDeployment);
-  assertVerifySelectionHistory(owned, history);
+  assertOwnedSelectionHistory(owned, history);
   assert.deepEqual(cleanup.body, projectVerifySelectionCleanup(owned));
   await reauthorizeCurrentVerifyJob({ loaded, context }, anchor, request);
+}
+
+function assertCompleteRevocation(value: unknown): asserts value is RevocationComplete {
+  wire("RevocationReceipt", value);
+  const receipt = object(value);
+  assert.equal(receipt.state, "complete");
+  assert.deepEqual(receipt.pendingRecipients, []);
+}
+
+function assertOpaqueSelectionCustody(value: unknown, minimum: number, maximum: number) {
+  assert.ok(
+    typeof value === "string" &&
+      value.length <= Math.ceil((maximum * 4) / 3) &&
+      /^[A-Za-z0-9_-]+$/.test(value),
+    "Invalid opaque selection custody encoding",
+  );
+  const bytes = Buffer.from(value, "base64url");
+  assert.ok(
+    bytes.length >= minimum && bytes.length <= maximum && bytes.toString("base64url") === value,
+    "Invalid opaque selection custody length or canonical form",
+  );
+}
+
+function assertPerformedWriterStages(
+  body: SelectionOwnership["body"],
+  history: SelectionEvidence,
+  retention: SelectionWorkspaceLedger,
+) {
+  const first = history.cases[0],
+    stale = history.cases[3],
+    writer = body.roles[0]?.credential;
+  assert.ok(first && stale?.intervention?.kind === "revision" && writer);
+  assert.deepEqual(body.cleanup?.stages, [
+    { index: 0, state: "complete" },
+    { index: 1, state: "complete" },
+  ]);
+  assert.equal(body.stages.length, 2);
+  const links = [
+    { version: 2, label: "seed", workspace: first.before, predecessor: retention.revisions[0] },
+    {
+      version: 6,
+      label: "stale-revision",
+      workspace: stale.after,
+      predecessor: retention.revisions[4],
+    },
+  ] as const;
+  for (const [index, { version, label, workspace, predecessor }] of links.entries()) {
+    const stage = body.stages[index];
+    assert.ok(stage?.released && stage.terminal === "committed" && predecessor);
+    const { acquire, begin, commit, lease, receipt } = stage;
+    assert.ok(begin && commit && lease && receipt?.providerKind === "computer" && stage.uploadId);
+    assert.equal(receipt.jobId, undefined);
+    assert.equal(acquire.bindingVersion, predecessor.bindingVersion);
+    assert.equal(acquire.baseRevision, predecessor.revision);
+    assert.equal(lease.workspaceId, stage.workspaceId);
+    assert.deepEqual(lease.credential, writer);
+    assert.deepEqual(commit.lease, lease);
+    assert.equal(begin.lease.leaseId, lease.leaseId);
+    assert.equal(begin.lease.ownerKind, "workspace-operation");
+    assert.deepEqual(begin.lease.credential, writer);
+    assert.equal(commit.workspaceId, stage.workspaceId);
+    assert.equal(commit.uploadId, stage.uploadId);
+    assert.equal(commit.jobId, undefined);
+    assert.equal(commit.stageId, receipt.storeRef.stageId);
+    for (const row of [acquire, lease, begin, commit]) {
+      assert.equal(row.baseRevision, receipt.baseRevision);
+      assert.equal(row.operationId, receipt.operationId);
+    }
+    for (const row of [begin, commit]) {
+      assert.equal(row.commitId, receipt.commitId);
+      assert.equal(row.manifestHash, receipt.manifestHash);
+    }
+    assert.deepEqual(
+      retention.revisions[version - 1],
+      selectionRetentionRevision(version, label, workspace, receipt),
+      "Writer receipt differs from retained revision",
+    );
+    if (label === "stale-revision") assert.deepEqual(receipt, stale.intervention.receipt);
+  }
+}
+
+function assertPerformedSelectionLineage(
+  owned: SelectionOwnership,
+  custody: unknown,
+  cleanup: unknown,
+  history: SelectionEvidence,
+  deployment: DeploymentIdentity,
+) {
+  const { body } = owned;
+  assert.equal(body.mode, "perform");
+  assert.equal(body.setupStage, "complete");
+  assertOwnedSelectionHistory(owned, history);
+  const [, phaseB, phaseF] = history.phases;
+  assert.ok(body.issuanceDeployment && body.cleanup && history.resources && phaseB && phaseF);
+  assert.deepEqual(
+    body.phases.map(({ intentAt: _intent, ...phase }) => phase),
+    history.phases,
+  );
+  assert.deepEqual(body.issuanceDeployment, phaseB.deployment);
+  assert.deepEqual(stable(phaseF.deployment), stable(deployment));
+  const declared = object(object(body.reviewedTarget.operator).deployment);
+  assert.equal(deployment.origin, declared.origin);
+  assert.equal(deployment.workerName, declared.name);
+  assert.equal(deployment.accountBindingSha256, body.reviewedTarget.accountBindingSha256);
+  assert.equal(deployment.slot, body.reviewedTarget.slot ?? "production");
+  assert.equal(body.agentRequestId, history.resources.agentRequestId);
+  assert.equal(body.workspaceRequestId, history.resources.workspaceRequestId);
+  assert.deepEqual(body.reviewedModel, history.resources.model);
+  if (history.recovery) {
+    assert.deepEqual(history.recovery.intent.requests.selection, {
+      executorIds: body.executorIds,
+      conversationRequestIds: body.conversationRequestIds,
+      roles: body.roles.map(({ name, mintRequestId, revokeRequestId }) => ({
+        name,
+        mintRequestId,
+        revokeRequestId,
+      })),
+      executorRevocations: body.executorRevocations.map(({ requestId }) => requestId),
+    });
+  }
+
+  // The completed journal already binds ordered resource closure to ownership.
+  // Neither the read-only observation nor a new API result conveys role identity.
+  const result = body.cleanup;
+  assert.deepEqual(cleanup, result);
+  assert.deepEqual(history.cleanup, result);
+  const { checkedAt: custodyTime, ...custodyDocument } = object(custody);
+  const envelopes = rawObject(object(custodyDocument.body).roles, [...roleNames]);
+  const { checkedAt: _ownerTime, ...expectedDocument } = selectionCustodyDocument(owned, {});
+  assert.deepEqual(custodyDocument, { ...expectedDocument, body: { roles: envelopes } });
+  assert.ok(Date.parse(string(custodyTime)) <= Date.parse(owned.checkedAt));
+
+  const credentialIds = new Set<string>();
+  const operationIds = new Set<string>();
+  const revocationIds = new Set<string>();
+  const recordRevocation = (value: unknown) => {
+    assertCompleteRevocation(value);
+    assert.ok(
+      !operationIds.has(value.operationId) && !revocationIds.has(value.revocationId),
+      "Selection revocation receipts must not be reused",
+    );
+    operationIds.add(value.operationId);
+    revocationIds.add(value.revocationId);
+  };
+  for (const [index, role] of body.roles.entries()) {
+    const row = result.roles[index];
+    assert.ok(row && role.credential && role.mint && role.custodySha256);
+    assert.ok(!credentialIds.has(role.credential.credentialId));
+    credentialIds.add(role.credential.credentialId);
+    rawObject(row, ["name", "state", "credential", "receipt"]);
+    // RevocationReceipt carries opaque IDs, not the original request or subject.
+    // Its subject association is the authenticated, ordered cleanup row.
+    recordRevocation(row.receipt);
+    if (index === 0) {
+      assert.equal(role.mint.role, "client");
+      assert.deepEqual(role.mint.grants[0]?.resources, {
+        ...emptySelectionScope(),
+        workspaceIds: [body.workspaceId],
+        actions: ["workspace.write", "workspace.read", "workspaces.read"],
+      });
+    } else if (index < 3) {
+      assert.ok(role.mint.role === "executor");
+      assert.equal(role.mint.executorId, body.executorIds[index - 1]);
+      const scope = role.mint.grants[0]?.resources;
+      assert.deepEqual(scope?.executorIds, [role.mint.executorId]);
+      assert.deepEqual(scope?.agentIds, [body.agentId]);
+      assert.deepEqual(scope?.workspaceIds, [body.workspaceId]);
+      assert.deepEqual(
+        scope?.conversationIds.toSorted(),
+        Object.values(body.conversations).toSorted(),
+      );
+    }
+    const envelope = rawObject(envelopes[role.name], [
+      "schemaVersion",
+      "frame",
+      "nonce",
+      "ciphertext",
+      "tag",
+    ]);
+    assert.equal(envelope.schemaVersion, 1);
+    assertOpaqueSelectionCustody(envelope.nonce, 12, 12);
+    assertOpaqueSelectionCustody(envelope.ciphertext, 1, 65536);
+    assertOpaqueSelectionCustody(envelope.tag, 16, 16);
+    assert.deepEqual(envelope.frame, selectionRoleCustodyFrame(owned, role));
+    assert.equal(sha256(canonicalJson(envelope)), role.custodySha256);
+  }
+  for (const row of result.executors) recordRevocation(row.receipt);
+  assertPerformedWriterStages(body, history, history.resources.retention);
+
+  const jobs = history.cases.flatMap(({ job }) =>
+    job
+      ? [
+          {
+            conversationId: job.conversationId,
+            jobId: job.jobId,
+            taskId: job.taskId,
+          },
+        ]
+      : [],
+  );
+  assert.deepEqual(
+    body.jobs.map(({ cancelRequestId: _cancel, ...job }) => job),
+    jobs,
+  );
+  assert.equal(body.exports.length, history.cases.length * 2);
+  assert.equal(new Set(body.exports.map((row) => string(row.requestId))).size, body.exports.length);
+  assert.equal(
+    new Set(body.exports.map((row) => string(row.operationId))).size,
+    body.exports.length,
+  );
+  assert.equal(
+    new Set(history.cases.map((proof) => proof.conversationId)).size,
+    history.cases.length,
+  );
+  for (const [index, proof] of history.cases.entries()) {
+    const client = body.roles.find((role) => role.name === `${proof.name}-client`);
+    const exporter = body.roles.find((role) => role.name === `${proof.name}-export`);
+    assert.ok(client?.mint?.role === "client" && exporter?.mint?.role === "admin");
+    const expiry = proof.intervention?.kind === "expiry" ? proof.intervention : undefined;
+    if (expiry) {
+      assert.equal(proof.name, "expired-grant");
+      assert.deepEqual(expiry.credential, client.credential);
+    }
+    assert.deepEqual(
+      client.mint.grants.map(({ grantId: _id, ...grant }) => grant),
+      caseGrants(caseScope(body, proof.name), expiry?.expiresAt),
+    );
+    assert.deepEqual(
+      exporter.mint.grants.map(({ grantId: _id, ...grant }) => grant),
+      [{ version: 1, resources: selectionExportScope(proof.agentId, proof.conversationId) }],
+    );
+    const offset = index * 2;
+    for (const exported of body.exports.slice(offset, offset + 2)) {
+      rawObject(exported, ["conversationId", "requestId", "operationId", "exportCredential"]);
+      assert.equal(exported.conversationId, proof.conversationId);
+      assert.deepEqual(exported.exportCredential, exporter.credential);
+    }
+    assert.equal(body.exports[offset + 1]?.operationId, proof.exportOperationId);
+    for (const [turnIndex, turn] of (["inspect", "dispatch"] as const).entries()) {
+      const saved = body.admissions[offset + turnIndex];
+      const closed = result.admissions[offset + turnIndex];
+      assert.ok(saved?.receipt && saved.task && closed?.task);
+      assert.equal(saved.name, proof.name);
+      assert.equal(saved.turn, turn);
+      assert.deepEqual(
+        saved.receipt,
+        turn === "inspect" ? proof.inspectAdmission : proof.admission,
+      );
+      assert.deepEqual(closed.task, saved.task);
+      if (turn === "dispatch") {
+        assert.deepEqual(saved.task, proof.task);
+        if (proof.job) {
+          const { selected, job } = proof;
+          const execution = job.execution;
+          assert.ok(execution && execution.lease.ownerKind === "job");
+          assert.deepEqual(execution.target, selected);
+          assert.equal(execution.jobId, job.jobId);
+          assert.equal(execution.lease.jobId, job.jobId);
+          assert.equal(execution.lease.executorId, selected.executorId);
+          assert.equal(execution.lease.executorGeneration, selected.generation);
+          assert.deepEqual(execution.lease.credential, saved.clientCredential);
+          assert.deepEqual(job.preparedResult?.identity.target, selected);
+          assert.deepEqual(job.preparedResult?.identity.lease.credential, saved.clientCredential);
+        }
+      }
+    }
+    if (proof.intervention?.kind === "executor") {
+      const { target, receipt } = proof.intervention;
+      assert.deepEqual(target, proof.selected);
+      const revocation = body.executorRevocations.find((row) =>
+        isDeepStrictEqual(row.target, target),
+      );
+      assert.ok(revocation);
+      assert.deepEqual(revocation.receipt, receipt);
+      assert.deepEqual(
+        result.executors.find((row) => isDeepStrictEqual(row.target, target))?.receipt,
+        receipt,
+      );
+    }
+  }
+}
+
+/** Consume the authenticated initial phase and independently authenticate the private cleanup ZIPs. */
+export async function authenticateCurrentSelectionAttempt(
+  input: SelectionJobInput & {
+    initial: DevicePhaseArtifact;
+    deployment: DeploymentIdentity;
+    reference: ArtifactReference;
+  },
+  request: DevicePhaseRequest,
+  expectedCurrent?: DeviceJobObservation,
+): Promise<SelectionAcceptanceData> {
+  const { loaded, context, initial, deployment, reference } = input;
+  assert.equal(context.job, "operate");
+  const anchor = expectedCurrent
+    ? structuredClone(expectedCurrent)
+    : await authorizeCurrentDeviceJob({ loaded, context }, request);
+  const document = rawObject(initial.payloads["selection.json"]?.data, ["history", "observation"]);
+  if (context.operation === "deploy")
+    assert.equal(
+      object(document.history).providerCheckpoints,
+      true,
+      "Current staged selection requires provider checkpoints",
+    );
+  const data = {
+    history: document.history,
+    observation: document.observation,
+    observedDeployment: initial.metadata.deployment,
+    initial: initial.reference,
+    cleanup: reference,
+  };
+  assertSelectionAcceptanceData(data, deployment);
+  assert.deepEqual(initial.payloads["deployment.json"]?.data, initial.metadata.deployment);
+  const observedAt = Date.parse(data.observation.checkedAt);
+  const { startedAt, completedAt } = initial.job.job;
+  assert.ok(completedAt);
+  assert.ok(observedAt >= Date.parse(startedAt) && observedAt <= Date.parse(completedAt));
+  assert.deepEqual(initial.job.producer, anchor.producer);
+  assert.equal(reference.runAttempt, initial.job.producer.runAttempt);
+  if (context.operation === "verify") {
+    await authenticateVerifySelectionAttempt(
+      {
+        loaded,
+        context,
+        reference,
+        initialJob: initial.job,
+        initialDeployment: data.observedDeployment,
+        history: data.history,
+      },
+      request,
+      anchor,
+    );
+    return data;
+  }
+
+  const { history } = data;
+  if (context.operation === "recover") {
+    assert.ok(history.recovery);
+    assert.deepEqual(history.recovery, initial.metadata.recovery);
+    assert.deepEqual(history.recovery.producer, initial.job.producer);
+    assert.equal(history.recovery.producerJobId, initial.job.job.id);
+    assert.deepEqual(history.recovery.intent.target, history.reviewedTarget);
+  } else {
+    assert.ok(history.cutover);
+    assert.deepEqual(history.cutover, initial.metadata.cutover);
+  }
+  const cleanup = await readSelectionCleanupArtifact({ loaded, context, reference }, request);
+  const artifacts = await readSelectionOwnershipArtifacts(
+    {
+      loaded,
+      context,
+      ownership: cleanup.ownership as ArtifactReference,
+      custody: cleanup.custody as ArtifactReference,
+    },
+    request,
+  );
+  assert.equal(artifacts.conclusion, "success");
+  assertSameSelectionJob(
+    initial.job,
+    artifacts.job,
+    "Performed selection initial job differs from authenticated job",
+  );
+  assertSameSelectionJob(anchor, artifacts.current, "Current performed selection job changed");
+  const owned = artifacts.ownership.value;
+  assertSelectionOwnership(owned);
+  const intentAt = Date.parse(string(owned.body.cleanupIntentAt));
+  assert.ok(intentAt <= observedAt && observedAt <= Date.parse(owned.checkedAt));
+  assertPerformedSelectionLineage(
+    owned,
+    artifacts.custody.value,
+    cleanup.body,
+    history,
+    data.observedDeployment,
+  );
+  assertSameSelectionJob(
+    anchor,
+    await authorizeCurrentDeviceJob({ loaded, context }, request),
+    "Current performed selection job changed",
+  );
+  return data;
 }
 
 export async function authenticateSelectionEvidence(input: {
@@ -4582,139 +5131,22 @@ export async function authenticateSelectionEvidence(input: {
   const context = currentDeviceJobContext();
   assert.equal(context.job, "operate");
   if (input.deployment.backend !== "free") return undefined;
-  const performed = context.operation !== "verify";
-  const anchor = performed
-    ? undefined
-    : await authorizeCurrentDeviceJob(
-        { loaded: input.loaded, context },
-        githubRequest(process.env.GITHUB_TOKEN),
-      );
-  const started = await initial(input.loaded, context, performed);
-  const document = rawObject(
-    started.artifact.payloads["selection.json"]?.data,
-    ["history"],
-    ["observation"],
-  );
-  assertSelectionEvidence(document.history, input.deployment);
+  const request = githubRequest(process.env.GITHUB_TOKEN);
+  const anchor = await authorizeCurrentDeviceJob({ loaded: input.loaded, context }, request);
+  const started = await initial(input.loaded, context);
   const reference = await findReference(
     "selection-cleanup",
     input.loaded,
     context,
     undefined,
-    performed,
-  );
-  const request = githubRequest(process.env.GITHUB_TOKEN);
-  if (anchor) {
-    assert.deepEqual(stable(started.deployment), stable(input.deployment));
-    await authenticateVerifySelectionAttempt(
-      {
-        loaded: input.loaded,
-        context,
-        reference,
-        initialJob: started.artifact.job,
-        initialDeployment: started.deployment,
-        history: document.history,
-      },
-      request,
-      anchor,
-    );
-    const data = {
-      history: document.history,
-      observation: document.observation,
-      observedDeployment: started.deployment,
-      initial: started.artifact.reference,
-      cleanup: reference,
-    };
-    assertSelectionAcceptanceData(data, input.deployment);
-    assert.deepEqual(
-      data.observation.cases,
-      data.history.cases.map(verifySelectionCaseObservation),
-    );
-    return data;
-  }
-  const cleanup = await readSelectionCleanupArtifact(
-    { loaded: input.loaded, context, reference },
+    false,
     request,
   );
-  const result = cleanup.body as SelectionCleanup;
-  assert.equal(result.state, "complete");
-  const ownership = await readSelectionOwnershipArtifacts(
-    {
-      loaded: input.loaded,
-      context,
-      ownership: cleanup.ownership as ArtifactReference,
-      custody: cleanup.custody as ArtifactReference,
-    },
-    githubRequest(process.env.GITHUB_TOKEN),
+  return authenticateCurrentSelectionAttempt(
+    { ...input, context, initial: started.artifact, reference },
+    request,
+    anchor,
   );
-  assertSelectionOwnership(ownership.ownership.value);
-  const owned = ownership.ownership.value;
-  assert.equal(owned.body.mode, "perform");
-  assert.deepEqual(owned.body.reviewedTarget, document.history.reviewedTarget);
-  assert.equal(result.roles.length, owned.body.roles.length);
-  for (const [index, row] of result.roles.entries()) {
-    const saved = owned.body.roles[index];
-    assert.ok(saved);
-    assert.equal(row.name, saved.name);
-    if (saved.issuance === "not-attempted") assert.equal(row.state, "not-issued");
-    else {
-      assert.equal(saved.issuance, "known");
-      assert.equal(row.state, "complete");
-      assert.deepEqual(row.credential, saved.credential);
-      wire("RevocationReceipt", row.receipt);
-      assert.equal(object(row.receipt).state, "complete");
-      assert.deepEqual(object(row.receipt).pendingRecipients, []);
-    }
-  }
-  assert.equal(result.executors.length, 2);
-  assert.equal(result.admissions.length, owned.body.admissions.length);
-  for (const [index, row] of result.admissions.entries()) {
-    const saved = owned.body.admissions[index];
-    assert.ok(saved?.receipt && row.task);
-    assert.equal(row.name, saved.name);
-    assert.equal(row.turn, saved.turn);
-    assert.equal(row.clientRequestId, saved.input.clientRequestId);
-    assert.equal(row.state, "complete");
-    wire("Task", row.task);
-    assert.equal(row.task.taskId, saved.receipt.taskId);
-    assert.equal(row.task.conversationId, saved.conversationId);
-  }
-  assert.equal(result.stages.length, owned.body.stages.length);
-  assert.equal(result.jobs.length, owned.body.jobs.length);
-  const observation = object(document.observation);
-  assert.ok(Array.isArray(observation.cases));
-  for (const original of document.history.cases) {
-    assert.equal(owned.body.conversations[original.name], original.conversationId);
-    const fresh: Record<string, unknown> | undefined = observation.cases
-      .map(object)
-      .find((c) => c.name === original.name);
-    assert.ok(fresh);
-    assert.deepEqual(
-      fresh.credential,
-      result.roles.find((row) => row.name === `${original.name}-client`)?.credential,
-    );
-    assert.deepEqual(
-      fresh.exportCredential,
-      result.roles.find((row) => row.name === `${original.name}-export`)?.credential,
-    );
-  }
-  assert.ok(
-    result.roles.every((role) => role.state !== "unknown") &&
-      result.executors.every((row) => row.state !== "unknown") &&
-      result.stages.every((row) => row.state === "complete") &&
-      result.jobs.every((row) => row.state === "complete"),
-    // Admission closure is separately bound to saved original task identity.
-  );
-  assert.deepEqual(result, document.history.cleanup);
-  const data = {
-    history: document.history,
-    observation: document.observation,
-    observedDeployment: started.deployment,
-    initial: started.artifact.reference,
-    cleanup: reference,
-  };
-  assertSelectionAcceptanceData(data, input.deployment);
-  return data;
 }
 
 export async function settleOwnedStage(
@@ -5360,8 +5792,7 @@ async function scopedRole(
   }
   return journal.mint(name, { ...shared, role });
 }
-function caseScope(journal: SelectionJournal, name: SelectionCase): ResourceScope {
-  const body = journal.ownership.body;
+function caseScope(body: SelectionOwnership["body"], name: SelectionCase): ResourceScope {
   return {
     ...emptySelectionScope(),
     agentIds: [body.agentId!],
@@ -5372,55 +5803,66 @@ function caseScope(journal: SelectionJournal, name: SelectionCase): ResourceScop
     actions: clientActions,
   };
 }
-async function exported(journal: SelectionJournal, client: FortiPiClient, name: SelectionCase) {
-  const body = journal.ownership.body,
-    requestId = randomUUID();
-  const row = {
+async function exported(
+  journal: SelectionJournal,
+  exporter: { client: FortiPiClient; credential: CredentialRef },
+  name: SelectionCase,
+) {
+  const { body } = journal.ownership;
+  const owned = body.roles.find((row) => row.name === `${name}-export`);
+  assert.deepEqual(exporter.credential, owned?.credential);
+  const requestId = randomUUID();
+  const row: SelectionOwnership["body"]["exports"][number] = {
     conversationId: body.conversations[name]!,
     requestId,
-    operationId: undefined as string | undefined,
+    exportCredential: exporter.credential,
   };
-  body.exports.push({ conversationId: row.conversationId, requestId });
+  body.exports.push(row);
   await journal.save();
   const selected = await selectionExport(
-    client,
+    exporter.client,
     body.agentId!,
     row.conversationId,
     [journal.key, ...journal.tokens, ...[process.env.GITHUB_TOKEN].filter((s): s is string => !!s)],
     requestId,
   );
-  body.exports[body.exports.length - 1]!.operationId = selected.operationId;
+  row.operationId = selected.operationId;
   await journal.save();
   return selected;
 }
+function caseGrants(
+  resources: ResourceScope,
+  expiresAt?: number,
+): Omit<CredentialMint["grants"][number], "grantId">[] {
+  if (expiresAt === undefined) return [{ version: 1, resources }];
+  return [
+    {
+      version: 1,
+      resources: {
+        ...resources,
+        actions: resources.actions.filter((a) => a !== "jobs.dispatch" && a !== "workspace.write"),
+      },
+    },
+    {
+      version: 1,
+      expiresAt,
+      resources: { ...resources, actions: ["jobs.dispatch", "workspace.write"] },
+    },
+  ];
+}
+
 async function caseClient(
   journal: SelectionJournal,
   installed: Installed,
   name: SelectionCase,
   progress: (step: SelectionSetupStep) => void,
 ) {
-  const resources = caseScope(journal, name);
+  const resources = caseScope(journal.ownership.body, name);
   const expiry = name === "expired-grant" ? Date.now() + 120000 : undefined;
-  const grants = expiry
-    ? [
-        {
-          grantId: randomUUID(),
-          version: 1,
-          resources: {
-            ...resources,
-            actions: resources.actions.filter(
-              (a) => a !== "jobs.dispatch" && a !== "workspace.write",
-            ),
-          },
-        },
-        {
-          grantId: randomUUID(),
-          version: 1,
-          expiresAt: expiry,
-          resources: { ...resources, actions: ["jobs.dispatch", "workspace.write"] },
-        },
-      ]
-    : undefined;
+  const grants = caseGrants(resources, expiry).map((grant) => ({
+    ...grant,
+    grantId: randomUUID(),
+  }));
   progress("mint-client-role");
   const role = await scopedRole(journal, `${name}-client`, resources, "client", undefined, grants);
   progress("mint-export-role");
@@ -5433,7 +5875,10 @@ async function caseClient(
   return {
     role,
     client: await installedClient(installed, journal.roles.endpoint, role.token),
-    exporter: await installedClient(installed, journal.roles.endpoint, reader.token),
+    exporter: {
+      client: await installedClient(installed, journal.roles.endpoint, reader.token),
+      credential: reader.credential,
+    },
     expiry,
   };
 }

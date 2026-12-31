@@ -1285,7 +1285,11 @@ export async function retainEvidence(
         assert.deepEqual(object(record.observation).references, result.devices.references);
         if (deployment.backend === "free") {
           const { authenticateSelectionEvidence } = await import("./live-selection-evidence.ts");
-          const selection = await authenticateSelectionEvidence({ loaded, deployment });
+          // Performed selection predates the canary; verify observes the current rollout.
+          const selection = await authenticateSelectionEvidence({
+            loaded,
+            deployment: retainedRecovery?.performedPredecessor ?? deployment,
+          });
           assert.ok(selection);
           const claim = child.claims.find((claim) => claim.id === "selection-acceptance");
           assert.ok(claim?.outcome === "pass");

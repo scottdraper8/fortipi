@@ -26,6 +26,12 @@ import {
   selectionTarget,
 } from "../../scripts/live-selection-evidence.ts";
 import {
+  freeRetainedVersions,
+  releaseWorkspaceRequestId,
+  selectionLedgerLabels,
+  stableReleaseAgentRequestId,
+} from "../../scripts/release-resource-identities.ts";
+import {
   type DeploymentIdentity,
   canonicalJson as gateJson,
   sha256,
@@ -132,12 +138,30 @@ async function selectionFixture(): Promise<{
   Object.assign(current, phases[2]!.deployment);
   const baseJob = jobs.get("job-a");
   assert.ok(baseJob && baseJob.state === "completed" && baseJob.evidence.kind === "committed");
-  const baseReceipt = baseJob.evidence.receipt;
+  const { jobId: _baseJobId, ...baseReceipt } = baseJob.evidence.receipt;
   const workspace = {
     binding: structuredClone(device.initial.seed.workspace.binding),
     files: [device.initial.seed.workspace.files.find((file) => file.path === "notes.txt")!],
   };
+  const { workspaceId, bindingVersion, manifestHash } = workspace.binding;
+  const versions = [1, 2, 3, 4, 5, 6] as const;
+  const revision = (version: number) => `published-${version}`;
+  const atVersion = (version: number) => ({
+    binding: { ...workspace.binding, revision: revision(version) },
+    files: workspace.files,
+  });
+  const receipts = versions.slice(1).map((version) => ({
+    ...baseReceipt,
+    workspaceId,
+    baseRevision: revision(version - 1),
+    manifestHash,
+    revision: revision(version),
+    commitId: `commit-${version}`,
+    ...(version >= 3 && version <= 5 ? { jobId: `job-${version - 3}` } : {}),
+  }));
   const cases: SelectionCaseProof[] = selectionEvidenceCases.map((name, index) => {
+    const before = atVersion(Math.min(index + 2, 6));
+    const after = atVersion(Math.min(index + 3, 6));
     const positive = index < 3,
       selected = targets[name === "preferred-b" ? 1 : 0]!,
       ranked = index === 0 ? ids : [...ids].reverse();
@@ -154,23 +178,18 @@ async function selectionFixture(): Promise<{
       version: 1,
       status: { state: "completed" as const },
     };
-    const receipt = {
-      ...baseReceipt,
-      workspaceId: workspace.binding.workspaceId,
-      baseRevision: workspace.binding.revision,
-      revision: `published-${index}`,
-      commitId: `commit-${index}`,
-      jobId: `job-${index}`,
-    };
-    const job = positive
-      ? {
-          ...structuredClone(baseJob),
-          jobId: `job-${index}`,
-          taskId: admission.taskId,
-          conversationId: task.conversationId,
-          evidence: { kind: "committed" as const, receipt },
-        }
-      : undefined;
+    const receipt = receipts[index + 1];
+    if (positive || name === "stale-revision") assert.ok(receipt);
+    const job =
+      positive && receipt
+        ? {
+            ...structuredClone(baseJob),
+            jobId: `job-${index}`,
+            taskId: admission.taskId,
+            conversationId: task.conversationId,
+            evidence: { kind: "committed" as const, receipt },
+          }
+        : undefined;
     const context = {
       routing: { kind: "prefer-local", targetIds: ranked },
       argumentContracts: { "native-shell": "command string" },
@@ -182,9 +201,9 @@ async function selectionFixture(): Promise<{
       })),
       workspaces: [
         {
-          workspaceId: workspace.binding.workspaceId,
-          baseRevision: workspace.binding.revision,
-          bindingVersion: 1,
+          workspaceId,
+          baseRevision: before.binding.revision,
+          bindingVersion,
           provider: "computer",
           configured: true,
           targets,
@@ -194,8 +213,8 @@ async function selectionFixture(): Promise<{
     const args = {
       tool: "shell",
       arguments: { command: "cat notes.txt" },
-      workspaceId: workspace.binding.workspaceId,
-      baseRevision: workspace.binding.revision,
+      workspaceId,
+      baseRevision: before.binding.revision,
       capabilities: ["shell"],
       ...(index === 0 || index === 1 ? {} : { target: selected }),
     };
@@ -285,8 +304,8 @@ async function selectionFixture(): Promise<{
       ["synthetic-unused-secret"],
     );
     const expected = {
-      workspaceId: workspace.binding.workspaceId,
-      baseRevision: workspace.binding.revision,
+      workspaceId,
+      baseRevision: before.binding.revision,
       targets,
       ranked,
       selected,
@@ -309,15 +328,15 @@ async function selectionFixture(): Promise<{
       admittedAt: 200,
       admittedEventSeq: 1,
       prompts: ["Inspect the configured workspace.", "Use the configured workspace."],
-      before: structuredClone(workspace),
-      after: structuredClone(workspace),
+      before,
+      after,
       selected,
       expected,
       calls,
       exportOperationId: `export-${index}`,
       native: [],
       events: [],
-      ...(job
+      ...(job && receipt
         ? {
             job,
             receipt,
@@ -330,7 +349,7 @@ async function selectionFixture(): Promise<{
           }
         : {
             intervention:
-              name === "stale-revision"
+              name === "stale-revision" && receipt
                 ? { kind: "revision" as const, receipt }
                 : name === "stale-executor"
                   ? {
@@ -410,9 +429,9 @@ async function selectionFixture(): Promise<{
     },
     "2026-12-21T00:00:00.000Z",
   );
-  const history = {
-    schemaVersion: 1 as const,
-    mode: "performed" as const,
+  const history: SelectionAcceptanceData["history"] = {
+    schemaVersion: 1,
+    mode: "performed",
     sourceCommit: current.sourceCommit,
     candidateSha256: current.candidateSha256,
     reviewedTarget: target,
@@ -420,6 +439,35 @@ async function selectionFixture(): Promise<{
     phases,
     cases,
     cutover,
+    resources: {
+      agentRequestId: stableReleaseAgentRequestId,
+      agentName: "selection-acceptance",
+      model: { providerId: "fixture", modelId: "fixture" },
+      agentId: "agent",
+      workspaceRequestId: releaseWorkspaceRequestId(current.candidateSha256, "workspace"),
+      workspaceId,
+      retention: {
+        workspaceId,
+        retainedLimit: freeRetainedVersions,
+        currentRevision: revision(6),
+        revisions: versions.map((version) => {
+          const receipt = receipts[version - 2];
+          const label = selectionLedgerLabels[version - 1];
+          assert.ok(label);
+          return {
+            version,
+            label,
+            bindingVersion,
+            revision: revision(version),
+            manifestHash,
+            baseRevision: receipt?.baseRevision ?? null,
+            commitId: receipt?.commitId ?? null,
+            commitDigest: receipt?.commitDigest ?? null,
+            receiptSha256: receipt ? sha256(canonicalJson(receipt)) : null,
+          };
+        }),
+      },
+    },
     cleanup: {
       schemaVersion: 1 as const,
       state: "complete" as const,
@@ -445,11 +493,21 @@ async function selectionFixture(): Promise<{
   const data: SelectionAcceptanceData = {
     history,
     observation: {
+      schemaVersion: 1,
       providerDeploymentId: current.deploymentId,
       workerVersionId: current.workerVersionId,
       casesSha256: sha256(canonicalJson(cases)),
       checkedAt: current.checkedAt,
-      cases: cases.map((c) => ({ name: c.name })),
+      cases: cases.map((c) => ({
+        name: c.name,
+        conversationId: c.conversationId,
+        taskId: c.task.taskId,
+        before: c.before.files,
+        after: c.after.files,
+        ...(c.job
+          ? { jobId: c.job.jobId, receiptSha256: sha256(canonicalJson(c.receipt)) }
+          : { refusal: c.expected.refusal ?? assert.fail("Expected a refusal") }),
+      })),
     },
     observedDeployment: current,
     initial: device.references.initial,
@@ -470,6 +528,29 @@ test("actual selection sidecar reader accepts its artifact-reference initial fie
     await save(data);
     assert.equal("deployment" in data.initial, false);
     assert.deepEqual(await readSelectionEvidenceData(path, out, current), data);
+    const { schemaVersion, cases, ...legacy } = data.observation;
+    const reordered = [cases[1], cases[0], ...cases.slice(2)];
+    const observed = (rows: unknown[]) => ({ ...data.observation, cases: rows });
+    for (const observation of [
+      { ...legacy, cases },
+      { ...legacy, cases, schemaVersion: schemaVersion + 1 },
+      observed(reordered),
+      observed([cases[0], cases[0], ...cases.slice(2)]),
+      observed(cases.slice(1)),
+      observed([{ ...cases[0], credential: "unrelated" }, ...cases.slice(1)]),
+      observed([{ ...cases[0], exportOperationId: "unrelated" }, ...cases.slice(1)]),
+      observed([{ ...cases[0], receiptSha256: sha256("different receipt") }, ...cases.slice(1)]),
+      observed([{ ...cases[0], taskId: cases[1]?.taskId }, ...cases.slice(1)]),
+      observed([{ ...cases[0], before: [] }, ...cases.slice(1)]),
+      observed([...cases.slice(0, -1), { ...cases.at(-1), refusal: "different refusal" }]),
+      { ...data.observation, checkedAt: "2020-01-01T00:00:00.000Z" },
+      { ...data.observation, workerVersionId: data.history.phases[0]?.deployment.workerVersionId },
+      { ...data.observation, casesSha256: sha256("different ledger") },
+    ]) {
+      await save({ ...data, observation });
+      await assert.rejects(readSelectionEvidenceData(path, out, current));
+    }
+    await save(data);
     await chmod(path, 0o644);
     await assert.rejects(readSelectionEvidenceData(path, out, current));
     await chmod(path, 0o600);

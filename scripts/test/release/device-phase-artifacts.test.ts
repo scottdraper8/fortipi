@@ -3,12 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import type {
-  CommitReceipt,
-  Configuration,
-  Task,
-} from "../../../packages/fortipi-contract/dist/index.js";
-import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
+import type { Configuration } from "../../../packages/fortipi-contract/dist/index.js";
 import { RoleContext } from "../../../tests/clients/roles.ts";
 import { readArtifactZip } from "../../artifact-zip.ts";
 import { repository } from "../../build-workspaces.ts";
@@ -35,24 +30,23 @@ import {
 import { findReference } from "../../live-device-evidence.ts";
 import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
 import {
+  assertSelectionEvidence,
   assertSelectionOwnership,
+  authenticateCurrentSelectionAttempt,
   authenticateVerifySelectionAttempt,
   cleanupVerifySelection,
   createSelectionOwnership,
   runSelectionVerification,
   type SelectionCaseProof,
+  type SelectionCleanup,
   type SelectionEvidence,
   SelectionJournal,
   selectionEvidenceCases,
   selectionSetupFailure,
+  selectionTarget,
+  verifyExistingSelectionReadOnly,
 } from "../../live-selection-evidence.ts";
 import { authenticateOriginalLiveArchive } from "../../original-live-rollout.ts";
-import {
-  freeRetainedVersions,
-  releaseWorkspaceRequestId,
-  selectionLedgerLabels,
-  stableReleaseAgentRequestId,
-} from "../../release-resource-identities.ts";
 import {
   type ArtifactReference,
   canonicalJson,
@@ -73,6 +67,10 @@ import {
 } from "../../verify-release-gates.ts";
 import { candidate, directoryArchive, httpFixture, temporary } from "./fixtures.ts";
 import { fixtureIntent, fixtureTerminalReceipt } from "./recovery-receipt-fixture.ts";
+import {
+  performedCanaryRetentionFixture,
+  performedSelectionFixture,
+} from "./selection-observation-fixture.ts";
 
 // Real HTTP, ZIP and Git-source guards; all Actions/provider identities and
 // public records are synthetic. This is not actual GHA/device/provider proof.
@@ -115,6 +113,59 @@ test("selection ownership and custody authenticate the failed initial job window
     await assert.rejects(readSelectionOwnershipArtifacts(f.selectionInput, f.request));
   }
 });
+
+function selectionCaseReads(index: number) {
+  return [
+    "describeTask",
+    "getConversation",
+    "getWorkspaceManifest",
+    "readWorkspaceFile",
+    "getWorkspaceManifest",
+    "readWorkspaceFile",
+    ...(index < 3 ? ["describeJob", "getCommitReceipt"] : []),
+    "replayEvents",
+    ...(index === 3 ? ["replayEvents"] : []),
+  ];
+}
+
+const selectionReadLedger = [
+  "getConfiguration",
+  ...selectionEvidenceCases.flatMap((_name, index) => selectionCaseReads(index)),
+  ...Array.from({ length: 6 }, (_, index) => [
+    "getWorkspaceManifest",
+    ...(index ? ["getCommitReceipt"] : []),
+  ]).flat(),
+  "describeWorkspace",
+];
+
+function syncFixtureDispatch(proof: SelectionCaseProof) {
+  const context = proof.calls.context;
+  const result = object(JSON.parse(context.result.content.map(({ text }) => text).join("\n")));
+  const workspace = (result.workspaces as unknown[])[0];
+  object(workspace).baseRevision = proof.expected.baseRevision;
+  result.routing = { kind: "prefer-local", targetIds: proof.expected.ranked };
+  if (proof.expected.mode === "omitted" && proof.name === "preferred-a")
+    result.targets = (result.targets as unknown[]).toReversed();
+  context.result.content = [{ type: "text", text: canonicalJson(result) }];
+  context.resultSha256 = sha256(canonicalJson(context.result));
+  const { target: _target, ...args } = proof.calls.arguments;
+  const dispatch = {
+    ...args,
+    baseRevision: proof.expected.baseRevision,
+    ...(proof.expected.mode === "explicit" ? { target: proof.selected } : {}),
+  };
+  proof.calls.arguments = proof.calls.dispatch.arguments = dispatch;
+}
+
+function historicalSelectionRouting(current: SelectionEvidence) {
+  const history = structuredClone(current);
+  delete history.providerCheckpoints;
+  const preferredA = history.cases[0];
+  assert.ok(preferredA?.name === "preferred-a");
+  preferredA.expected = { ...preferredA.expected, mode: "omitted", ranked: history.executorIds };
+  syncFixtureDispatch(preferredA);
+  return history;
+}
 
 async function verifySelectionFixture(
   t: TestContext,
@@ -173,117 +224,49 @@ async function verifySelectionFixture(
     operator,
   };
   const state = { loaded: f.input.loaded, target, job: initialJob };
-  const performed = createSelectionOwnership(state, ["archived-a", "archived-b"]);
-  const manifest = { version: 1 as const, entries: [] },
-    manifestHash = await manifestDigest(manifest),
-    workspaceId = "archived-workspace",
-    agentId = "archived-agent";
-  const revisions = ([1, 2, 3, 4, 5, 6] as const).map((version) => {
-    const label = selectionLedgerLabels[version - 1];
-    assert.ok(label);
-    const baseRevision = version > 1 ? `r${version - 1}` : null;
-    return {
-      version,
-      label,
-      baseRevision,
-      revision: `r${version}`,
-      manifestHash,
-      bindingVersion: 1,
-    };
+  const performed = createSelectionOwnership(state, ["peer-a", "peer-b"]);
+  const cutover = phaseCutoverReceipt(
+    state.loaded.candidate,
+    state.loaded.hash,
+    current.workerName,
+  );
+  const phase = (workerVersionId: string, deploymentId: string) => ({
+    ...current,
+    deploymentId,
+    workerVersionId,
+    versions: [{ versionId: workerVersionId, percentage: 100 }],
   });
-  const receipts = revisions.slice(1).map((row): CommitReceipt => {
-    assert.ok(row.baseRevision);
-    return {
-      commitId: `commit-${row.revision}`,
-      operationId: `op-${row.revision}`,
-      workspaceId,
-      baseRevision: row.baseRevision,
-      revision: row.revision,
-      manifestHash,
-      commitDigest: sha256(row.revision),
-      sourceFactId: `fact-${row.revision}`,
-      committedAt: 1,
-      providerKind: "computer",
-      storeRef: { stageId: `stage-${row.revision}` },
-    };
-  });
-  const binding = {
-    workspaceId,
-    bindingVersion: 1,
-    config: { kind: "computer" as const },
-    revision: "r6",
-    manifestHash,
-    availability: "available" as const,
-  };
-  // The upstream live-proof reader is out of this seam. Supply the historical
-  // fields the actual read-only case observer consumes, not a qualifying proof.
-  const cases = selectionEvidenceCases.map((name, index) => {
-    const conversationId = `archived-conversation-${index}`;
-    const task: Task = {
-      taskId: `archived-task-${index}`,
-      conversationId,
-      version: 1,
-      status: { state: "cancelled" },
-    };
-    return {
-      name,
-      conversationId,
-      task,
-      agentId,
-      admission: { ...task, eventSeq: 1 },
-      admittedEventSeq: 1,
-      events: [],
-      before: { binding, files: [] },
-      after: { binding, files: [] },
-      expected: { refusal: "stale-revision" },
-    };
-  }) as unknown as SelectionCaseProof[];
-  const history: SelectionEvidence = {
-    schemaVersion: 1,
-    mode: "performed",
-    sourceCommit: current.sourceCommit,
-    candidateSha256: current.candidateSha256,
-    reviewedTarget: target,
-    executorIds: performed.body.executorIds,
-    phases: [],
-    cases,
-    cleanup: {
-      schemaVersion: 1,
-      state: "complete",
-      stages: [],
-      jobs: [],
-      admissions: [],
-      roles: [],
-      executors: performed.body.executorRevocations.map((row) => ({
-        target: row.target,
-        state: "complete",
-        receipt: { requestId: row.requestId },
-      })),
-      finalDeployment: current,
-    },
-    resources: {
-      agentRequestId: stableReleaseAgentRequestId,
-      agentName: "selection-acceptance",
-      agentId,
-      model: { providerId: "synthetic-provider", modelId: "synthetic-model" },
-      workspaceId,
-      workspaceRequestId: releaseWorkspaceRequestId(current.candidateSha256, "workspace"),
-      retention: {
-        workspaceId,
-        retainedLimit: freeRetainedVersions,
-        currentRevision: "r6",
-        revisions: revisions.map((row, index) => {
-          const receipt = receipts[index - 1];
-          return {
-            ...row,
-            commitId: receipt?.commitId ?? null,
-            commitDigest: receipt?.commitDigest ?? null,
-            receiptSha256: receipt ? sha256(canonicalJson(receipt)) : null,
-          };
-        }),
+  const selected = await performedSelectionFixture({
+    loaded: state.loaded,
+    initialJob,
+    control: { cutover },
+    configuration,
+    phases: [
+      {
+        phase: "a",
+        target: selectionTarget(target, ["peer-a", "peer-b"]),
+        deployment: phase(cutover.after.workerVersionId, cutover.after.deploymentId),
       },
-    },
-  };
+      {
+        phase: "b",
+        target: selectionTarget(target, ["peer-b", "peer-a"]),
+        deployment: phase(
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        ),
+      },
+      {
+        phase: "f",
+        target,
+        deployment: phase(
+          "11111111-1111-4111-8111-111111111111",
+          "22222222-2222-4222-8222-222222222222",
+        ),
+      },
+    ],
+  });
+  const history = historicalSelectionRouting(selected.history);
+  assertSelectionEvidence(history, current);
   const directory = await temporary("fortipi-verify-selection-");
   const ownerDir = resolve(directory, "ownership"),
     custodyDir = resolve(directory, "custody");
@@ -318,7 +301,6 @@ async function verifySelectionFixture(
   if (fault === "selection-path") await mkdir(selectionPath);
   const key = "synthetic-selection-fixture-value",
     roles = new RoleContext(current.origin, key);
-  const calls: string[] = [];
   const refusedRead = new Error("controlled selection read refusal");
   const snapshots: { owner: unknown; custody: unknown }[] = [];
   const save = SelectionJournal.prototype.save;
@@ -338,38 +320,15 @@ async function verifySelectionFixture(
         await chmod(ownerDir, 0o500);
     },
   );
-  roles.call = (async ({
-    operationId,
-    path,
-    query,
-  }: {
-    operationId: string;
-    path: Record<string, string>;
-    query: Record<string, unknown>;
-  }) => {
-    calls.push(operationId);
-    const conversation = cases.find((proof) => proof.conversationId === path.id);
-    switch (operationId) {
-      case "getConfiguration":
-        return configuration;
-      case "describeTask":
-        return cases.find((proof) => proof.task.taskId === path.id)?.task;
-      case "getConversation":
-        return { conversation: { conversationId: conversation?.conversationId, agentId } };
-      case "getWorkspaceManifest":
-        return { workspaceId, revision: query.revision, manifest, manifestHash };
-      case "getCommitReceipt":
-        return receipts.find((receipt) => receipt.commitId === path.commitId);
-      case "replayEvents":
-        return { events: [{ eventSeq: 1 }], hasMore: false, retainedFloor: 0 };
-      case "describeWorkspace":
-        if (fault === "intent") await chmod(ownerDir, 0o500);
-        if (fault === "observation" || fault === "observation-and-intent") throw refusedRead;
-        return binding;
-      default:
-        assert.fail("Unexpected application operation");
+  roles.readWorkspaceFile = selected.port.readWorkspaceFile;
+  roles.call = async (input) => {
+    const result = await selected.port.call(input);
+    if (input.operationId === "describeWorkspace") {
+      if (fault === "intent") await chmod(ownerDir, 0o500);
+      if (fault === "observation" || fault === "observation-and-intent") throw refusedRead;
     }
-  }) as RoleContext["call"];
+    return result;
+  };
   t.mock.timers.enable({ apis: ["Date"], now: f.currentTime("initial") });
   try {
     const run = runSelectionVerification(state, {
@@ -399,8 +358,7 @@ async function verifySelectionFixture(
     tracedSave.mock.restore();
     t.mock.timers.reset();
   }
-  assert.equal(calls.at(0), "getConfiguration");
-  assert.equal(calls.at(-1), "describeWorkspace");
+  assert.deepEqual(selected.ledger, selectionReadLedger);
   const first = snapshots[0];
   assert.ok(first);
   assertSelectionOwnership(first.owner);
@@ -413,7 +371,7 @@ async function verifySelectionFixture(
     assert.equal(owner.jobId, initialJob.job.id);
     assert.deepEqual(owner.producer, initialJob.producer);
     assert.deepEqual(owner.body.issuanceDeployment, current);
-    assert.deepEqual(owner.body.executorIds, ["archived-a", "archived-b"]);
+    assert.deepEqual(owner.body.executorIds, history.executorIds);
     assert.notEqual(owner.body.agentRequestId, history.resources?.agentRequestId);
     assert.notEqual(owner.body.workspaceRequestId, history.resources?.workspaceRequestId);
     for (const key of [
@@ -566,6 +524,7 @@ test("file-backed verify journal, independent cleanup and operate require exact 
   assert.deepEqual(owned.body.cleanup, expected);
   const selection = object(await readJson(resolve(directory, "selection.json")));
   assert.deepEqual(selection.history, history);
+  assert.equal(object(selection.observation).schemaVersion, 1);
   assert.equal(object(selection.observation).providerDeploymentId, current.deploymentId);
   assert.equal(object(selection.observation).casesSha256, sha256(canonicalJson(history.cases)));
   const ownership = await f.addCurrent("selection-ownership", "initial", ownerDir);
@@ -707,7 +666,7 @@ test("file-backed verify journal, independent cleanup and operate require exact 
   assertSelectionOwnership(performed);
   assert.deepEqual(
     performed.body.executorRevocations.map((row) => row.target.executorId),
-    ["archived-a", "archived-b"],
+    history.executorIds,
   );
   for (const executorRevocations of [[], [...performed.body.executorRevocations].reverse()])
     assert.throws(() =>
@@ -841,9 +800,7 @@ test("file-backed verify journal, independent cleanup and operate require exact 
           reference: await faultArchive("selection-cleanup", { ...result, [key]: ref }),
         }),
       );
-  await assert.rejects(
-    consume({ history: { ...history, executorIds: ["foreign-a", "archived-b"] } }),
-  );
+  await assert.rejects(consume({ history: { ...history, executorIds: ["foreign-a", "peer-b"] } }));
   await assert.rejects(
     consume({ initialJob: { ...initialJob, job: { ...initialJob.job, id: 888 } } }),
   );
@@ -966,6 +923,648 @@ test("failed and cancelled verify initial jobs project matching no-effect cleanu
     assert.deepEqual(artifact.custody, custody);
   }
 });
+
+for (const operation of ["deploy", "recover"] as const) {
+  test(`performed ${operation} observation joins only authenticated current role and cleanup lineage`, async (t) => {
+    const f = await fixture(t, "cleanup");
+    f.context.operation = operation;
+    const rawJob = f.currentInitial;
+    assert.ok(rawJob);
+    const checkedAt = new Date(f.currentTime("initial")).toISOString();
+    const initialJob: DeviceJobObservation = {
+      producer: f.producer,
+      checkedAt,
+      job: {
+        id: rawJob.id,
+        name: rawJob.name,
+        runnerId: rawJob.runner_id,
+        runnerName: rawJob.runner_name,
+        labels: rawJob.labels,
+        startedAt: rawJob.started_at,
+        completedAt: rawJob.completed_at,
+      },
+    };
+    const operator = object(
+      await readJson(
+        resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+      ),
+    );
+    const configuration = object(operator.runtime) as unknown as Configuration;
+    const { loaded } = f.input;
+    const workerVersionId = "11111111-1111-4111-8111-111111111111";
+    const deployment = {
+      ...f.input.deployment,
+      checkedAt,
+      workerVersionId,
+      deploymentId: "55555555-5555-4555-8555-555555555555",
+      versions: [{ versionId: workerVersionId, percentage: 100 }],
+      runtimeConfigSha256: sha256(canonicalJson(configuration)),
+      publicConfigurationVersion: configuration.version,
+    };
+    operator.deployment = {
+      ...object(operator.deployment),
+      name: deployment.workerName,
+      origin: deployment.origin,
+    };
+    const target: TargetDescriptor = {
+      schemaVersion: 1,
+      backend: "free",
+      accountBindingSha256: deployment.accountBindingSha256,
+      operator,
+    };
+    const cutover = phaseCutoverReceipt(loaded.candidate, loaded.hash, deployment.workerName);
+    const phaseDeployment = (workerVersionId: string, deploymentId: string) => ({
+      ...deployment,
+      workerVersionId,
+      deploymentId,
+      versions: [{ versionId: workerVersionId, percentage: 100 }],
+    });
+    const recovered = async () => {
+      const authority = await fixtureIntent(loaded.candidate, target, loaded.hash, f.producer);
+      const { intent } = authority;
+      intent.producerJobId = initialJob.job.id;
+      const ownership = createSelectionOwnership({ loaded, target, job: initialJob }, [
+        "peer-a",
+        "peer-b",
+      ]);
+      const body = ownership.body;
+      const [executorA, executorB] = body.executorRevocations;
+      assert.ok(executorA && executorB);
+      intent.requests.selection = {
+        executorIds: body.executorIds,
+        conversationRequestIds: body.conversationRequestIds,
+        roles: body.roles.map(({ name, mintRequestId, revokeRequestId }) => ({
+          name,
+          mintRequestId,
+          revokeRequestId,
+        })),
+        executorRevocations: [executorA.requestId, executorB.requestId],
+      };
+      const phaseATarget = selectionTarget(target, body.executorIds);
+      intent.selection = {
+        executorIds: body.executorIds,
+        phaseATarget,
+        phaseATargetSha256: sha256(canonicalJson(phaseATarget)),
+      };
+      return fixtureTerminalReceipt(authority, deployment, {
+        binding: sha256("binding"),
+        ordinaryWranglerSha256: deployment.configSha256,
+        providerConfigSha256: sha256("provider config"),
+        providerVersionSha256: sha256("provider version"),
+      });
+    };
+    const recovery = operation === "recover" ? await recovered() : undefined;
+    const control = recovery ? { recovery } : { cutover };
+    const selected = await performedSelectionFixture({
+      loaded,
+      initialJob,
+      control,
+      configuration,
+      phases: [
+        {
+          phase: "a",
+          target: selectionTarget(target, ["peer-a", "peer-b"]),
+          deployment:
+            recovery?.phases.a ??
+            phaseDeployment(cutover.after.workerVersionId, cutover.after.deploymentId),
+        },
+        {
+          phase: "b",
+          target: selectionTarget(target, ["peer-b", "peer-a"]),
+          deployment:
+            recovery?.phases.b ??
+            phaseDeployment(
+              "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            ),
+        },
+        { phase: "f", target, deployment },
+      ],
+    });
+    const root = await temporary("fortipi-selection-observation-");
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const observe = () =>
+      verifyExistingSelectionReadOnly(selected.port, deployment, selected.history);
+    t.mock.timers.enable({ apis: ["Date"], now: f.currentTime("initial") });
+    const observation = await observe();
+    assert.deepEqual(selected.ledger, selectionReadLedger);
+    const first = selected.history.cases[0];
+    assert.ok(
+      first?.job?.state === "completed" && first.job.evidence.kind === "committed" && first.receipt,
+    );
+    assert.equal(first.expected.mode, "explicit");
+    assert.deepEqual(first.expected.ranked, [...selected.history.executorIds].reverse());
+    assert.deepEqual(first.calls.arguments.target, first.selected);
+    assert.deepEqual(observation.cases[0], {
+      name: "preferred-a",
+      conversationId: first.conversationId,
+      taskId: first.task.taskId,
+      before: first.before.files,
+      after: first.after.files,
+      jobId: first.job.jobId,
+      receiptSha256: sha256(canonicalJson(first.job.evidence.receipt)),
+    });
+    assert.equal(object(observation.cases[3]).refusal, "Workspace base changed");
+    assert.deepEqual(
+      selected.replayCursors.map(({ after }) => after),
+      [0, 0, 0, 0, 100, 0, 0],
+    );
+    for (const [fault, last] of [
+      ["receipt", "replayEvents"],
+      ["file", "readWorkspaceFile"],
+    ] as const) {
+      selected.readFault[fault] = true;
+      const offset = selected.ledger.length;
+      await assert.rejects(observe());
+      const reads = selected.ledger.slice(offset);
+      assert.equal(reads.at(-1), last);
+      assert.deepEqual(reads, selectionReadLedger.slice(0, reads.length));
+      selected.readFault[fault] = false;
+    }
+    for (const fault of ["admission", "approval", "job", "terminal", "limit"] as const) {
+      selected.readFault.replay = fault;
+      const offset = selected.ledger.length;
+      const replayOffset = selected.replayCursors.length;
+      const result = observe();
+      if (fault === "limit")
+        await assert.rejects(result, /Selection replay limit exceeded before closure/);
+      else if (fault === "approval" || fault === "job")
+        await assert.rejects(result, /Refusal acquired work/);
+      else await assert.rejects(result);
+      assert.deepEqual(selected.ledger.slice(offset), [
+        "getConfiguration",
+        ...[0, 1, 2, 3].flatMap(selectionCaseReads),
+        ...Array.from({ length: fault === "limit" ? 8 : 0 }, () => "replayEvents"),
+      ]);
+      assert.deepEqual(
+        selected.replayCursors.slice(replayOffset + 3).map(({ after }) => after),
+        fault === "limit" ? Array.from({ length: 10 }, (_, index) => index * 100) : [0, 100],
+      );
+      delete selected.readFault.replay;
+    }
+    t.mock.timers.reset();
+    const archiveInitial = async (
+      history: SelectionEvidence,
+      claim: unknown = observation,
+      mode: "perform" | "verify-existing" = "perform",
+      identity = deployment,
+    ) => {
+      const directory = resolve(root, "initial", mode);
+      for (const [path, value] of Object.entries({
+        "deployment.json": identity,
+        "deployment.cli.json": {},
+        "seed.json": {},
+        "ownership.json": {},
+        "selection.json": { history, observation: claim },
+      }))
+        await saveJson(resolve(directory, path), value, false);
+      await saveJson(
+        resolve(directory, "device-initial.json"),
+        {
+          schemaVersion: 1,
+          phase: "initial",
+          mode,
+          sourceCommit: identity.sourceCommit,
+          candidateSha256: identity.candidateSha256,
+          scope: loaded.candidate.scope,
+          producer: initialJob.producer,
+          jobId: initialJob.job.id,
+          checkedAt: identity.checkedAt,
+          deployment: identity,
+          files: (await inventory(directory)).filter((file) => file.path !== "device-initial.json"),
+          ...(mode === "perform"
+            ? {
+                custody: {
+                  reference: f.selectionInput.custody,
+                  record: {
+                    path: "custody.json",
+                    size: f.cipherBytes.length,
+                    sha256: sha256(f.cipherBytes),
+                    mode: 0o600,
+                  },
+                },
+              }
+            : {}),
+          ...control,
+        },
+        false,
+      );
+      const reference = await f.addCurrent("deployment-initial", "initial", directory);
+      return readDevicePhaseArtifact(
+        {
+          loaded,
+          phase: "initial",
+          mode,
+          reference,
+          context: { mode: "current", current: f.context },
+          deployment: identity,
+          expectedLinks: {},
+        },
+        f.productionRequest(),
+      );
+    };
+    const archive = async (kind: "ownership" | "custody" | "cleanup", value: unknown) => {
+      const directory = resolve(root, kind);
+      await saveJson(resolve(directory, `selection-${kind}.json`), value, false);
+      return f.addCurrent(
+        `selection-${kind}`,
+        kind === "cleanup" ? "cleanup" : "initial",
+        directory,
+      );
+    };
+    const ownership = await archive("ownership", selected.owned);
+    const custody = await archive("custody", selected.custody);
+    const cleanup = (body: SelectionCleanup, refs = { ownership, custody }) =>
+      archive("cleanup", {
+        schemaVersion: 1,
+        sourceCommit: loaded.candidate.sourceCommit,
+        candidateSha256: loaded.hash,
+        scope: loaded.candidate.scope,
+        producer: f.producer,
+        jobId: 91,
+        checkedAt: new Date(f.currentTime("cleanup")).toISOString(),
+        ...refs,
+        body,
+      });
+    const initial = await archiveInitial(selected.history);
+    const reference = await cleanup(selected.cleanup);
+    const consume = (archive = initial, cleaned = reference, expected = deployment) =>
+      authenticateCurrentSelectionAttempt(
+        {
+          loaded,
+          context: f.context,
+          initial: archive,
+          deployment: expected,
+          reference: cleaned,
+        },
+        f.productionRequest(),
+      );
+    const postCanary = phaseDeployment(
+      "66666666-6666-4666-8666-666666666666",
+      "77777777-7777-4777-8777-777777777777",
+    );
+    const beforeRetention = [...selected.ledger];
+    const retained = await performedCanaryRetentionFixture(
+      resolve(root, "canary"),
+      loaded,
+      f.producer,
+      deployment,
+      postCanary,
+    );
+    assert.deepEqual(retained.performedPredecessor, deployment);
+    assert.equal(retained.evidence, undefined);
+    const predecessor = retained.performedPredecessor;
+    assert.ok(predecessor);
+    assert.deepEqual((await consume(initial, reference, predecessor)).observation, observation);
+    assert.deepEqual((await consume()).history, selected.history);
+    await assert.rejects(consume(initial, reference, postCanary));
+    assert.deepEqual(selected.ledger, beforeRetention, "Operate does not use the application port");
+    if (operation === "deploy") {
+      f.context.operation = "verify";
+      try {
+        const directory = resolve(root, "independent"),
+          out = resolve(directory, "deployment.json");
+        const cli = { workerVersionId: postCanary.workerVersionId };
+        await saveJson(out, postCanary);
+        await saveJson(`${out}.cli.json`, cli);
+        const key = "synthetic-independent-selection-fixture";
+        const roles = new RoleContext(postCanary.origin, key);
+        roles.call = selected.port.call;
+        roles.readWorkspaceFile = selected.port.readWorkspaceFile;
+        t.mock.timers.enable({ apis: ["Date"], now: f.currentTime("initial") });
+        try {
+          await runSelectionVerification(
+            { loaded, target, job: initialJob },
+            {
+              directory,
+              out,
+              current: postCanary,
+              cli,
+              history: selected.history,
+              roles,
+              key,
+            },
+          );
+        } finally {
+          t.mock.timers.reset();
+        }
+        assert.deepEqual(selected.ledger.slice(beforeRetention.length), selectionReadLedger);
+        const statement = object(await readJson(resolve(directory, "selection.json")));
+        assert.deepEqual(statement.history, selected.history);
+        assert.equal(object(statement.observation).providerDeploymentId, postCanary.deploymentId);
+        const verified = await archiveInitial(
+          selected.history,
+          statement.observation,
+          "verify-existing",
+          postCanary,
+        );
+        const privateOwner = await readJson(
+          resolve(directory, "ownership/selection-ownership.json"),
+        );
+        assertSelectionOwnership(privateOwner);
+        const privateCustody = object(
+          await readJson(resolve(directory, "custody/selection-custody.json")),
+        );
+        assert.deepEqual(privateCustody.body, { roles: {} });
+        const result = privateOwner.body.cleanup;
+        assert.ok(result && result.roles.every((role) => role.state === "not-issued"));
+        const reference = await cleanup(result, {
+          ownership: await archive("ownership", privateOwner),
+          custody: await archive("custody", privateCustody),
+        });
+        const beforeOperate = [...selected.ledger];
+        assert.deepEqual(
+          (await consume(verified, reference, postCanary)).observation,
+          statement.observation,
+        );
+        await assert.rejects(consume(verified, reference, predecessor));
+        assert.deepEqual(selected.ledger, beforeOperate, "Independent operate is artifact-only");
+      } finally {
+        f.context.operation = operation;
+      }
+    }
+    const readsBefore = [...selected.ledger];
+    const matchingClaim = (history: SelectionEvidence) => ({
+      ...observation,
+      casesSha256: sha256(canonicalJson(history.cases)),
+      cases: observation.cases.map((row, index) => {
+        const proof = history.cases[index];
+        assert.ok(proof);
+        return { ...row, before: proof.before.files, after: proof.after.files };
+      }),
+    });
+    if (operation === "deploy")
+      await t.test(
+        "current deploy refuses valid omitted phase-A routing without the marker",
+        async () => {
+          const historical = historicalSelectionRouting(selected.history);
+          assertSelectionEvidence(historical, deployment);
+          const unmarkedStaged = { ...selected.history };
+          delete unmarkedStaged.providerCheckpoints;
+          for (const history of [historical, unmarkedStaged])
+            await assert.rejects(
+              consume(await archiveInitial(history, matchingClaim(history))),
+              /Current staged selection requires provider checkpoints/,
+            );
+          assert.deepEqual(selected.ledger, readsBefore);
+        },
+      );
+    const rejectWorkspace = async (
+      history: SelectionEvidence,
+      message: RegExp,
+      historicalAlsoRefuses = false,
+    ) => {
+      if (!historicalAlsoRefuses) assertSelectionEvidence(history, deployment);
+      await assert.rejects(
+        verifyExistingSelectionReadOnly(selected.port, deployment, history),
+        message,
+      );
+      const accepted = consume(await archiveInitial(history, matchingClaim(history)));
+      if (historicalAlsoRefuses) await assert.rejects(accepted);
+      else await assert.rejects(accepted, message);
+      assert.deepEqual(
+        selected.ledger,
+        readsBefore,
+        "Workspace refusal performs no application calls",
+      );
+    };
+    await t.test("first workspace must match the retained seed", async () => {
+      const history = structuredClone(selected.history);
+      const first = history.cases[0];
+      assert.ok(first);
+      first.before.binding.bindingVersion++;
+      await rejectWorkspace(history, /First selection case must start from the retained seed/);
+    });
+    await t.test("a completed case requires the exact preceding workspace record", async () => {
+      const history = structuredClone(selected.history);
+      const [, second] = history.cases;
+      assert.ok(second);
+      second.before = {
+        ...second.before,
+        binding: { ...second.before.binding, availability: "unknown" },
+      };
+      await rejectWorkspace(history, /preferred-b workspace before is disconnected/);
+    });
+    await t.test(
+      "a valid retained revision cannot replace the preceding case's after",
+      async () => {
+        const history = structuredClone(selected.history);
+        const [, , previous, stale] = history.cases;
+        assert.ok(previous && stale);
+        stale.before = structuredClone(previous.before);
+        stale.expected.baseRevision = stale.before.binding.revision;
+        syncFixtureDispatch(stale);
+        await rejectWorkspace(history, /stale-revision workspace before is disconnected/);
+      },
+    );
+    await t.test("stale writer receipt must extend the exact base", async () => {
+      const history = structuredClone(selected.history);
+      const [, , previous, stale] = history.cases;
+      assert.ok(previous && stale?.intervention?.kind === "revision");
+      stale.intervention.receipt.baseRevision = previous.before.binding.revision;
+      await rejectWorkspace(
+        history,
+        /stale-revision receipt does not extend its workspace base/,
+        true,
+      );
+    });
+    for (const index of [4, 5]) {
+      const history = structuredClone(selected.history);
+      const proof = history.cases[index];
+      assert.ok(proof);
+      await t.test(`${proof.name} must retain the exact before workspace`, async () => {
+        proof.after = {
+          ...proof.before,
+          binding: { ...proof.before.binding, availability: "unknown" },
+        };
+        await rejectWorkspace(history, new RegExp(`${proof.name} must not advance the workspace`));
+      });
+    }
+    const legacy = { ...object(observation) };
+    delete legacy.schemaVersion;
+    await assert.rejects(consume(await archiveInitial(selected.history, legacy)));
+    await assert.rejects(
+      consume(initial, reference, { ...deployment, deploymentId: cutover.after.deploymentId }),
+    );
+    const change = async (edit: (owned: typeof selected.owned) => void) => {
+      const wrong = structuredClone(selected.owned);
+      edit(wrong);
+      const changed = await archive("ownership", wrong);
+      await assert.rejects(
+        consume(initial, await cleanup(selected.cleanup, { custody, ownership: changed })),
+      );
+    };
+    await change(({ body }) => {
+      const [, completed, other] = body.exports;
+      assert.ok(completed && other);
+      completed.conversationId = other.conversationId;
+    });
+    await change(({ body }) => {
+      const [, completed] = body.exports;
+      assert.ok(completed);
+      completed.operationId = "different-operation";
+    });
+    for (const name of ["preferred-a-client", "preferred-a-export"]) {
+      await change(({ body }) => {
+        const owned = body.roles.find((role) => role.name === name);
+        const grant = owned?.mint?.grants[0];
+        const other = body.conversations["preferred-b"];
+        assert.ok(owned && grant && other);
+        grant.resources.conversationIds = [other];
+        owned.mintSha256 = sha256(canonicalJson(owned.mint));
+      });
+    }
+    await change(({ body }) => {
+      const [job, other] = body.jobs;
+      assert.ok(job && other);
+      job.taskId = other.taskId;
+    });
+    await change(({ body }) => {
+      body.setupStage = "finalize";
+      body.setupStep = "enter-stage";
+    });
+    await change(({ body }) => {
+      const phaseA = selected.history.phases[0];
+      assert.ok(phaseA);
+      body.issuanceDeployment = phaseA.deployment;
+    });
+    for (const otherRole of ["preferred-b-export", "preferred-a-client"]) {
+      await change(({ body }) => {
+        const row = body.exports[1];
+        const other = body.roles.find(({ name }) => name === otherRole);
+        assert.ok(row && other?.credential);
+        row.exportCredential = other.credential;
+      });
+    }
+    await change(({ body }) => {
+      const row = body.exports[1];
+      assert.ok(row);
+      delete row.exportCredential;
+    });
+    for (const index of [0, 1]) {
+      await change(({ body }) => {
+        const stage = body.stages[index];
+        assert.ok(stage?.receipt);
+        stage.receipt.sourceFactId = "wrong-source-fact";
+      });
+    }
+    await change(({ body }) => {
+      body.stages.reverse();
+    });
+    if (recovery) {
+      await change(({ body }) => {
+        body.conversationRequestIds["preferred-a"] = "another-conversation-request";
+      });
+      await change(({ body }) => {
+        const [role] = body.roles;
+        assert.ok(role?.mint);
+        role.mintRequestId = role.mint.requestId = "another-mint-request";
+        role.mintSha256 = sha256(canonicalJson(role.mint));
+      });
+      await change(({ body }) => {
+        const [role] = body.roles;
+        assert.ok(role);
+        role.revokeRequestId = "another-role-revoke-request";
+      });
+      await change(({ body }) => {
+        const [executor] = body.executorRevocations;
+        assert.ok(executor);
+        executor.requestId = "another-executor-revoke-request";
+      });
+    }
+    await change((owned) => {
+      owned.jobId++;
+    });
+    const result = structuredClone(selected.cleanup);
+    result.roles.reverse();
+    await assert.rejects(consume(initial, await cleanup(result)));
+    const duplicated = structuredClone(selected.cleanup);
+    const [writer, peer] = duplicated.roles;
+    assert.ok(writer && peer);
+    writer.receipt = peer.receipt;
+    const duplicateHistory = await archiveInitial({ ...selected.history, cleanup: duplicated });
+    const duplicateOwnership = await archive("ownership", {
+      ...selected.owned,
+      body: { ...selected.owned.body, cleanup: duplicated },
+    });
+    await assert.rejects(
+      consume(
+        duplicateHistory,
+        await cleanup(duplicated, { ownership: duplicateOwnership, custody }),
+      ),
+      /Selection revocation receipts must not be reused/,
+    );
+    await assert.rejects(
+      consume(initial, await cleanup({ ...selected.cleanup, state: "blocked" })),
+    );
+    const wrongCustody = structuredClone(selected.custody);
+    wrongCustody.body.roles.writer = wrongCustody.body.roles["peer-a"];
+    await assert.rejects(
+      consume(
+        initial,
+        await cleanup(selected.cleanup, {
+          ownership,
+          custody: await archive("custody", wrongCustody),
+        }),
+      ),
+    );
+    for (const [field, invalid] of [
+      ["nonce", "A"],
+      ["tag", `${Buffer.alloc(16).toString("base64url")}=`],
+      ["tag", `${"A".repeat(21)}B`],
+      ["ciphertext", ""],
+      ["ciphertext", Buffer.alloc(65537).toString("base64url")],
+    ] as const) {
+      const document = structuredClone(selected.custody);
+      const envelope = object(document.body.roles.writer);
+      envelope[field] = invalid;
+      const owned = structuredClone(selected.owned);
+      const [writer] = owned.body.roles;
+      assert.ok(writer);
+      writer.custodySha256 = sha256(canonicalJson(envelope));
+      await assert.rejects(
+        consume(
+          initial,
+          await cleanup(selected.cleanup, {
+            ownership: await archive("ownership", owned),
+            custody: await archive("custody", document),
+          }),
+        ),
+        /Invalid opaque selection custody/,
+      );
+    }
+    for (const drift of ["target", "lease-generation", "lease-credential"] as const) {
+      const history = structuredClone(selected.history);
+      const execution = history.cases[0]?.job?.execution;
+      assert.ok(execution && execution.target.kind === "executor");
+      if (drift === "target") execution.target = { ...execution.target, generation: 2 };
+      else if (drift === "lease-generation") execution.lease.executorGeneration++;
+      else execution.lease.credential = { ...execution.lease.credential, grantVersion: 2 };
+      assertSelectionEvidence(history, deployment);
+      await assert.rejects(
+        consume(
+          await archiveInitial(history, {
+            ...observation,
+            casesSha256: sha256(canonicalJson(history.cases)),
+          }),
+        ),
+      );
+    }
+    const wrongCase = structuredClone(selected.history);
+    const expired = wrongCase.cases[4]?.intervention;
+    assert.ok(expired?.kind === "expiry");
+    expired.credential.generation++;
+    const updatedClaim = { ...observation, casesSha256: sha256(canonicalJson(wrongCase.cases)) };
+    await assert.rejects(consume(await archiveInitial(wrongCase, updatedClaim)));
+    f.fault("original-zip-drift");
+    await assert.rejects(consume(), /Device phase evidence unavailable/);
+    assert.deepEqual(
+      selected.ledger,
+      readsBefore,
+      "Refused evidence does not use the application port",
+    );
+  });
+}
 
 async function assertLateVerifyJobRefusal(
   f: Awaited<ReturnType<typeof fixture>>,
