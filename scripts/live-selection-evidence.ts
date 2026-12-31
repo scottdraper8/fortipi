@@ -2799,6 +2799,8 @@ const reserveSelectionRevocation = RoleContext.prototype.reserveRevocationCollec
 const observeSelectionRevocation = RoleContext.prototype.callObservedRevocation;
 const readSelectionRevocation = RoleContext.prototype.readRevocationObservation;
 const completeSelectionRevocation = RoleContext.prototype.readRevocationCollector;
+const observeWriterCommitReceipt = RoleContext.prototype.callObservedCommitReceipt;
+const readWriterCommitReceipt = RoleContext.prototype.readCommitReceiptObservation;
 
 class SharedSelectionIntentFailure extends Error {}
 
@@ -5769,12 +5771,15 @@ type SelectionWriterObservation = {
   };
 };
 
-type SelectionWriterSettlementObservations = {
+type SelectionWriterSettlementBasis = {
   lineage: ReturnType<typeof selectionRevocationLineage>;
   seed: RecoveryWorkspaceCanary;
   revised: RecoveryWorkspaceCanary;
   intervention: CommitReceipt;
   retention: SelectionWorkspaceLedger;
+};
+
+type SelectionWriterSettlementObservations = SelectionWriterSettlementBasis & {
   stages: readonly SelectionWriterObservation[];
 };
 
@@ -5801,6 +5806,41 @@ function assertWriterRenewalContinuity(
   assert.deepEqual(preceding, last);
 }
 
+function assertWriterSettlementBasis(
+  snapshot: SelectionOwnership,
+  observed: SelectionWriterSettlementBasis,
+) {
+  const { body } = snapshot;
+  assert.deepEqual(observed.lineage, selectionRevocationLineage(snapshot));
+  const { seed, revised, intervention, retention } = observed;
+  assertSelectionWorkspaceLedger(retention);
+  assert.equal(retention.workspaceId, body.workspaceId);
+  assertOwnedWriterContinuity(body, seed, revised, intervention, retention);
+  const [seedStage, revisedStage] = body.stages;
+  assert.ok(seedStage?.lease && revisedStage?.lease && revisedStage.receipt);
+  assert.notEqual(seedStage.lease.leaseId, revisedStage.lease.leaseId);
+  assert.ok(BigInt(seedStage.lease.fence) < BigInt(revisedStage.lease.fence));
+}
+
+async function writerSettlementReceipt(stage: SelectionStage, workspaceId: string | undefined) {
+  const { begin, receipt, lease } = stage;
+  assert.ok(begin?.lease.ownerKind === "workspace-operation" && receipt && lease);
+  assert.equal(stage.owner, "writer");
+  assert.equal(stage.workspaceId, workspaceId);
+  assert.equal(receipt.workspaceId, stage.workspaceId);
+  assert.equal(stage.uploadId, begin.requestId);
+  assert.ok(receipt.committedAt <= lease.expiresAt);
+  assert.equal(await manifestDigest(begin.manifest), receipt.manifestHash);
+  assertWriterRenewalContinuity(stage, begin.lease, lease);
+  const request = {
+    operationId: "getCommitReceipt",
+    path: { workspaceId: stage.workspaceId, commitId: receipt.commitId },
+    query: { commitDigest: receipt.commitDigest },
+    body: undefined,
+  } satisfies OperationRequest<"getCommitReceipt">;
+  return { lease, receipt, request };
+}
+
 /** Check supplied original writer observations; does not perform or authorize any request. */
 export async function readFileSelectionWriterSettlement(
   journal: SelectionJournal,
@@ -5815,42 +5855,29 @@ export async function readFileSelectionWriterSettlement(
     assert.ok(
       bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
     );
-    const lineage = selectionRevocationLineage(snapshot);
-    assert.deepEqual(observed.lineage, lineage);
-    assertSelectionRevocationOrigin.call(intent.roles, lineage.deployment.origin);
+    assertSelectionRevocationOrigin.call(
+      intent.roles,
+      selectionRevocationLineage(snapshot).deployment.origin,
+    );
     sanitizeSelectionIntent.call(intent.roles, observed, journal.tokens);
     await checkIntent();
+    assertWriterSettlementBasis(snapshot, observed);
     const { body } = snapshot;
-    const { seed, revised, intervention, retention } = observed;
-    assertSelectionWorkspaceLedger(retention);
-    assert.equal(retention.workspaceId, body.workspaceId);
-    assertOwnedWriterContinuity(body, seed, revised, intervention, retention);
     assert.equal(observed.stages.length, body.stages.length);
     const intentAt = intentTimestamp(body.cleanupIntentAt);
     assert.ok(intentAt <= intent.verifiedAt);
     const [seedRelease] = observed.stages;
-    const [seedStage, revisedStage] = body.stages;
+    const revisedReceipt = body.stages[1]?.receipt;
     assert.ok(
       seedRelease &&
-        seedStage?.lease &&
-        revisedStage?.lease &&
-        revisedStage.receipt &&
-        intentTimestamp(seedRelease.release.checkedAt) <= revisedStage.receipt.committedAt,
+        revisedReceipt &&
+        intentTimestamp(seedRelease.release.checkedAt) <= revisedReceipt.committedAt,
     );
-    assert.notEqual(seedStage.lease.leaseId, revisedStage.lease.leaseId);
-    assert.ok(BigInt(seedStage.lease.fence) < BigInt(revisedStage.lease.fence));
     const stages = await Promise.all(
       body.stages.map(async (stage, index) => {
-        const { begin, receipt, lease } = stage;
+        const { receipt, lease, request } = await writerSettlementReceipt(stage, body.workspaceId);
         const evidence = observed.stages[index];
-        assert.ok(begin?.lease.ownerKind === "workspace-operation" && receipt && lease && evidence);
-        assert.equal(stage.owner, "writer");
-        assert.equal(stage.workspaceId, body.workspaceId);
-        assert.equal(receipt.workspaceId, stage.workspaceId);
-        assert.equal(stage.uploadId, begin.requestId);
-        assert.ok(receipt.committedAt <= lease.expiresAt);
-        assert.equal(await manifestDigest(begin.manifest), receipt.manifestHash);
-        assertWriterRenewalContinuity(stage, begin.lease, lease);
+        assert.ok(evidence);
         assert.deepEqual(evidence.release.request, {
           operationId: "releaseWorkspaceLease",
           path: { workspaceId: stage.workspaceId, leaseId: lease.leaseId },
@@ -5858,12 +5885,7 @@ export async function readFileSelectionWriterSettlement(
           body: { requestId: stage.releaseRequestId, lease, reason: "completed" },
         } satisfies OperationRequest<"releaseWorkspaceLease">);
         assert.deepEqual(evidence.release.response, { leaseId: lease.leaseId, released: true });
-        assert.deepEqual(evidence.readback.request, {
-          operationId: "getCommitReceipt",
-          path: { workspaceId: stage.workspaceId, commitId: receipt.commitId },
-          query: { commitDigest: receipt.commitDigest },
-          body: undefined,
-        } satisfies OperationRequest<"getCommitReceipt">);
+        assert.deepEqual(evidence.readback.request, request);
         assert.deepEqual(evidence.readback.response, receipt);
         const releasedAt = intentTimestamp(evidence.release.checkedAt);
         const checkedAt = intentTimestamp(evidence.readback.checkedAt);
@@ -5884,6 +5906,64 @@ export async function readFileSelectionWriterSettlement(
     return { ownershipSha256: sha256(bytes), stages };
   } catch {
     throw new Error(refusal);
+  }
+}
+
+/** Capture original GET replies after the genuine same-process durability boundary. */
+export async function captureFileSelectionWriterReadbacks(
+  journal: SelectionJournal,
+  basis: SelectionWriterSettlementBasis,
+): Promise<{
+  ownershipSha256: string;
+  readbacks: readonly ReturnType<RoleContext["readCommitReceiptObservation"]>[];
+}> {
+  try {
+    const { intent, checkIntent } = observeFileSelectionCleanupIntent(journal);
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const { body } = snapshot;
+    assert.equal(body.nativeClosure, "running");
+    assertSelectionRevocationOrigin.call(
+      intent.roles,
+      selectionRevocationLineage(snapshot).deployment.origin,
+    );
+    const expected = structuredClone(basis);
+    sanitizeSelectionIntent.call(intent.roles, expected, journal.tokens);
+    await checkIntent();
+    assertWriterSettlementBasis(snapshot, expected);
+    const intentAt = intentTimestamp(body.cleanupIntentAt);
+    assert.ok(intentAt <= intent.verifiedAt);
+    const stages = await Promise.all(
+      body.stages.map((stage) => writerSettlementReceipt(stage, body.workspaceId)),
+    );
+    const [seed, revised] = stages;
+    assert.ok(
+      seed &&
+        revised &&
+        seed.receipt.committedAt <= revised.receipt.committedAt &&
+        revised.receipt.committedAt <= intentAt,
+    );
+    assert.notEqual(seed.receipt.commitId, revised.receipt.commitId);
+    const readbacks: ReturnType<RoleContext["readCommitReceiptObservation"]>[] = [];
+    for (const { request, receipt } of stages) {
+      await checkIntent();
+      const handle = await observeWriterCommitReceipt.call(intent.roles, request);
+      const captured = readWriterCommitReceipt.call(intent.roles, handle);
+      assert.ok(
+        intent.verifiedTick < captured.startedTick &&
+          intent.verifiedAt <= intentTimestamp(captured.startedAt),
+      );
+      assert.deepEqual(captured.request, request);
+      assert.deepEqual(captured.response, receipt);
+      sanitizeSelectionIntent.call(intent.roles, captured, journal.tokens);
+      await checkIntent();
+      readbacks.push(captured);
+    }
+    return { ownershipSha256: sha256(bytes), readbacks };
+  } catch {
+    throw new Error("File-backed selection writer receipt readbacks refused");
   }
 }
 

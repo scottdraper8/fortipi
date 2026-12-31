@@ -29,6 +29,7 @@ import {
   assertSelectionOwnership,
   captureFileSelectionCleanupRevocations,
   captureFileSelectionStaleExecutor,
+  captureFileSelectionWriterReadbacks,
   createSelectionOwnership,
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
@@ -295,17 +296,15 @@ async function fixture(t: TestContext, isolated?: { scratch: string; origin: str
 }
 
 const writerRefusal = { message: "File-backed selection cleanup intent refused" };
+const writerFixtureAdmin = "synthetic-readback-fixture-value-001";
 
-async function fileWriterFixture(t: TestContext) {
-  const base = await fixture(t);
+async function fileWriterFixture(t: TestContext, isolated?: Parameters<typeof fixture>[1]) {
+  const base = await fixture(t, isolated);
   const { directory, owned } = base;
   addCleanupCoordinates(owned);
   delete owned.body.cleanupIntentAt;
   assert.ok(owned.body.issuanceDeployment);
-  const roles = new RoleContext(
-    owned.body.issuanceDeployment.origin,
-    "synthetic-readback-fixture-value-001",
-  );
+  const roles = new RoleContext(owned.body.issuanceDeployment.origin, writerFixtureAdmin);
   const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
   await journal.save();
   const custody = resolve(directory, "custody/selection-custody.json");
@@ -996,8 +995,9 @@ const writerOwnershipFaults = [
 async function writerSettlementFixture(
   t: TestContext,
   fault?: (typeof writerOwnershipFaults)[number],
+  isolated?: Parameters<typeof fixture>[1],
 ) {
-  const f = await fileWriterFixture(t);
+  const f = await fileWriterFixture(t, isolated);
   const { body } = f.owned;
   const workspaceId = body.workspaceId;
   const deployment = body.issuanceDeployment;
@@ -1337,6 +1337,111 @@ test(
     }
   },
 );
+
+test(
+  "writer receipt capture refuses absent same-writer intent, foreign lineage and drift",
+  posix,
+  async (t) => {
+    const refusal = { message: "File-backed selection writer receipt readbacks refused" };
+    const f = await writerSettlementFixture(t);
+    const { stages: _stages, ...basis } = f.observations;
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      "unused-fixture",
+    );
+    await assert.rejects(captureFileSelectionWriterReadbacks(reopened, basis), refusal);
+    await assert.rejects(
+      captureFileSelectionWriterReadbacks(f.journal, {
+        ...basis,
+        lineage: { ...basis.lineage, jobId: basis.lineage.jobId + 1 },
+      }),
+      refusal,
+    );
+    const privateBefore = await readFile(f.path);
+    await writeFile(f.reservation, "{}\n");
+    await assert.rejects(captureFileSelectionWriterReadbacks(f.journal, basis), refusal);
+    assert.deepEqual(await readFile(f.path), privateBefore);
+    assert.equal(await readFile(f.reservation, "utf8"), "{}\n");
+  },
+);
+
+test("writer receipt capture uses the two original GETs only after synced intent", {
+  skip:
+    !process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT &&
+    "requires the dedicated synthetic Linux namespace",
+}, async (t) => {
+  const root = process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT;
+  assert.ok(root);
+  await assertIsolatedSyntheticOrigin(root);
+  const origin = `https://${syntheticWorkersHostname}`;
+  for (const mode of ["complete", "refused", "drift"] as const) {
+    const f = await writerSettlementFixture(t, undefined, {
+      scratch: resolve(root, `writer-get-${mode}`),
+      origin,
+    });
+    const { stages, ...basis } = f.observations;
+    const [ownership, intent] = await Promise.all([readFile(f.path), readFile(f.reservation)]);
+    let arrived = 0;
+    let invalid = false;
+    const server = createServer(
+      {
+        key: await readFile(resolve(root, "leaf.key")),
+        cert: await readFile(resolve(root, "leaf.pem")),
+      },
+      async (req, response) => {
+        const stage = stages[arrived++];
+        try {
+          assert.ok(stage);
+          assert.equal(req.method, "GET");
+          assert.equal((req.socket as TLSSocket).servername, syntheticWorkersHostname);
+          assert.equal(req.headers.authorization, `Bearer ${writerFixtureAdmin}`);
+          const { path, query } = stage.readback.request;
+          assert.equal(
+            req.url,
+            `/v1/workspaces/${path.workspaceId}/commits/${path.commitId}?commitDigest=${query.commitDigest}`,
+          );
+          assert.deepEqual(await readFile(f.path), ownership);
+          assert.deepEqual(await readFile(f.reservation), intent);
+          if (mode === "drift") await writeFile(f.reservation, "{}\n");
+          response.writeHead(mode === "refused" ? 421 : 200, {
+            "Content-Type": "application/json",
+          });
+          response.end(JSON.stringify(stage.readback.response));
+        } catch {
+          invalid = true;
+          response.destroy();
+        }
+      },
+    );
+    server.listen(443, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      if (mode === "complete") {
+        const result = await captureFileSelectionWriterReadbacks(f.journal, basis);
+        assert.equal(result.ownershipSha256, sha256(ownership));
+        assert.deepEqual(
+          result.readbacks.map(({ request, response }) => ({ request, response })),
+          stages.map(({ readback: { request, response } }) => ({ request, response })),
+        );
+        assert.deepEqual(await readFile(f.reservation), intent);
+      } else {
+        await assert.rejects(captureFileSelectionWriterReadbacks(f.journal, basis), {
+          message: "File-backed selection writer receipt readbacks refused",
+        });
+      }
+      assert.equal(invalid, false);
+      assert.equal(arrived, mode === "complete" ? 2 : 1);
+      assert.deepEqual(await readFile(f.path), ownership);
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  }
+});
 
 test(
   "stale executor intent refuses wrong grant or duplicate credential before reserving",
