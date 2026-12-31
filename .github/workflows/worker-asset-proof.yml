@@ -17,8 +17,6 @@ env:
     "runId":53006173354,"runAttempt":1,"artifactId":18346253415,
     "artifactDigest":"sha256:604a44111be42d0e70b0220f3d7a69653c985bf14c1f47831417109e4407ef59",
     "metadataSha256":"d5dcd628cd078e8fae9ca9b95cb9b66a2719b35f548b8d195b69f61757cf02dc"}
-  NPM_CONFIG_USERCONFIG: /dev/null
-  NPM_CONFIG_GLOBALCONFIG: /dev/null
   npm_config_build_from_source: "true"
   npm_config_node_gyp: ${{ github.workspace }}/node_modules/node-gyp/bin/node-gyp.js
 jobs:
@@ -71,6 +69,12 @@ jobs:
           test -z "$status"
           test ! -e apps/worker/dist/worker
           test ! -e packages/fortipi-cli/worker-assets
+      - name: Use separate empty npm configuration files
+        run: |
+          install -m 600 /dev/null "$RUNNER_TEMP/fortipi-worker-npm-user.conf"
+          install -m 600 /dev/null "$RUNNER_TEMP/fortipi-worker-npm-global.conf"
+          printf 'NPM_CONFIG_USERCONFIG=%s\nNPM_CONFIG_GLOBALCONFIG=%s\n' \
+            "$RUNNER_TEMP/fortipi-worker-npm-user.conf" "$RUNNER_TEMP/fortipi-worker-npm-global.conf" >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26.15.1"
@@ -124,7 +128,8 @@ jobs:
             TMPDIR="$private/tmp" WRANGLER_LOG_PATH="$private/logs" \
             WRANGLER_SEND_METRICS=false CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false \
             GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-            NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null \
+            NPM_CONFIG_USERCONFIG="$NPM_CONFIG_USERCONFIG" \
+            NPM_CONFIG_GLOBALCONFIG="$NPM_CONFIG_GLOBALCONFIG" \
             FORTIPI_FORBID_GITHUB_REQUESTS=true \
             node scripts/build-workspaces.ts build >/dev/null 2>&1
       - name: Verify complete asset closure and bind the proof receipt
