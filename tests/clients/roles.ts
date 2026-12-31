@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { URL as NodeURL } from "node:url";
+import { performance } from "node:perf_hooks";
+import { URL as NodeURL, URLSearchParams as NodeURLSearchParams } from "node:url";
 import { debuglog, types } from "node:util";
 import { readBounded } from "../../packages/fortipi-client/dist/http.js";
 import { Validation } from "../../packages/fortipi-client/dist/validation.js";
 import type {
+  CommitReceipt,
   CredentialMint,
   CredentialReceipt,
   ErrorBody,
@@ -33,6 +35,21 @@ function assertObservedTransportDiagnosticsDisabled(): void {
     "Observed coordinator transport diagnostics must be disabled",
   );
 }
+
+type CommitReceiptRequest = OperationRequest<"getCommitReceipt">;
+declare const commitReceiptObservationBrand: unique symbol;
+export type RoleCommitReceiptObservation = { readonly [commitReceiptObservationBrand]: true };
+
+interface CommitReceiptObservationProjection {
+  request: CommitReceiptRequest;
+  response: CommitReceipt;
+  startedAt: string;
+  startedTick: number;
+  checkedAt: string;
+  checkedTick: number;
+}
+
+const commitReceiptObservationRefusal = "Trusted coordinator commit receipt observation refused";
 
 type RevocationOperation = "revokeCredential" | "revokeExecutor";
 type RevocationRequest = OperationRequest<RevocationOperation>;
@@ -65,8 +82,11 @@ const maxPriorObservedRequests = 151;
 const collectorUnavailable = "Observed revocation collector cannot accept this request";
 const invalidSequence = "Invalid observed revocation sequence";
 
-function requestFields(input: unknown, keys: readonly string[]): Record<string, unknown> {
-  const invalid = "Invalid observed revocation request";
+function requestFields(
+  input: unknown,
+  keys: readonly string[],
+  invalid = "Invalid observed revocation request",
+): Record<string, unknown> {
   assert.ok(input && typeof input === "object" && !types.isProxy(input), invalid);
   const prototype: unknown = Object.getPrototypeOf(input);
   assert.ok(prototype === Object.prototype || prototype === null, invalid);
@@ -106,6 +126,26 @@ function snapshotRevocation(input: unknown): RevocationRequest {
     query: {},
     body: { requestId, expectedGeneration: expectedGeneration === 0 ? 0 : expectedGeneration },
   };
+}
+
+function snapshotCommitReceipt(input: unknown): CommitReceiptRequest {
+  const invalid = commitReceiptObservationRefusal;
+  const { operationId, path, query, body } = requestFields(
+    input,
+    ["operationId", "path", "query", "body"],
+    invalid,
+  );
+  const { workspaceId, commitId } = requestFields(path, ["workspaceId", "commitId"], invalid);
+  const { commitDigest } = requestFields(query, ["commitDigest"], invalid);
+  assert.ok(
+    operationId === "getCommitReceipt" &&
+      body === undefined &&
+      typeof workspaceId === "string" &&
+      typeof commitId === "string" &&
+      typeof commitDigest === "string",
+    invalid,
+  );
+  return { operationId, path: { workspaceId, commitId }, query: { commitDigest }, body: undefined };
 }
 
 function matchRevocationRequest(left: RevocationRequest, right: RevocationRequest): boolean {
@@ -299,11 +339,11 @@ async function coordinatorFailureDetails(response: Response, signal: AbortSignal
   }
 }
 
-function requestRevocationOnce(
+function requestCoordinatorOnce(
   origin: NodeURL,
   path: string,
   admin: string,
-  body: string,
+  body: string | undefined,
   signal: AbortSignal,
 ): Promise<IncomingMessage> {
   const request = origin.protocol === "https:" ? httpsRequest : httpRequest;
@@ -313,7 +353,7 @@ function requestRevocationOnce(
       origin,
       {
         path,
-        method: "POST",
+        method: body === undefined ? "GET" : "POST",
         agent: false,
         rejectUnauthorized: true,
         signal,
@@ -321,8 +361,10 @@ function requestRevocationOnce(
         headers: {
           Authorization: `Bearer ${admin}`,
           Accept: "application/json",
-          "Content-Type": "application/json",
-          "Content-Length": Buffer.byteLength(body),
+          ...(body !== undefined && {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          }),
         },
       },
       resolve,
@@ -330,7 +372,7 @@ function requestRevocationOnce(
     // A complete byte-bounded header list preserves duplicate media declarations.
     outgoing.maxHeadersCount = 0;
     outgoing.once("error", reject);
-    outgoing.once("close", () => reject(new Error("Trusted revocation transport closed")));
+    outgoing.once("close", () => reject(new Error("Trusted coordinator transport closed")));
     outgoing.end(body);
   });
 }
@@ -402,6 +444,7 @@ async function observedRefusal(
 export class RoleContext {
   readonly #endpoint: string;
   readonly #admin: string;
+  readonly #commitReceiptObservations = new WeakMap<object, CommitReceiptObservationProjection>();
   readonly #revocationObservations = new WeakMap<object, CapturedRevocation>();
   readonly #revocationCollectorHandles = new WeakMap<object, RevocationCollector>();
   readonly #revocationCollectors = new Map<string, RevocationCollector>();
@@ -506,6 +549,80 @@ export class RoleContext {
   }
   assertRevocationOrigin(expected: string): void {
     assert.ok(this.#endpoint === expected, "Observed coordinator origin differs");
+  }
+  /** Capture one original read-only response from this context's coordinator. */
+  async callObservedCommitReceipt(
+    ...args: [input: CommitReceiptRequest, deadline?: number]
+  ): Promise<RoleCommitReceiptObservation> {
+    const refusal = commitReceiptObservationRefusal;
+    let response: IncomingMessage | undefined;
+    try {
+      assert.ok(args.length === 1 || args.length === 2);
+      const [input, deadline = Date.now() + 30000] = args;
+      const request = snapshotCommitReceipt(input);
+      const route = routeCatalog.find(({ operationId }) => operationId === "getCommitReceipt");
+      assert.ok(route?.method === "GET");
+      receiptValidation.request(route, request);
+      this.#assertSanitized(request);
+      assertObservedTransportDiagnosticsDisabled();
+      assert.ok(/^[A-Za-z0-9._~+/-]+=*$/.test(this.#admin));
+      const path = route.path
+        .replace("{workspaceId}", encodeURIComponent(request.path.workspaceId))
+        .replace("{commitId}", encodeURIComponent(request.path.commitId));
+      const query = new NodeURLSearchParams({ commitDigest: request.query.commitDigest });
+      const startedAt = Date.now();
+      const remaining = deadline - startedAt;
+      assert.ok(Number.isSafeInteger(deadline) && remaining > 0);
+      const signal = AbortSignal.timeout(Math.min(30000, remaining));
+      const startedTick = performance.now();
+      response = await requestCoordinatorOnce(
+        new NodeURL(this.#endpoint),
+        `${path}?${query}`,
+        this.#admin,
+        undefined,
+        signal,
+      );
+      assert.ok(response.statusCode === 200 && declaresJson(response));
+      const value = await readObservedJson(response, signal);
+      receiptValidation.assert("CommitReceipt", value);
+      const receipt = value as CommitReceipt;
+      assert.ok(
+        receipt.workspaceId === request.path.workspaceId &&
+          receipt.commitId === request.path.commitId &&
+          receipt.commitDigest === request.query.commitDigest,
+      );
+      this.#assertSanitized({ request, response: receipt });
+      signal.throwIfAborted();
+      const checkedAt = Date.now();
+      const checkedTick = performance.now();
+      assert.ok(startedAt <= checkedAt && checkedAt < deadline && startedTick < checkedTick);
+      const observation = Object.freeze(Object.create(null)) as RoleCommitReceiptObservation;
+      this.#commitReceiptObservations.set(observation, {
+        request,
+        response: receipt,
+        startedAt: new Date(startedAt).toISOString(),
+        startedTick,
+        checkedAt: new Date(checkedAt).toISOString(),
+        checkedTick,
+      });
+      return observation;
+    } catch {
+      throw new Error(refusal);
+    } finally {
+      response?.destroy();
+    }
+  }
+  readCommitReceiptObservation(
+    ...args: [observation: unknown]
+  ): CommitReceiptObservationProjection {
+    const [observation] = args;
+    const projection =
+      args.length === 1 && observation !== null && typeof observation === "object"
+        ? this.#commitReceiptObservations.get(observation)
+        : undefined;
+    assert.ok(projection, commitReceiptObservationRefusal);
+    this.#assertSanitized(projection);
+    return structuredClone(projection);
   }
   /** Reserve before the first observed call; this does not authorize any send. */
   reserveRevocationCollector(...args: [input: RevocationRequest]): RoleRevocationCollector {
@@ -665,7 +782,7 @@ export class RoleContext {
     const signal = AbortSignal.timeout(Math.min(30000, remaining));
     let response: IncomingMessage;
     try {
-      response = await requestRevocationOnce(origin, path, this.#admin, body, signal);
+      response = await requestCoordinatorOnce(origin, path, this.#admin, body, signal);
     } catch {
       if (signal.aborted) throw new Error("Coordinator deadline expired");
       throw new Error("Trusted coordinator revocation transport failed");
