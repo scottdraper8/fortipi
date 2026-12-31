@@ -3016,8 +3016,7 @@ async function runFileSelectionStaleExecutorIntent(
 
     const root = resolve(directory, "stale-executor-capture");
     await fs.mkdir(root, { mode: 0o700 });
-    await using parent = await fs.open(directory, "r");
-    await parent.sync();
+    await syncSelectionDirectory(directory);
     const completed = await observeOwnedSelectionRevocation(
       roles,
       request,
@@ -3200,12 +3199,10 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
     const rows = ownedCleanupCaptureRows(snapshot.body, stale?.observation.request);
     const directoryRoot = resolve(directory, "cleanup-revocation-capture");
     await fs.mkdir(directoryRoot, { mode: 0o700 });
-    await using parent = await fs.open(directory, "r");
-    await parent.sync();
+    await syncSelectionDirectory(directory);
     const slots = rows.map((_, index) => resolve(directoryRoot, String(index)));
     for (const slot of slots) await fs.mkdir(slot, { mode: 0o700 });
-    await using root = await fs.open(directoryRoot, "r");
-    await root.sync();
+    await syncSelectionDirectory(directoryRoot);
 
     const operationIds = new Set<string>();
     const revocationIds = new Set<string>();
@@ -3256,7 +3253,7 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
       await checkIntent();
       if (row.state === "retained-stale" && original && row.request) {
         retained.push({ index, source: "stale", request: row.request, ...original });
-        results.push({ index, state: "complete", stored: original.stored });
+        results.push({ index, state: "complete", stored: { ...original.stored } });
       } else if (row.state === "ready" && row.request) {
         let stored: { byteLength: number; sha256: string } | undefined;
         try {
@@ -3286,7 +3283,7 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
             source: "cleanup",
             request: completed.request,
             bytes: recorded,
-            stored,
+            stored: { ...stored },
           });
         } catch (error) {
           if (error instanceof SharedSelectionIntentFailure) throw error;
@@ -3307,6 +3304,11 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
   } finally {
     writer.intentInFlight = false;
   }
+}
+
+async function syncSelectionDirectory(path: string) {
+  await using directory = await fs.open(path, "r");
+  await directory.sync();
 }
 
 async function checkFileSelectionCleanupIntent(
@@ -3413,6 +3415,7 @@ export async function readFileSelectionRevocationArchiveMembers(
       assert.ok(saved && saved.index === index);
       if (row.state === "not-issued") {
         assert.equal(saved.source, "not-issued");
+        assert.equal(snapshot.body.executorRevocations[index]?.receipt, undefined);
         rows.push({ index, state: "not-issued" });
         continue;
       }

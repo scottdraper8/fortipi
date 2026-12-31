@@ -1793,6 +1793,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
     "foreign-stale-lineage",
     "unobserved-stale",
     "mismatched-stale",
+    "not-issued-with-receipt",
   ] as const) {
     const { directory, journal, owned, path, marker, revocation, roles } = await staleWriterFixture(
       t,
@@ -1806,22 +1807,24 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
     const other = body.roles.find((r) => r.name === "peer-a");
     const [otherExecutor] = body.executorRevocations;
     assert.ok(peer?.mint && peer.credential && other && otherExecutor);
-    other.issuance = "known";
-    other.credential = { ...peer.credential, credentialId: "fixture-peer-a" };
-    other.mint = {
-      role: "executor",
-      expiresAt: body.createdAt + 55 * 60_000,
-      requestId: other.mintRequestId,
-      executorId: otherExecutor.target.executorId,
-      grants: [
-        {
-          grantId: "fixture-peer-a-grant",
-          version: 1,
-          resources: { ...emptySelectionScope(), executorIds: [otherExecutor.target.executorId] },
-        },
-      ],
-    };
-    other.mintSha256 = sha256(canonicalJson(other.mint));
+    if (fault !== "not-issued-with-receipt") {
+      other.issuance = "known";
+      other.credential = { ...peer.credential, credentialId: "fixture-peer-a" };
+      other.mint = {
+        role: "executor",
+        expiresAt: body.createdAt + 55 * 60_000,
+        requestId: other.mintRequestId,
+        executorId: otherExecutor.target.executorId,
+        grants: [
+          {
+            grantId: "fixture-peer-a-grant",
+            version: 1,
+            resources: { ...emptySelectionScope(), executorIds: [otherExecutor.target.executorId] },
+          },
+        ],
+      };
+      other.mintSha256 = sha256(canonicalJson(other.mint));
+    }
     await journal.save();
 
     const cleanupRoot = resolve(directory, "cleanup-revocation-capture");
@@ -1853,7 +1856,10 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       },
     };
     const noExecutorEvidence = fault === "unobserved-stale" || fault === "mismatched-stale";
-    const expected = noExecutorEvidence ? credentials : [otherRequest, ...credentials];
+    const expected =
+      noExecutorEvidence || fault === "not-issued-with-receipt"
+        ? credentials
+        : [otherRequest, ...credentials];
     const faultRow = credentials[0];
     assert.ok(faultRow);
     const pendingRow = credentials[1];
@@ -1865,6 +1871,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       "stale-executor-capture/revocation-observations/owned-revocations.json",
     );
     let cleanupBytes: Buffer | undefined;
+    let arrivals = 0;
     let staleArrivals = 0;
     let invalid = false;
     const sent = new Map<number, number>();
@@ -1874,6 +1881,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         cert: await readFile(resolve(root, "leaf.pem")),
       },
       async (request, response) => {
+        arrivals++;
         try {
           assert.equal((request.socket as TLSSocket).servername, syntheticWorkersHostname);
           assert.equal(request.headers.host, syntheticWorkersHostname);
@@ -1987,6 +1995,12 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       body.setupStep = "enter-stage";
       if (fault === "foreign-stale-lineage") owned.jobId++;
       if (fault === "mismatched-stale") revocation.requestId = randomUUID();
+      if (fault === "not-issued-with-receipt")
+        otherExecutor.receipt = {
+          ...asReceipt("contradiction"),
+          state: "complete",
+          pendingRecipients: [],
+        };
       await journal.save();
       if (fault === "foreign-stale-context")
         Object.defineProperty(journal, "roles", {
@@ -2038,6 +2052,10 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       if (staleBytes && fault !== "missing-stale")
         assert.deepEqual(await readFile(stalePath), staleBytes);
       if (noExecutorEvidence) assert.deepEqual(result[0], { index: 0, state: "unknown" });
+      if (fault === "not-issued-with-receipt") {
+        assert.deepEqual(result[0], { index: 0, state: "not-issued" });
+        assert.ok(result.every(({ state }) => state !== "unknown"));
+      }
       if (!staleBytes) await assert.rejects(lstat(stalePath), { code: "ENOENT" });
       const noIssue = body.roles.findIndex((role) => role.issuance === "not-attempted") + 2;
       assert.ok(noIssue >= 2);
@@ -2091,7 +2109,20 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         });
       }
       const closedCount = [...sent];
+      const closedArrivals = arrivals;
+      assert.equal(
+        closedArrivals,
+        staleArrivals + closedCount.reduce((total, [, count]) => total + count, 0),
+      );
+      const reopened = fileSelectionJournal(
+        directory,
+        structuredClone(owned),
+        journal.roles,
+        "unused-fixture",
+      );
+      await assert.rejects(readFileSelectionRevocationArchiveMembers(reopened), projectionRefused);
       if (fault === "none") {
+        for (const { stored } of result) if (stored) stored.sha256 = "caller-mutated";
         const projection = await readFileSelectionRevocationArchiveMembers(journal);
         const reserve = await readFile(
           resolve(directory, "selection-cleanup-intent-reservation.json"),
@@ -2144,15 +2175,10 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
       }
       await assert.rejects(captureFileSelectionCleanupRevocations(journal));
-      const reopened = fileSelectionJournal(
-        directory,
-        structuredClone(owned),
-        new RoleContext(origin, staleFixtureAdmin),
-        "unused-fixture",
-      );
       await assert.rejects(captureFileSelectionCleanupRevocations(reopened));
-      await assert.rejects(readFileSelectionRevocationArchiveMembers(reopened), projectionRefused);
       assert.deepEqual([...sent], closedCount);
+      assert.equal(arrivals, closedArrivals);
+      assert.equal(invalid, false);
     } finally {
       const closed = once(server, "close");
       server.close();
