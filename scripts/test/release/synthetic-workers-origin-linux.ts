@@ -21,7 +21,7 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const script = fileURLToPath(import.meta.url);
 const network = "/proc/self/ns/net";
 const mounts = "/proc/self/ns/mnt";
-const captureTest = "owned stale executor capture uses the isolated Workers HTTPS origin";
+const captureTest = "writer receipt capture uses the two original GETs only after synced intent";
 const stages = [
   "controller",
   "namespaces",
@@ -245,7 +245,7 @@ async function proveInNamespace(controller: string) {
     await rm(tls.directory, { recursive: true, force: true });
   }
   process.stdout.write(
-    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, ownedStaleCaptureControls: 5 })}\n`,
+    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, writerReceiptReadbackControls: 3 })}\n`,
   );
 }
 
@@ -262,7 +262,7 @@ async function main() {
   assert.equal(process.argv.length, 2);
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_REPOSITORY, "scottdraper8/fortipi");
-  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-owned-stale");
+  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-writer-get-fence");
   assert.equal(process.env.GITHUB_JOB, "synthetic-origin");
   assert.equal(`${await realpath(process.cwd())}/`, repo);
   for (const key of [
@@ -301,7 +301,7 @@ async function main() {
   const value = JSON.parse(result);
   assert.equal(value.outcome, "pass");
   assert.equal(value.requests, 1);
-  assert.equal(value.ownedStaleCaptureControls, 5);
+  assert.equal(value.writerReceiptReadbackControls, 3);
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
