@@ -28,6 +28,7 @@ import {
   assertLocalSelectionCleanupIntentReadback,
   assertSelectionOwnership,
   captureFileSelectionCleanupRevocations,
+  captureFileSelectionNativeSettlement,
   captureFileSelectionStaleExecutor,
   captureFileSelectionWriterReadbacks,
   captureFileSelectionWriterSettlement,
@@ -981,6 +982,32 @@ test(
     assert.deepEqual(await readFile(f.intent), marker);
   },
 );
+
+test("native close capture refuses substitutes before invoking peer methods", posix, async (t) => {
+  const f = await nativeSettlementFixture(t);
+  const { peers: _peers, ...basis } = f.observations;
+  const before = await readFile(f.path);
+  const marker = await readFile(f.intent);
+  let accessed = false;
+  const substitute = new Proxy(
+    {},
+    {
+      get() {
+        accessed = true;
+        return undefined;
+      },
+    },
+  );
+  const peers = [substitute, substitute] as unknown as Parameters<
+    typeof captureFileSelectionNativeSettlement
+  >[2];
+  await assert.rejects(captureFileSelectionNativeSettlement(f.journal, basis, peers), {
+    message: "File-backed native selection settlement capture refused",
+  });
+  assert.equal(accessed, false);
+  assert.deepEqual(await readFile(f.path), before);
+  assert.deepEqual(await readFile(f.intent), marker);
+});
 
 const writerOwnershipFaults = [
   "fence",
