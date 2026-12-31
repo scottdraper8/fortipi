@@ -37,6 +37,7 @@ import {
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
   readFileSelectionNativeSettlement,
+  readFileSelectionRevocationArchiveMembers,
   readFileSelectionWriterReleases,
   readFileSelectionWriterSettlement,
   SelectionJournal,
@@ -1753,6 +1754,32 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
   await exerciseOwnedCleanupCapture(t, root, origin);
 });
 
+const projectionRefused = {
+  message: "File-backed selection revocation archive projection refused",
+};
+
+test(
+  "a genuine synced intent without original revocation observations cannot project archive members",
+  posix,
+  async (t) => {
+    const { journal, directory, path, reservation, roles, owned } = await fileWriterFixture(t);
+    await persistFileSelectionCleanupIntent(journal);
+    const [before, marker] = await Promise.all([readFile(path), readFile(reservation)]);
+    const inventory = (await readdir(directory, { recursive: true })).sort();
+    await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
+    const reopened = fileSelectionJournal(
+      directory,
+      structuredClone(owned),
+      roles,
+      "unused-fixture",
+    );
+    await assert.rejects(readFileSelectionRevocationArchiveMembers(reopened), projectionRefused);
+    assert.deepEqual(await readFile(path), before);
+    assert.deepEqual(await readFile(reservation), marker);
+    assert.deepEqual((await readdir(directory, { recursive: true })).sort(), inventory);
+  },
+);
+
 async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin: string) {
   for (const fault of [
     "none",
@@ -1984,6 +2011,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         await assert.rejects(lstat(capturePath(0)), { code: "ENOENT" });
         if (fault === "transient-context") assert.equal(journal.roles, roles);
         await assert.rejects(captureFileSelectionCleanupRevocations(journal));
+        await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
         continue;
       }
       const result = await captureFileSelectionCleanupRevocations(journal);
@@ -2063,6 +2091,58 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         });
       }
       const closedCount = [...sent];
+      if (fault === "none") {
+        const projection = await readFileSelectionRevocationArchiveMembers(journal);
+        const reserve = await readFile(
+          resolve(directory, "selection-cleanup-intent-reservation.json"),
+        );
+        assert.equal(projection.ownershipSha256, sha256(cleanupBytes));
+        assert.equal(projection.intentSha256, sha256(reserve));
+        assert.deepEqual(
+          projection.rows,
+          result.map(({ index, state }) =>
+            state === "not-issued"
+              ? { index, state }
+              : {
+                  index,
+                  state,
+                  member:
+                    index === 1
+                      ? "revocations/stale-response.json"
+                      : `revocations/cleanup-${index}.json`,
+                },
+          ),
+        );
+        const fixed = new Map<string, Buffer>([
+          ["revocations/stale-intent.json", markerBytes],
+          ["revocations/stale-response.json", await readFile(stalePath)],
+        ]);
+        for (const row of expected)
+          fixed.set(
+            `revocations/cleanup-${row.index}.json`,
+            await readFile(capturePath(row.index)),
+          );
+        assert.equal(projection.members.length, fixed.size);
+        for (const member of projection.members) {
+          const original = fixed.get(member.name);
+          assert.ok(original);
+          assert.deepEqual(Buffer.from(member.bytes), original);
+          assert.equal(member.sha256, sha256(original));
+          member.bytes.fill(0);
+          fixed.delete(member.name);
+        }
+        assert.equal(fixed.size, 0);
+        const detached = await readFileSelectionRevocationArchiveMembers(journal);
+        const staleMember = detached.members.find(
+          ({ name }) => name === "revocations/stale-response.json",
+        );
+        assert.ok(staleMember && staleBytes);
+        assert.deepEqual(Buffer.from(staleMember.bytes), staleBytes);
+        await writeFile(capturePath(faultRow.index), "{}\n");
+        await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
+      } else {
+        await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
+      }
       await assert.rejects(captureFileSelectionCleanupRevocations(journal));
       const reopened = fileSelectionJournal(
         directory,
@@ -2071,6 +2151,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         "unused-fixture",
       );
       await assert.rejects(captureFileSelectionCleanupRevocations(reopened));
+      await assert.rejects(readFileSelectionRevocationArchiveMembers(reopened), projectionRefused);
       assert.deepEqual([...sent], closedCount);
     } finally {
       const closed = once(server, "close");

@@ -2807,6 +2807,16 @@ type FileSelectionCleanupIntent = {
   verifiedTick: number;
 };
 
+type RetainedSelectionRevocationRow =
+  | { index: number; source: "not-issued" }
+  | {
+      index: number;
+      source: "stale" | "cleanup";
+      request: SelectionRevocationRequest;
+      bytes: Buffer;
+      stored: { byteLength: number; sha256: string };
+    };
+
 type FileSelectionWriter = {
   directory: string;
   persist: SelectionJournal["persist"];
@@ -2822,6 +2832,10 @@ type FileSelectionWriter = {
   };
   cleanupIntent?: FileSelectionCleanupIntent;
   cleanupCaptureAttempted?: boolean;
+  retainedCleanupRevocations?: {
+    intent: FileSelectionCleanupIntent;
+    rows: readonly RetainedSelectionRevocationRow[];
+  };
   nativeSettlementCaptureAttempted?: boolean;
   nativeClosers?: WeakMap<object, NativeSelectionClose>;
   writerReleaseCaptureFailed?: boolean;
@@ -3202,7 +3216,7 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
       assert.ok(!repeated, "Repeated owned revocation receipt identity");
     };
     if (staleRevocation) claim(staleRevocation.observation);
-    let original: { byteLength: number; sha256: string } | undefined;
+    let original: { bytes: Buffer; stored: { byteLength: number; sha256: string } } | undefined;
     const staleRow = rows.find(({ state }) => state === "retained-stale");
     if (staleRow && stale) {
       try {
@@ -3222,7 +3236,10 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
           ),
           capturedBytes,
         );
-        original = { byteLength: capturedBytes.length, sha256: sha256(capturedBytes) };
+        original = {
+          bytes: capturedBytes,
+          stored: { byteLength: capturedBytes.length, sha256: sha256(capturedBytes) },
+        };
       } catch {
         // A missing or mismatched original is not a license to repeat it.
       }
@@ -3234,10 +3251,12 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
       state: "complete" | "unknown" | "not-issued";
       stored?: { byteLength: number; sha256: string };
     }[] = [];
+    const retained: RetainedSelectionRevocationRow[] = [];
     for (const [index, row] of rows.entries()) {
       await checkIntent();
-      if (row.state === "retained-stale" && original) {
-        results.push({ index, state: "complete", stored: original });
+      if (row.state === "retained-stale" && original && row.request) {
+        retained.push({ index, source: "stale", request: row.request, ...original });
+        results.push({ index, state: "complete", stored: original.stored });
       } else if (row.state === "ready" && row.request) {
         let stored: { byteLength: number; sha256: string } | undefined;
         try {
@@ -3259,21 +3278,29 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
           sanitizeSelectionIntent.call(roles, record, journal.tokens);
           const slot = slots[index];
           assert.ok(slot);
+          const recorded = Buffer.from(`${canonicalJson(record)}\n`);
           await checkIntent();
-          stored = await storeSelectionRevocationCapture(
-            slot,
-            Buffer.from(`${canonicalJson(record)}\n`),
-          );
+          stored = await storeSelectionRevocationCapture(slot, recorded);
+          retained.push({
+            index,
+            source: "cleanup",
+            request: completed.request,
+            bytes: recorded,
+            stored,
+          });
         } catch (error) {
           if (error instanceof SharedSelectionIntentFailure) throw error;
           // An ambiguous send or storage failure leaves this row unknown; never send it again.
         }
         results.push(stored ? { index, state: "complete", stored } : { index, state: "unknown" });
       } else {
+        if (row.state === "not-issued") retained.push({ index, source: "not-issued" });
         results.push({ index, state: row.state === "not-issued" ? "not-issued" : "unknown" });
       }
     }
     await checkIntent();
+    if (retained.length === rows.length)
+      writer.retainedCleanupRevocations = { intent, rows: retained };
     return results;
   } catch {
     throw new Error(refusal);
@@ -3329,6 +3356,117 @@ function observeFileSelectionCleanupIntent(journal: SelectionJournal) {
       checkIdle();
     },
   };
+}
+
+type SelectionRevocationArchiveMember = { name: string; sha256: string; bytes: Uint8Array };
+
+/** Read the original private capture; this projection does not authenticate an archive. */
+export async function readFileSelectionRevocationArchiveMembers(
+  journal: SelectionJournal,
+): Promise<{
+  lineage: ReturnType<typeof selectionRevocationLineage>;
+  ownershipSha256: string;
+  intentSha256: string;
+  rows: readonly (
+    | { index: number; state: "not-issued" }
+    | { index: number; state: "complete"; member: string }
+  )[];
+  members: readonly SelectionRevocationArchiveMember[];
+}> {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    const retained = writer?.retainedCleanupRevocations;
+    const stale = writer?.staleRevocation;
+    assert.ok(writer && retained && stale?.capturedBytes && writer.cleanupCaptureAttempted);
+    const { intent, checkIntent, checkMemory } = observeFileSelectionCleanupIntent(journal);
+    assert.equal(retained.intent, intent);
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const lineage = selectionRevocationLineage(snapshot);
+    assert.ok(stale.roles === intent.roles && stale.lineage === canonicalJson(lineage));
+    assertSelectionRevocationOrigin.call(intent.roles, lineage.deployment.origin);
+    const ordered = ownedCleanupCaptureRows(snapshot.body, stale.observation.request);
+    assert.equal(ordered.length, retained.rows.length);
+    const ownershipSha256 = sha256(bytes);
+    const intentSha256 = sha256(intent.reservationBytes);
+    await checkIntent();
+    const members: SelectionRevocationArchiveMember[] = [];
+    const rows: (
+      | { index: number; state: "not-issued" }
+      | { index: number; state: "complete"; member: string }
+    )[] = [];
+    const readMember = async (name: string, path: string, expected: Buffer) => {
+      assert.ok(expected.length > 0 && expected.length <= 16 * 1024);
+      await assertPrivateSelectionRecordBytes(writer.directory, path, expected);
+      sanitizeSelectionIntent.call(
+        intent.roles,
+        JSON.parse(expected.toString("utf8")),
+        journal.tokens,
+      );
+      members.push({ name, sha256: sha256(expected), bytes: Uint8Array.from(expected) });
+    };
+    let staleFound = false;
+    for (const [index, row] of ordered.entries()) {
+      const saved: RetainedSelectionRevocationRow | undefined = retained.rows[index];
+      assert.ok(saved && saved.index === index);
+      if (row.state === "not-issued") {
+        assert.equal(saved.source, "not-issued");
+        rows.push({ index, state: "not-issued" });
+        continue;
+      }
+      assert.ok(saved.source !== "not-issued" && row.request);
+      assert.deepEqual(saved.request, row.request);
+      assert.deepEqual(saved.stored, {
+        byteLength: saved.bytes.length,
+        sha256: sha256(saved.bytes),
+      });
+      if (row.state === "retained-stale") {
+        assert.ok(
+          saved.source === "stale" && !staleFound && saved.bytes.equals(stale.capturedBytes),
+        );
+        assert.deepEqual(row.priorReceipt, stale.observation.response.body);
+        staleFound = true;
+        await readMember(
+          "revocations/stale-intent.json",
+          resolve(writer.directory, "stale-executor-revocation-intent.json"),
+          stale.intentBytes,
+        );
+        const member = "revocations/stale-response.json";
+        await readMember(
+          member,
+          resolve(
+            writer.directory,
+            "stale-executor-capture/revocation-observations/owned-revocations.json",
+          ),
+          saved.bytes,
+        );
+        rows.push({ index, state: "complete", member });
+      } else {
+        assert.ok(row.state === "ready" && saved.source === "cleanup");
+        const member = `revocations/cleanup-${index}.json`;
+        await readMember(
+          member,
+          resolve(
+            writer.directory,
+            "cleanup-revocation-capture",
+            String(index),
+            "revocation-observations/owned-revocations.json",
+          ),
+          saved.bytes,
+        );
+        rows.push({ index, state: "complete", member });
+      }
+    }
+    assert.ok(staleFound);
+    await checkIntent();
+    assert.ok(writer.retainedCleanupRevocations === retained && writer.staleRevocation === stale);
+    checkMemory();
+    return { lineage, ownershipSha256, intentSha256, rows, members };
+  } catch {
+    throw new Error("File-backed selection revocation archive projection refused");
+  }
 }
 
 type NativeSelectionExecutionObservation = {
