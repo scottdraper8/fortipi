@@ -51,27 +51,23 @@ function ownValue(value: unknown, key: PropertyKey): unknown {
     return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
-/**
- * Observe B before launch, or F before publication. Context (including each canonical target
- * digest), phase observations and account-bound reader must already be authenticated by the caller.
- * This single observation is not provider CAS or permission to start, replay or publish anything.
- */
-export async function matchesRecoveryFRollout(
+/** Bind the caller-authenticated B or F coordinates before issuing the fixed rollout read. */
+export function prepareRecoveryFRolloutRead(
   input: RecoveryFRolloutFenceInput,
-  provider: RolloutReader,
-): Promise<boolean> {
+  accountBindingSha256: string,
+) {
   const { context } = input;
   if (
     typeof context.candidateSha256 !== "string" ||
     !digest.test(context.candidateSha256) ||
     typeof context.accountBindingSha256 !== "string" ||
     !digest.test(context.accountBindingSha256) ||
-    provider.accountBindingSha256 !== context.accountBindingSha256 ||
+    accountBindingSha256 !== context.accountBindingSha256 ||
     typeof context.workerName !== "string" ||
     !/^[a-z0-9][a-z0-9-]{0,62}$/.test(context.workerName) ||
     !matchesObservation(input.observed.b, context, context.targets.b)
   )
-    return false;
+    return undefined;
 
   let expected = input.observed.b;
   if (input.phase === "f") {
@@ -83,25 +79,41 @@ export async function matchesRecoveryFRollout(
       new Set([a.workerVersionId, b.workerVersionId, f.workerVersionId]).size !== 3 ||
       new Set([a.deploymentId, b.deploymentId, f.deploymentId]).size !== 3
     )
-      return false;
+      return undefined;
     expected = f;
   } else if (input.phase !== "b") {
-    return false;
+    return undefined;
   }
 
   const { workerVersionId, deploymentId } = expected;
-  const result = await provider.read(`/workers/scripts/${context.workerName}/deployments`);
-  const active = projectUnwrappedUnsplitRollout(result);
-  const deployments = ownValue(result, "deployments");
-  if (
-    active?.workerVersionId !== workerVersionId ||
-    active.deploymentId !== deploymentId ||
-    !Array.isArray(deployments)
-  )
-    return false;
+  const path = `/workers/scripts/${context.workerName}/deployments` as const;
+  return Object.freeze({
+    path,
+    workerName: context.workerName,
+    workerVersionId,
+    matches(result: unknown) {
+      const active = projectUnwrappedUnsplitRollout(result);
+      const deployments = ownValue(result, "deployments");
+      if (
+        active?.workerVersionId !== workerVersionId ||
+        active.deploymentId !== deploymentId ||
+        !Array.isArray(deployments)
+      )
+        return false;
 
-  // History is allowed, but the current deployment must not occur twice.
-  for (let index = 1; index < deployments.length; index++)
-    if (ownValue(deployments[index], "id") === active.deploymentId) return false;
-  return true;
+      // History is allowed, but the current deployment must not occur twice.
+      for (let index = 1; index < deployments.length; index++)
+        if (ownValue(deployments[index], "id") === active.deploymentId) return false;
+      return true;
+    },
+  });
+}
+
+/** Observe B or F; this is not provider CAS or permission to start, replay or publish. */
+export async function matchesRecoveryFRollout(
+  input: RecoveryFRolloutFenceInput,
+  provider: RolloutReader,
+): Promise<boolean> {
+  const prepared = prepareRecoveryFRolloutRead(input, provider.accountBindingSha256);
+  return prepared ? prepared.matches(await provider.read(prepared.path)) : false;
 }
