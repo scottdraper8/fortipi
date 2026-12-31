@@ -1845,7 +1845,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
           ]
         : [],
     );
-    assert.ok(credentials.length >= 3);
+    assert.equal(credentials.length, fault === "not-issued-with-receipt" ? 2 : 3);
     const otherRequest = {
       index: 0,
       operationId: "revokeExecutor",
