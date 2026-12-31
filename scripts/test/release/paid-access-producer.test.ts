@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
-import { bindPaidAccessToTarget, verifyPaidAccessProducer } from "../../paid-access-producer.ts";
+import {
+  authenticateCurrentPaidAdmission,
+  bindPaidAccessToTarget,
+  verifyPaidAccessProducer,
+} from "../../paid-access-producer.ts";
 import { canonicalJson, githubRequest, object, sha256 } from "../../verify-release-gates.ts";
 import {
   candidate,
@@ -317,6 +321,14 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     bind(target: unknown) {
       return bindPaidAccessToTarget(input, target, approvedWorkflowSha256, request, () => clock);
     },
+    admit(targetJson: unknown, dispatchJson: unknown, workflowDigest = approvedWorkflowSha256) {
+      return authenticateCurrentPaidAdmission(
+        { ...input, targetJson, dispatchJson },
+        workflowDigest,
+        request,
+        () => clock,
+      );
+    },
   };
 }
 
@@ -370,6 +382,171 @@ async function reviewedTarget(backend: "cloud-js" | "linux" | "free") {
     }),
   };
 }
+
+const dispatch = {
+  purpose: "deployment",
+  repository: "scottdraper8/fortipi",
+  repositoryId,
+  ref: "refs/heads/main",
+  sourceCommit: original.sourceCommit,
+  workflowCommit: original.sourceCommit,
+  event: "workflow_dispatch",
+  workflowRef: `scottdraper8/fortipi/${paidWorkflowPath}@refs/heads/main`,
+  job: "admit-paid",
+  runId: producer.runId,
+  runAttempt: producer.runAttempt,
+};
+
+function runningAdmission(f: ReturnType<typeof fixture>, queueWriter = false) {
+  f.patch(runPath, { status: "in_progress", conclusion: null });
+  f.patch(attemptPath, { status: "in_progress", conclusion: null });
+  const admission = { ...f.admission, status: "in_progress", conclusion: null, completed_at: null };
+  const writer = {
+    ...f.writer,
+    status: "queued",
+    conclusion: null,
+    started_at: null,
+    completed_at: null,
+  };
+  const jobs = queueWriter ? [admission, writer] : [admission];
+  f.routes.set(jobsPath, { total_count: jobs.length, jobs });
+  return { admission, writer };
+}
+
+test("current admission binds the exact candidate ZIP and in-progress uncredentialed job", async (t) => {
+  for (const queueWriter of [false, true]) {
+    const f = fixture(t);
+    runningAdmission(f, queueWriter);
+    const target = encode(await reviewedTarget(queueWriter ? "linux" : "cloud-js")).toString(
+      "utf8",
+    );
+    const observed = await f.admit(target, encode(dispatch).toString("utf8"));
+    assert.deepEqual(observed, {
+      candidateSha256: f.input.candidateSha256,
+      sourceCommit: original.sourceCommit,
+      scope: original.scope,
+      producer,
+      admissionJobId: 91,
+      targetSha256: sha256(Buffer.from(target)),
+      accountBindingSha256,
+      candidateExpiresAt: Date.parse(at(172_800)),
+    });
+    assert.deepEqual(
+      f.requests.filter((path) => path.endsWith("/zip")),
+      [candidateZip],
+    );
+    assert.ok(f.requests.indexOf(contentPath) < f.requests.indexOf(jobsPath));
+    assert.ok(f.requests.indexOf(jobsPath) < f.requests.indexOf(candidateZip));
+    assert.ok(f.requests.lastIndexOf(jobsPath) > f.requests.indexOf(candidateZip));
+    assert.equal(f.requests.filter((path) => path === mainPath).length, 2);
+    f.archives(0);
+  }
+});
+
+test("dispatch and paid slot validation occur before any authority read", async (t) => {
+  const f = fixture(t);
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const change of [
+    { purpose: "publication" },
+    { repositoryId: 1 },
+    { sourceCommit: "f".repeat(40) },
+    { ref: "refs/heads/alternate" },
+    { workflowCommit: "e".repeat(40) },
+    { workflowRef: `${repo}/${paidWorkflowPath}@refs/heads/main` },
+    { event: "push" },
+    { job: "cloudflare-paid" },
+    { runId: 0 },
+    { runAttempt: "2" },
+    { extra: true },
+  ]) {
+    await assert.rejects(f.admit(target, encode({ ...dispatch, ...change }).toString("utf8")));
+    assert.deepEqual(f.requests, []);
+  }
+  await assert.rejects(
+    f.admit(
+      encode(await reviewedTarget("free")).toString("utf8"),
+      encode(dispatch).toString("utf8"),
+    ),
+    /paid target/,
+  );
+  assert.deepEqual(f.requests, []);
+});
+
+test("wrong current workflow or job and premature writer never open the candidate ZIP", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const fault of [
+    "workflow digest",
+    "superseded",
+    "alias",
+    "completed admission",
+    "active writer",
+    "duplicate job",
+    "future start",
+  ] as const) {
+    const f = fixture(t);
+    const { admission, writer } = runningAdmission(f);
+    let workflowDigest = approvedWorkflowSha256;
+    switch (fault) {
+      case "workflow digest":
+        workflowDigest = "f".repeat(64);
+        break;
+      case "superseded":
+        f.patch(attemptPath, { run_attempt: 1 });
+        break;
+      case "alias":
+        f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...admission, name: "alias" }] });
+        break;
+      case "completed admission":
+        f.routes.set(jobsPath, { total_count: 1, jobs: [f.admission] });
+        break;
+      case "active writer":
+        f.routes.set(jobsPath, {
+          total_count: 2,
+          jobs: [admission, { ...writer, status: "in_progress" }],
+        });
+        break;
+      case "duplicate job":
+        f.routes.set(jobsPath, {
+          total_count: 2,
+          jobs: [admission, { ...writer, id: admission.id }],
+        });
+        break;
+      case "future start":
+        f.routes.set(jobsPath, {
+          total_count: 1,
+          jobs: [{ ...admission, started_at: restTime(1) }],
+        });
+        break;
+    }
+    await assert.rejects(f.admit(target, encode(dispatch).toString("utf8"), workflowDigest));
+    assert.ok(f.requests.length > 0);
+    assert.equal(f.requests.includes(candidateZip), false);
+    f.archives(0);
+  }
+});
+
+test("candidate bytes cannot authorize a changed admission or expire during the recheck", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const fault of ["job", "branch", "expiry"] as const) {
+    const f = fixture(t);
+    const { admission } = runningAdmission(f);
+    if (fault === "expiry") f.patch(candidateDetail, { expires_at: restTime(1) });
+    f.onCandidateZip(() => {
+      if (fault === "job")
+        f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...admission, id: admission.id + 7 }] });
+      if (fault === "branch") f.routes.set(mainPath, { object: { sha: "e".repeat(40) } });
+      if (fault === "expiry") f.setClock(1);
+    });
+    const message = {
+      job: /Current paid admission job changed/,
+      branch: /Main advanced beyond candidate/,
+      expiry: /Expired candidate artifact/,
+    }[fault];
+    await assert.rejects(f.admit(target, encode(dispatch).toString("utf8")), message);
+    assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
+    f.archives(0);
+  }
+});
 
 test("paid access returns the same validated target bytes for each backend", async (t) => {
   for (const backend of ["cloud-js", "linux"] as const) {

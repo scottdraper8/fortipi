@@ -29,12 +29,36 @@ const maximumArchiveBytes = 2 * 8192 + 65_536;
 const maximumWorkflowBytes = 65_536;
 const maximumTargetBytes = 65_536;
 
-interface PaidProducerInput {
+interface PaidCandidateInput {
   candidate: unknown;
   candidateSha256: string;
   candidateArtifact: ArtifactReference;
+}
+
+interface PaidProducerInput extends PaidCandidateInput {
   paidArtifact: ArtifactReference;
   gateSha256: string;
+}
+
+interface PaidAdmissionInput extends PaidCandidateInput {
+  targetJson: unknown;
+  dispatchJson: unknown;
+}
+
+function paidCandidate(input: PaidCandidateInput) {
+  const { candidate, candidateArtifact, candidateSha256 } = input;
+  assertCandidate(candidate);
+  assert.equal(
+    sha256(`${canonicalJson(candidate)}\n`),
+    digest(candidateSha256),
+    "Candidate metadata digest differs",
+  );
+  assert.equal(
+    candidateArtifact.candidateSha256,
+    candidateSha256,
+    "Candidate archive reference differs",
+  );
+  return { candidate, candidateArtifact, candidateSha256 };
 }
 
 function monotonicClock(clock: () => number) {
@@ -70,7 +94,7 @@ type Window = ReturnType<typeof window>;
 const contains = ({ start, end }: Window, first: number, last = first) =>
   start <= first && last <= end;
 
-function successfulRun(value: unknown, producer: Producer, sourceCommit: string): Window {
+function paidRun(value: unknown, producer: Producer, sourceCommit: string) {
   const run = object(value);
   assert.equal(run.id, producer.runId, "Paid run identity differs");
   assert.equal(run.run_attempt, producer.runAttempt, "Superseded paid attempt");
@@ -86,6 +110,11 @@ function successfulRun(value: unknown, producer: Producer, sourceCommit: string)
     ),
     "Paid run workflow path differs",
   );
+  return run;
+}
+
+function successfulRun(value: unknown, producer: Producer, sourceCommit: string): Window {
+  const run = paidRun(value, producer, sourceCommit);
   assert.ok(run.status === "completed" && run.conclusion === "success", "Paid run not successful");
   return window(run.run_started_at, run.updated_at);
 }
@@ -113,15 +142,23 @@ function paidJob(
 ) {
   const [job, duplicate] = jobs.filter((row) => row.name === name);
   assert.ok(job && !duplicate, `Expected one ${name} job`);
+  assertPaidJobIdentity(job, producer, sourceCommit);
+  assert.ok(job.status === "completed" && job.conclusion === "success", `${name} not successful`);
+  const interval = window(job.started_at, job.completed_at);
+  assert.ok(contains(attempt, interval.start, interval.end), `${name} outside attempt window`);
+  return { id: integer(job.id), ...interval };
+}
+
+function assertPaidJobIdentity(
+  job: Record<string, unknown>,
+  producer: Producer,
+  sourceCommit: string,
+) {
   assert.equal(job.run_id, producer.runId, "Paid job run differs");
   assert.equal(job.head_sha, sourceCommit, "Paid job head differs");
   assert.equal(job.head_branch, "main", "Paid job branch differs");
   if (Object.hasOwn(job, "run_attempt"))
     assert.equal(job.run_attempt, producer.runAttempt, "Paid job attempt differs");
-  assert.ok(job.status === "completed" && job.conclusion === "success", `${name} not successful`);
-  const interval = window(job.started_at, job.completed_at);
-  assert.ok(contains(attempt, interval.start, interval.end), `${name} outside attempt window`);
-  return { id: integer(job.id), ...interval };
 }
 
 async function listedArchive(request: BoundedGitHubRequest, path: string, ref: ArtifactReference) {
@@ -184,6 +221,35 @@ function archiveMetadata(row: Record<string, unknown>, ref: ArtifactReference, w
   return { size, createdAt, creationUpperBound, expiresAt };
 }
 
+async function readPinnedPaidWorkflow(
+  sourceCommit: string,
+  workflowSha256: string,
+  request: BoundedGitHubRequest,
+) {
+  const workflow = object(await request(`${base}/actions/workflows/${workflowFile}`));
+  assert.equal(workflow.path, workflowPath, "Paid workflow path differs");
+  assert.equal(workflow.state, "active", "Paid workflow not active");
+  const workflowId = integer(workflow.id);
+  const content = object(await request(`${base}/contents/${workflowPath}?ref=${sourceCommit}`));
+  assert.equal(content.type, "file", "Paid workflow content is not a file");
+  assert.equal(content.path, workflowPath, "Paid workflow content path differs");
+  assert.equal(content.encoding, "base64");
+  assert.ok(
+    typeof content.content === "string" && content.content.length <= 2 * maximumWorkflowBytes,
+    "Paid workflow content bound",
+  );
+  const encoded = content.content.replaceAll("\n", "");
+  const bytes = Buffer.from(encoded, "base64");
+  assert.ok(
+    bytes.length > 0 &&
+      bytes.length <= maximumWorkflowBytes &&
+      bytes.toString("base64") === encoded,
+    "Invalid paid workflow bytes",
+  );
+  assert.equal(sha256(bytes), workflowSha256, "Paid workflow source digest differs");
+  return { workflowPath, workflowSha256, workflowId };
+}
+
 /**
  * Observe original paid producer evidence, not permission to run paid validation.
  * The caller must independently review and pin the exact workflow bytes and protected
@@ -199,20 +265,10 @@ async function authenticatePaidAccessProducer(
   clock: () => number,
 ) {
   const sampleClock = monotonicClock(clock);
-  const { candidate, candidateArtifact, paidArtifact, candidateSha256, gateSha256 } =
-    structuredClone(input);
-  assertCandidate(candidate);
+  const original = structuredClone(input);
+  const { candidate, candidateArtifact, candidateSha256 } = paidCandidate(original);
+  const { paidArtifact, gateSha256 } = original;
   const { sourceCommit, scope } = candidate;
-  assert.equal(
-    sha256(`${canonicalJson(candidate)}\n`),
-    digest(candidateSha256),
-    "Candidate metadata digest differs",
-  );
-  assert.equal(
-    candidateArtifact.candidateSha256,
-    candidateSha256,
-    "Candidate archive reference differs",
-  );
   assert.equal(
     paidArtifact.candidateSha256,
     candidateSha256,
@@ -239,33 +295,8 @@ async function authenticatePaidAccessProducer(
     request,
     sampleClock(),
   );
-  const workflow = object(await request(`${base}/actions/workflows/${workflowFile}`));
-  assert.equal(workflow.path, workflowPath, "Paid workflow path differs");
-  assert.equal(workflow.state, "active", "Paid workflow not active");
-  const producer: Producer = {
-    workflowPath,
-    workflowSha256,
-    workflowId: integer(workflow.id),
-    runId,
-    runAttempt,
-  };
-  const content = object(await request(`${base}/contents/${workflowPath}?ref=${sourceCommit}`));
-  assert.equal(content.type, "file", "Paid workflow content is not a file");
-  assert.equal(content.path, workflowPath, "Paid workflow content path differs");
-  assert.equal(content.encoding, "base64");
-  assert.ok(
-    typeof content.content === "string" && content.content.length <= 2 * maximumWorkflowBytes,
-    "Paid workflow content bound",
-  );
-  const encoded = content.content.replaceAll("\n", "");
-  const bytes = Buffer.from(encoded, "base64");
-  assert.ok(
-    bytes.length > 0 &&
-      bytes.length <= maximumWorkflowBytes &&
-      bytes.toString("base64") === encoded,
-    "Invalid paid workflow bytes",
-  );
-  assert.equal(sha256(bytes), workflowSha256, "Paid workflow source digest differs");
+  const workflow = await readPinnedPaidWorkflow(sourceCommit, workflowSha256, request);
+  const producer: Producer = { ...workflow, runId, runAttempt };
 
   const runPath = `${base}/actions/runs/${runId}`;
   const attemptPath = `${runPath}/attempts/${runAttempt}`;
@@ -337,14 +368,7 @@ export async function verifyPaidAccessProducer(
     .proof;
 }
 
-/** Bind checked read access to this target for same-process use, not deployment authority. */
-export async function bindPaidAccessToTarget(
-  input: PaidProducerInput,
-  targetJson: unknown,
-  approvedWorkflowSha256: string,
-  request: BoundedGitHubRequest,
-  clock: () => number = Date.now,
-) {
+function paidTarget(targetJson: unknown) {
   assert.ok(
     typeof targetJson === "string" &&
       targetJson.length <= maximumTargetBytes &&
@@ -355,7 +379,141 @@ export async function bindPaidAccessToTarget(
   assertTarget(expected);
   assert.ok(`${canonicalJson(expected)}\n` === targetJson, "Paid target JSON is not canonical");
   assert.equal(expected.slot, "paid-validation", "Original paid access requires a paid target");
-  const targetSha256 = sha256(targetJson);
+  return { target: expected, targetSha256: sha256(targetJson) };
+}
+
+function paidAdmissionDispatch(dispatchJson: unknown, sourceCommit: string) {
+  assert.ok(
+    typeof dispatchJson === "string" &&
+      dispatchJson.length <= 4096 &&
+      Buffer.byteLength(dispatchJson) <= 4096,
+    "Invalid paid dispatch input",
+  );
+  const dispatch = object(JSON.parse(dispatchJson));
+  const { runId, runAttempt } = dispatch;
+  const expected = {
+    purpose: "deployment",
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    ref: "refs/heads/main",
+    sourceCommit,
+    event: "workflow_dispatch",
+    workflowRef: `${REPOSITORY}/${workflowPath}@refs/heads/main`,
+    workflowCommit: sourceCommit,
+    job: "admit-paid",
+    runId: integer(runId),
+    runAttempt: integer(runAttempt),
+  };
+  assert.ok(dispatchJson === `${canonicalJson(expected)}\n`, "Paid dispatch identity differs");
+  return expected;
+}
+
+async function readPaidAdmissionJob(
+  producer: Producer,
+  sourceCommit: string,
+  request: BoundedGitHubRequest,
+  clock: () => number,
+) {
+  const runPath = `${base}/actions/runs/${producer.runId}`;
+  const attemptPath = `${runPath}/attempts/${producer.runAttempt}`;
+  const run = paidRun(await request(runPath), producer, sourceCommit);
+  const attempt = paidRun(await request(attemptPath), producer, sourceCommit);
+  for (const row of [run, attempt])
+    assert.ok(
+      row.status === "in_progress" && row.conclusion === null,
+      "Paid admission attempt is not executing",
+    );
+  const runStart = time(run.run_started_at);
+  const attemptStart = time(attempt.run_started_at);
+  assert.ok(runStart <= attemptStart, "Paid admission attempt precedes its run");
+  const list = object(await request(`${attemptPath}/jobs?per_page=${pageSize}&page=1`));
+  assert.ok(
+    (list.total_count === 1 || list.total_count === 2) &&
+      Array.isArray(list.jobs) &&
+      list.jobs.length === list.total_count,
+    "Invalid paid admission job listing",
+  );
+  const jobs = list.jobs.map(object);
+  const [admission, duplicate] = jobs.filter(({ name }) => name === "admit-paid");
+  assert.ok(admission && !duplicate, "Expected exactly one current paid admission job");
+  assertPaidJobIdentity(admission, producer, sourceCommit);
+  const jobId = integer(admission.id);
+  assert.ok(
+    admission.status === "in_progress" &&
+      admission.conclusion === null &&
+      admission.completed_at === null,
+    "Paid admission job is not executing",
+  );
+  const startedAt = time(admission.started_at);
+  assert.ok(
+    attemptStart <= startedAt && startedAt <= clock(),
+    "Paid admission job outside attempt window",
+  );
+  for (const other of jobs.filter((row) => row !== admission)) {
+    assertPaidJobIdentity(other, producer, sourceCommit);
+    assert.ok(
+      integer(other.id) !== jobId &&
+        other.name === "cloudflare-paid" &&
+        (other.status === "queued" || other.status === "pending" || other.status === "waiting") &&
+        other.conclusion === null &&
+        other.completed_at === null,
+      "Paid writer must not execute ahead of admission",
+    );
+  }
+  return { jobId, startedAt, attemptStart, runStart };
+}
+
+/** Current read-only admission, not writer permission or a completed producer proof. */
+export async function authenticateCurrentPaidAdmission(
+  input: PaidAdmissionInput,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  const original = structuredClone(input);
+  const { candidate, candidateArtifact, candidateSha256 } = paidCandidate(original);
+  const { sourceCommit, scope } = candidate;
+  const { runId, runAttempt } = paidAdmissionDispatch(original.dispatchJson, sourceCommit);
+  const { target, targetSha256 } = paidTarget(original.targetJson);
+  const workflowSha256 = digest(approvedWorkflowSha256);
+  const sampleClock = monotonicClock(clock);
+  await trustedMain(candidate, request);
+  const workflow = await readPinnedPaidWorkflow(sourceCommit, workflowSha256, request);
+  const producer: Producer = { ...workflow, runId, runAttempt };
+  const admission = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
+  const expiresAt = await verifyProducer(
+    candidate,
+    "candidate",
+    candidate.producer,
+    candidateArtifact,
+    request,
+    sampleClock(),
+  );
+  await trustedMain(candidate, request);
+  const latest = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
+  assert.deepEqual(latest, admission, "Current paid admission job changed");
+  assert.ok(expiresAt > sampleClock(), "Expired candidate artifact");
+  return {
+    candidateSha256,
+    sourceCommit,
+    scope,
+    producer,
+    admissionJobId: admission.jobId,
+    targetSha256,
+    accountBindingSha256: target.accountBindingSha256,
+    candidateExpiresAt: expiresAt,
+  };
+}
+
+/** Bind checked read access to this target for same-process use, not deployment authority. */
+export async function bindPaidAccessToTarget(
+  input: PaidProducerInput,
+  targetJson: unknown,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  const { target: expected, targetSha256 } = paidTarget(targetJson);
   const { proof, candidateExpiresAt, sampleClock } = await authenticatePaidAccessProducer(
     input,
     approvedWorkflowSha256,
