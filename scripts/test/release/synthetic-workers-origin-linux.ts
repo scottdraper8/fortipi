@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
-import { readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { chown, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, get } from "node:https";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { fixtureTLS, syntheticWorkersHostname } from "../../../tests/clients/fixture-tls.ts";
+import {
+  type FixtureTLS,
+  fixtureTLS,
+  syntheticWorkersHostname,
+} from "../../../tests/clients/fixture-tls.ts";
 
 const execute = promisify(execFile);
 const tools = { ip: "/usr/sbin/ip", mount: "/usr/bin/mount", sudo: "/usr/bin/sudo" } as const;
@@ -17,6 +21,7 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const script = fileURLToPath(import.meta.url);
 const network = "/proc/self/ns/net";
 const mounts = "/proc/self/ns/mnt";
+const captureTest = "owned stale executor capture uses the isolated Workers HTTPS origin";
 
 async function run(tool: keyof typeof tools, args: string[]) {
   return (await execute(tools[tool], args, { timeout: 60_000, maxBuffer: 32_768 })).stdout;
@@ -43,7 +48,16 @@ async function verifyNamespaceAncestor(pid: string) {
     if (String(current) === pid) {
       assert.notEqual(await readlink(network), await readlink(`/proc/${pid}/ns/net`));
       assert.notEqual(await readlink(mounts), await readlink(`/proc/${pid}/ns/mnt`));
-      return;
+      const status = await readFile(`/proc/${pid}/status`, "utf8");
+      const owner = (field: "Uid" | "Gid") => {
+        const value = new RegExp(
+          `^${field}:\\s+([1-9]\\d{0,8})[ \\t]+\\1[ \\t]+\\1[ \\t]+\\1$`,
+          "m",
+        ).exec(status)?.[1];
+        assert.ok(value);
+        return Number(value);
+      };
+      return { uid: owner("Uid"), gid: owner("Gid") };
     }
     const status = await readFile(`/proc/${current}/status`, "utf8");
     const parent = /^PPid:\s+(\d+)$/m.exec(status)?.[1];
@@ -53,10 +67,53 @@ async function verifyNamespaceAncestor(pid: string) {
   throw new Error("Synthetic namespace controller not present");
 }
 
+async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }) {
+  await execute("/usr/sbin/sysctl", ["-w", "net.ipv4.ip_unprivileged_port_start=443"], {
+    timeout: 5000,
+  });
+  for (const path of [tls.directory, tls.ca, tls.cert, tls.key])
+    await chown(path, owner.uid, owner.gid);
+  const test = fileURLToPath(
+    new URL("./selection-cleanup-intent-readback.test.ts", import.meta.url),
+  );
+  const capture = await execute(
+    "/usr/bin/setpriv",
+    [
+      "--reuid",
+      String(owner.uid),
+      "--regid",
+      String(owner.gid),
+      "--clear-groups",
+      "--no-new-privs",
+      process.execPath,
+      "--test",
+      "--test-reporter=tap",
+      `--test-name-pattern=^${captureTest}$`,
+      test,
+    ],
+    {
+      cwd: repo,
+      timeout: 30_000,
+      maxBuffer: 32_768,
+      env: {
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        LC_ALL: "C",
+        HOME: tls.directory,
+        NODE_EXTRA_CA_CERTS: tls.ca,
+        FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT: tls.directory,
+      },
+    },
+  );
+  assert.match(capture.stdout, new RegExp(`^ok 1 - ${captureTest}$`, "m"));
+  assert.match(capture.stdout, /^# pass 1$/m);
+  assert.match(capture.stdout, /^# skipped 0$/m);
+  assert.equal(capture.stderr, "");
+}
+
 async function proveInNamespace(controller: string) {
   assert.equal(process.platform, "linux");
   assert.equal(process.getuid?.(), 0);
-  await verifyNamespaceAncestor(controller);
+  const owner = await verifyNamespaceAncestor(controller);
   await proveOnlyLoopback();
   await run("mount", ["--make-rprivate", "/"]);
   await run("ip", ["link", "set", "dev", "lo", "up"]);
@@ -131,6 +188,8 @@ async function proveInNamespace(controller: string) {
         server.closeAllConnections();
         await closed;
       }
+      await proveCapture(tls, owner);
+      await proveOnlyLoopback();
     } finally {
       await execute("/usr/bin/umount", ["/etc/hosts"], { timeout: 5_000, maxBuffer: 32_768 });
     }
@@ -138,7 +197,7 @@ async function proveInNamespace(controller: string) {
     await rm(tls.directory, { recursive: true, force: true });
   }
   process.stdout.write(
-    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1 })}\n`,
+    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, ownedStaleCaptureControls: 5 })}\n`,
   );
 }
 
@@ -151,10 +210,11 @@ async function main() {
   }
   assert.equal(process.platform, "linux");
   assert.equal(process.versions.node, "26.15.1");
+  assert.ok((process.getuid?.() ?? 0) > 0 && (process.getgid?.() ?? 0) > 0);
   assert.equal(process.argv.length, 2);
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_REPOSITORY, "scottdraper8/fortipi");
-  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-synthetic-https");
+  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-owned-stale");
   assert.equal(process.env.GITHUB_JOB, "synthetic-origin");
   assert.equal(`${await realpath(process.cwd())}/`, repo);
   for (const key of [
@@ -184,6 +244,7 @@ async function main() {
   const value = JSON.parse(result);
   assert.equal(value.outcome, "pass");
   assert.equal(value.requests, 1);
+  assert.equal(value.ownedStaleCaptureControls, 5);
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 

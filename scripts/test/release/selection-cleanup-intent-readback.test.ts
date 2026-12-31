@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { once } from "node:events";
 import {
   chmod,
   link,
@@ -13,14 +15,18 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { TLSSocket } from "node:tls";
+import { syntheticWorkersHostname } from "../../../tests/clients/fixture-tls.ts";
 import { emptySelectionScope } from "../../../tests/clients/live-selection-tools.ts";
 import { RoleContext } from "../../../tests/clients/roles.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
   assertSelectionOwnership,
+  captureFileSelectionStaleExecutor,
   createSelectionOwnership,
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
@@ -50,7 +56,7 @@ const bIntentAt = "2026-12-28T12:00:20.000Z";
 const bObservedAt = "2026-12-28T12:00:30.000Z";
 const createdAt = "2026-12-28T12:01:00.000Z";
 
-async function snapshot() {
+async function snapshot(origin?: string) {
   const operator = JSON.parse(
     await readFile(
       new URL(
@@ -60,6 +66,7 @@ async function snapshot() {
       "utf8",
     ),
   );
+  if (origin) operator.deployment.origin = origin;
   operator.runtime.routing = { kind: "prefer-local", targetIds: [] };
   const c = candidate();
   const owned = createSelectionOwnership(
@@ -265,13 +272,16 @@ function addCleanupCoordinates(
   });
 }
 
-async function fixture(t: TestContext) {
-  const scratch = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-selection-readback-"));
+async function fixture(t: TestContext, isolated?: { scratch: string; origin: string }) {
+  const scratch =
+    isolated?.scratch ??
+    (await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-selection-readback-")));
+  if (isolated) await mkdir(scratch, { mode: 0o700 });
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const directory = resolve(scratch, "journal");
   await mkdir(directory, { mode: 0o700 });
   const path = resolve(directory, "ownership/selection-ownership.json");
-  const { owned, deployment, peer } = await snapshot();
+  const { owned, deployment, peer } = await snapshot(isolated?.origin);
   return { scratch, directory, path, owned, deployment, peer };
 }
 
@@ -406,9 +416,10 @@ test("a failed original ownership write after custody sync remains ambiguous and
 });
 
 const staleIntentRefusal = { message: "File-backed stale executor intent refused" };
+const staleFixtureAdmin = "synthetic-selection-stale-proof-value";
 
-async function staleWriterFixture(t: TestContext) {
-  const base = await fixture(t);
+async function staleWriterFixture(t: TestContext, isolated?: { scratch: string; origin: string }) {
+  const base = await fixture(t, isolated);
   const { directory, owned } = base;
   addCleanupCoordinates(owned, "stale-executor");
   const { body } = owned;
@@ -419,10 +430,7 @@ async function staleWriterFixture(t: TestContext) {
   body.setupStep = "executor-intervention";
   delete body.cleanupIntentAt;
   assert.ok(body.issuanceDeployment);
-  const roles = new RoleContext(
-    body.issuanceDeployment.origin,
-    "synthetic-selection-stale-proof-value",
-  );
+  const roles = new RoleContext(body.issuanceDeployment.origin, staleFixtureAdmin);
   const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
   await journal.save();
   const revocation = body.executorRevocations[1];
@@ -528,6 +536,187 @@ test(
     }
   },
 );
+
+test("owned stale executor capture uses the isolated Workers HTTPS origin", {
+  skip:
+    !process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT &&
+    "requires the dedicated synthetic Linux namespace",
+}, async (t) => {
+  assert.equal(process.platform, "linux");
+  const uid = process.getuid?.();
+  assert.ok(uid !== undefined && uid > 0);
+  const root = process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT;
+  assert.ok(root && root.startsWith(`${await realpath(tmpdir())}/fortipi-evidence-tls-`));
+  assert.equal(root, await realpath(root));
+  const stat = await lstat(root);
+  assert.equal(stat.uid, uid);
+  assert.equal(stat.mode & 0o7777, 0o700);
+  assert.deepEqual(await lookup(syntheticWorkersHostname, { all: true }), [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  const origin = `https://${syntheticWorkersHostname}`;
+  for (const name of [
+    "capture-success",
+    "capture-ambiguous",
+    "capture-occupied",
+    "capture-wrong",
+    "capture-unsaved",
+  ] as const) {
+    const { directory, journal, roles, owned, path, marker, revocation } = await staleWriterFixture(
+      t,
+      { scratch: resolve(root, name), origin },
+    );
+    const capturePath = resolve(
+      directory,
+      "stale-executor-capture/revocation-observations/owned-revocations.json",
+    );
+    const before = await readFile(path);
+    const receipt = {
+      operationId: `server-operation-${name}`,
+      revocationId: `server-revocation-${name}`,
+    };
+    const requestBody = {
+      requestId: revocation.requestId,
+      expectedGeneration: revocation.target.generation,
+    };
+    const requestPath = `/v1/admin/executors/${encodeURIComponent(revocation.target.executorId)}/revoke`;
+    const expectedRequests = {
+      "capture-success": 2,
+      "capture-ambiguous": 1,
+      "capture-occupied": 2,
+      "capture-wrong": 0,
+      "capture-unsaved": 0,
+    }[name];
+    let arrivals = 0;
+    let invalid = false;
+    const server = createServer(
+      {
+        key: await readFile(resolve(root, "leaf.key")),
+        cert: await readFile(resolve(root, "leaf.pem")),
+      },
+      async (request, response) => {
+        arrivals++;
+        try {
+          assert.ok(arrivals <= expectedRequests);
+          assert.equal((request.socket as TLSSocket).servername, syntheticWorkersHostname);
+          assert.equal(request.headers.host, syntheticWorkersHostname);
+          assert.equal(request.headers.authorization, `Bearer ${staleFixtureAdmin}`);
+          assert.equal(request.method, "POST");
+          assert.equal(request.url, requestPath);
+          const parts: Buffer[] = [];
+          let size = 0;
+          for await (const part of request) {
+            const bytes = Buffer.from(part);
+            size += bytes.length;
+            assert.ok(size <= 1024);
+            parts.push(bytes);
+          }
+          assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()), requestBody);
+          assert.deepEqual(await readFile(path), before);
+          const markerStat = await lstat(marker);
+          assert.ok(markerStat.isFile());
+          assert.equal(markerStat.mode & 0o7777, 0o600);
+          assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), {
+            schemaVersion: 1,
+            ownershipSha256: sha256(before),
+            request: {
+              operationId: "revokeExecutor",
+              path: { id: revocation.target.executorId },
+              query: {},
+              body: requestBody,
+            },
+          });
+          if (name === "capture-ambiguous") {
+            response.destroy();
+            return;
+          }
+          if (name === "capture-occupied" && arrivals === 2)
+            await mkdir(dirname(capturePath), { mode: 0o700 });
+          const state = arrivals === 1 ? "pending" : "complete";
+          response.writeHead(state === "pending" ? 202 : 200, {
+            "Content-Type": "application/json",
+          });
+          response.end(
+            JSON.stringify({
+              ...receipt,
+              state,
+              pendingRecipients:
+                state === "pending" ? [{ kind: "agent", id: "synthetic-recipient" }] : [],
+            }),
+          );
+        } catch {
+          invalid = true;
+          response.destroy();
+        }
+      },
+    );
+    server.listen(443, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      if (name === "capture-success") {
+        const captured = await captureFileSelectionStaleExecutor(journal, revocation.target);
+        assert.equal(captured.record.observationCount, 2);
+        assert.equal(captured.record.response.status, 200);
+        assert.deepEqual(captured.record.response.body, {
+          ...receipt,
+          state: "complete",
+          pendingRecipients: [],
+        });
+        assert.equal(captured.record.request.body.requestId, revocation.requestId);
+        assert.equal(captured.record.request.path.id, revocation.target.executorId);
+        assert.equal(captured.record.ownershipSha256, sha256(before));
+        assert.equal(captured.record.intentSha256, sha256(await readFile(marker)));
+        const capturedBytes = await readFile(capturePath);
+        assert.equal(capturedBytes.toString(), `${canonicalJson(captured.record)}\n`);
+        assert.equal(captured.stored.sha256, sha256(capturedBytes));
+        await assert.rejects(
+          captureFileSelectionStaleExecutor(journal, revocation.target),
+          staleIntentRefusal,
+        );
+      } else {
+        const target =
+          name === "capture-wrong"
+            ? { ...revocation.target, generation: revocation.target.generation + 1 }
+            : revocation.target;
+        const current =
+          name === "capture-unsaved"
+            ? fileSelectionJournal(directory, structuredClone(owned), roles, "unused-fixture")
+            : journal;
+        await assert.rejects(
+          captureFileSelectionStaleExecutor(current, target),
+          staleIntentRefusal,
+        );
+        await assert.rejects(lstat(capturePath), { code: "ENOENT" });
+        if (name === "capture-ambiguous" || name === "capture-occupied") {
+          const repeated = fileSelectionJournal(
+            directory,
+            structuredClone(owned),
+            roles,
+            "unused-fixture",
+          );
+          await assert.rejects(
+            captureFileSelectionStaleExecutor(journal, revocation.target),
+            staleIntentRefusal,
+          );
+          assert.deepEqual(await readFile(path), before);
+          await repeated.save();
+          await assert.rejects(
+            captureFileSelectionStaleExecutor(repeated, revocation.target),
+            staleIntentRefusal,
+          );
+        }
+      }
+      assert.equal(revocation.receipt, undefined);
+      assert.equal(arrivals, expectedRequests);
+      assert.equal(invalid, false);
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  }
+});
 
 test(
   "reads exact saveJson bytes without changing the input, ownership file or journal members",

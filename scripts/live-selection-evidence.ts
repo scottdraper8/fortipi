@@ -118,6 +118,7 @@ import {
   type SelectionWorkspaceLedger,
   stableReleaseAgentRequestId,
 } from "./release-resource-identities.ts";
+import { storeSelectionRevocationCapture } from "./selection-revocation-capture-storage.ts";
 import {
   type ArtifactReference,
   assertDeployment,
@@ -2769,6 +2770,10 @@ type FileSelectionWriter = {
 };
 const fileSelectionWriters = new WeakMap<SelectionJournal, FileSelectionWriter>();
 const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
+const reserveSelectionRevocation = RoleContext.prototype.reserveRevocationCollector;
+const observeSelectionRevocation = RoleContext.prototype.callObservedRevocation;
+const readSelectionRevocation = RoleContext.prototype.readRevocationObservation;
+const completeSelectionRevocation = RoleContext.prototype.readRevocationCollector;
 
 /** Sync original custody and ownership with the real file writer, then verify exact readback.
  * This does not grant permission to send or attest the archive or cloud identity. */
@@ -2822,6 +2827,24 @@ export async function persistFileSelectionStaleExecutorIntent(
   journal: SelectionJournal,
   selected: NativeTarget,
 ): Promise<OperationRequest<"revokeExecutor">> {
+  return (await runFileSelectionStaleExecutorIntent(journal, selected, false)).request;
+}
+
+/** Capture the original owned stale-executor intervention; not archive or rollout authority. */
+export async function captureFileSelectionStaleExecutor(
+  journal: SelectionJournal,
+  selected: NativeTarget,
+) {
+  const { capture } = await runFileSelectionStaleExecutorIntent(journal, selected, true);
+  assert.ok(capture);
+  return capture;
+}
+
+async function runFileSelectionStaleExecutorIntent(
+  journal: SelectionJournal,
+  selected: NativeTarget,
+  capture: boolean,
+) {
   const writer = fileSelectionWriters.get(journal);
   const refusal = "File-backed stale executor intent refused";
   if (!writer || writer.staleIntentAttempted || writer.intentInFlight || writer.activeSaves !== 0)
@@ -2830,8 +2853,10 @@ export async function persistFileSelectionStaleExecutorIntent(
   writer.intentInFlight = true;
   try {
     const { directory } = writer;
+    const roles = journal.roles;
     const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
-    assert.equal(writer.savedOwnershipSha256, sha256(bytes));
+    const ownershipSha256 = sha256(bytes);
+    assert.equal(writer.savedOwnershipSha256, ownershipSha256);
     const { body } = snapshot;
     assertSelectionIntentBasis(snapshot, intentTimestamp(snapshot.checkedAt));
     assert.equal(body.setupStage, "exercise-routing");
@@ -2839,7 +2864,7 @@ export async function persistFileSelectionStaleExecutorIntent(
     assert.equal(body.setupStep, "executor-intervention");
     assert.equal(body.cleanupIntentAt, undefined);
     assert.equal(body.nativeClosure, "running");
-    assert.equal(journal.roles.endpoint, body.issuanceDeployment?.origin);
+    assert.equal(roles.endpoint, body.issuanceDeployment?.origin);
     const caseAdmissions = body.admissions.filter((entry) => entry.name === "stale-executor");
     const [inspection] = caseAdmissions;
     assert.ok(caseAdmissions.length === 1 && inspection?.turn === "inspect");
@@ -2856,22 +2881,60 @@ export async function persistFileSelectionStaleExecutorIntent(
       query: {},
       body: { requestId: owned.requestId, expectedGeneration: owned.target.generation },
     };
-    sanitizeSelectionIntent.call(journal.roles, snapshot, journal.tokens);
-    const liveBytes = () => Buffer.from(`${canonicalJson(journal.ownership)}\n`);
+    sanitizeSelectionIntent.call(roles, snapshot, journal.tokens);
+    const checkOwnership = async () => {
+      await assertPrivateSelectionOwnershipBytes(directory, bytes);
+      assert.equal(journal.roles, roles);
+      assert.ok(bytes.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
+    };
     await inspectPrivateSelectionRecord(directory, selectionJournalPaths(directory).custody);
-    await assertPrivateSelectionOwnershipBytes(directory, bytes);
-    assert.ok(bytes.equals(liveBytes()));
+    await checkOwnership();
     const marker = resolve(directory, "stale-executor-revocation-intent.json");
-    const value = { schemaVersion: 1, ownershipSha256: sha256(bytes), request };
+    const value = { schemaVersion: 1, ownershipSha256, request };
+    const intentBytes = Buffer.from(`${canonicalJson(value)}\n`);
     await saveJson(marker, value);
-    await assertPrivateSelectionRecordBytes(
-      directory,
-      marker,
-      Buffer.from(`${canonicalJson(value)}\n`),
-    );
-    await assertPrivateSelectionOwnershipBytes(directory, bytes);
-    assert.ok(bytes.equals(liveBytes()));
-    return request;
+    const checkIntent = async () => {
+      await assertPrivateSelectionRecordBytes(directory, marker, intentBytes);
+      await checkOwnership();
+    };
+    await checkIntent();
+    if (!capture) return { request };
+
+    const root = resolve(directory, "stale-executor-capture");
+    await fs.mkdir(root, { mode: 0o700 });
+    await using parent = await fs.open(directory, "r");
+    await parent.sync();
+    const handle = reserveSelectionRevocation.call(roles, request);
+    const deadline = Date.now() + 15000;
+    let observationCount = 0;
+    while (true) {
+      await checkIntent();
+      const observed = await observeSelectionRevocation.call(roles, request, deadline);
+      observationCount++;
+      if (readSelectionRevocation.call(roles, observed).response.status === 200) break;
+      assert.ok(Date.now() + 100 < deadline);
+      await delay(100);
+    }
+    const completed = completeSelectionRevocation.call(roles, handle);
+    assert.deepEqual(completed.request, request);
+    const record = {
+      schemaVersion: 1,
+      sourceCommit: snapshot.sourceCommit,
+      candidateSha256: snapshot.candidateSha256,
+      scope: snapshot.scope,
+      producer: snapshot.producer,
+      jobId: snapshot.jobId,
+      ownershipSha256,
+      intentSha256: sha256(intentBytes),
+      observationCount,
+      ...completed,
+    };
+    sanitizeSelectionIntent.call(roles, record, journal.tokens);
+    const captureBytes = Buffer.from(`${canonicalJson(record)}\n`);
+    await checkIntent();
+    const stored = await storeSelectionRevocationCapture(root, captureBytes);
+    await checkIntent();
+    return { request, capture: { record, stored } };
   } catch {
     throw new Error(refusal);
   } finally {
