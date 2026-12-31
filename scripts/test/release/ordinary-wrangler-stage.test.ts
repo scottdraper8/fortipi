@@ -15,6 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
+import {
+  type PreparedVerifier,
+  stageInstalledOrdinaryProviderConfig,
+} from "../../live-device-installation.ts";
 import { stageOrdinaryWranglerConfig } from "../../ordinary-wrangler-stage.ts";
 import { canonicalJson, sha256 } from "../../verify-release-gates.ts";
 
@@ -62,6 +66,25 @@ async function fixture(t: TestContext) {
   const effective = join(preparedDirectory, "wrangler.ordinary.json");
   return { temp, input, entry, receipt, config, effective, configObject };
 }
+
+test("an arbitrary verifier cannot mint an installed staging capability", async () => {
+  let callbacks = 0;
+  const fail = async () => {
+    callbacks++;
+    throw new Error("Untrusted callback entered");
+  };
+  const impostor: PreparedVerifier = {
+    candidateSha256: "a".repeat(64),
+    preparedDirectory: "/synthetic-prepared",
+    targetSha256: "b".repeat(64),
+    read: fail,
+    readWorkerFiles: fail,
+  };
+  await assert.rejects(stageInstalledOrdinaryProviderConfig(impostor, version, {}), {
+    message: "Verified installed preparation required",
+  });
+  assert.equal(callbacks, 0);
+});
 
 test(
   "stage preserves exact ordinary files and keeps the relative main beside the effective config",

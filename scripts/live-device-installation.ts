@@ -16,6 +16,7 @@ import {
   type DeviceJobObservation,
   type LoadedDeviceCandidate,
 } from "./device-phase-artifacts.ts";
+import { stageOrdinaryWranglerConfig } from "./ordinary-wrangler-stage.ts";
 import {
   candidateMetadata,
   childEnvironment,
@@ -33,6 +34,7 @@ import {
   canonicalJson,
   object,
   readJson,
+  regularBytes,
   saveJson,
   sha256,
   string,
@@ -47,6 +49,32 @@ export interface PreparedVerifier {
   readonly targetSha256: string;
   read(): Promise<PrepareReceipt>;
   readWorkerFiles(): Promise<AssetManifest["files"]>;
+}
+
+type OrdinaryInstalledStage = (
+  priorVersionId: string,
+  priorVersion: unknown,
+) => ReturnType<typeof stageOrdinaryWranglerConfig>;
+const ordinaryInstalledStages = new WeakMap<PreparedVerifier, OrdinaryInstalledStage>();
+
+function assertOrdinaryProviderPreparationAuthority() {
+  assert.ok(
+    !Object.hasOwn(process.env, "FORTIPI_ADMIN_TOKEN"),
+    "Ordinary provider preparation cannot receive application authority",
+  );
+  assertExclusiveCredentialBoundary();
+}
+
+/** Stage only through the verified install that owns the prepared files. No provider request. */
+export async function stageInstalledOrdinaryProviderConfig(
+  verifier: PreparedVerifier,
+  priorVersionId: string,
+  priorVersion: unknown,
+) {
+  assertOrdinaryProviderPreparationAuthority();
+  const stage = ordinaryInstalledStages.get(verifier);
+  assert.ok(stage, "Verified installed preparation required");
+  return stage(priorVersionId, priorVersion);
 }
 
 async function verifyOwnedDirectory(path: string, access: "protected" | "immutable" = "protected") {
@@ -324,6 +352,41 @@ export async function loadLiveDeviceInstallation(path: string): Promise<{
       assert.equal(assets.manifestSha256, assetManifestSha256);
       return assets.manifest.files.filter(({ kind }) => kind === "worker");
     },
+  });
+  ordinaryInstalledStages.set(preparedVerifier, async (priorVersionId, priorVersion) => {
+    await verifyUnchanged();
+    await verifyReadPaths();
+    const ordinary = resolve(prepared, "wrangler.json");
+    const receipt = resolve(prepared, "prepare-receipt.json");
+    const preparedSha256 = sha256(await regularBytes(ordinary, 1_048_576));
+    const prepareReceiptSha256 = sha256(await regularBytes(receipt, 1_048_576));
+    const config = await preparedVerifier.read();
+    const entry = (await preparedVerifier.readWorkerFiles()).find(
+      ({ path }) => path === "worker/index.js",
+    );
+    assert.ok(entry, "Original Worker entry required");
+    assertOrdinaryProviderPreparationAuthority();
+    const staged = await stageOrdinaryWranglerConfig({
+      preparedDirectory: prepared,
+      preparedSha256,
+      prepareReceiptSha256,
+      workerEntrySha256: entry.sha256,
+      workerName: config.operator.deployment.name,
+      priorVersionId,
+      priorVersion,
+      requireModelOAuthKey:
+        config.operator.runtime.models?.some(
+          (model) => "auth" in model && model.auth.kind === "oauth",
+        ) ?? false,
+    });
+    const verifyStaged = async () => {
+      assertOrdinaryProviderPreparationAuthority();
+      await verifyUnchanged();
+      await preparedVerifier.readWorkerFiles();
+      await staged.verifyStaged();
+    };
+    await verifyStaged();
+    return Object.freeze({ ...staged, verifyStaged });
   });
   return {
     installed,
