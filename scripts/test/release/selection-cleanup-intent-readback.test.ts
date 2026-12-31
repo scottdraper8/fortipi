@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import {
   chmod,
@@ -45,6 +44,7 @@ import {
   sha256,
 } from "../../verify-release-gates.ts";
 import { candidate } from "./fixtures.ts";
+import { assertIsolatedSyntheticOrigin } from "./synthetic-workers-origin-linux.ts";
 
 const refusal = { name: "Error", message: "Local selection cleanup intent readback refused" };
 const posix = { skip: process.getuid === undefined && "requires POSIX ownership and modes" };
@@ -537,6 +537,23 @@ test(
   },
 );
 
+test("stale executor intent binds the private transport origin", posix, async (t) => {
+  const { directory, owned, roles, revocation, marker } = await staleWriterFixture(t);
+  class MismatchedRoleContext extends RoleContext {
+    override get endpoint() {
+      return roles.endpoint;
+    }
+  }
+  const wrong = new MismatchedRoleContext("http://127.0.0.1:1", staleFixtureAdmin);
+  const journal = fileSelectionJournal(directory, owned, wrong, "unused-fixture");
+  await journal.save();
+  await assert.rejects(
+    persistFileSelectionStaleExecutorIntent(journal, revocation.target),
+    staleIntentRefusal,
+  );
+  await assert.rejects(lstat(marker), { code: "ENOENT" });
+});
+
 test("owned stale executor capture uses the isolated Workers HTTPS origin", {
   skip:
     !process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT &&
@@ -551,9 +568,7 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
   const stat = await lstat(root);
   assert.equal(stat.uid, uid);
   assert.equal(stat.mode & 0o7777, 0o700);
-  assert.deepEqual(await lookup(syntheticWorkersHostname, { all: true }), [
-    { address: "127.0.0.1", family: 4 },
-  ]);
+  await assertIsolatedSyntheticOrigin(root);
   const origin = `https://${syntheticWorkersHostname}`;
   for (const name of [
     "capture-success",
@@ -562,10 +577,10 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
     "capture-wrong",
     "capture-unsaved",
   ] as const) {
-    const { directory, journal, roles, owned, path, marker, revocation } = await staleWriterFixture(
-      t,
-      { scratch: resolve(root, name), origin },
-    );
+    const { directory, journal, owned, path, marker, revocation } = await staleWriterFixture(t, {
+      scratch: resolve(root, name),
+      origin,
+    });
     const capturePath = resolve(
       directory,
       "stale-executor-capture/revocation-observations/owned-revocations.json",
@@ -579,6 +594,19 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
       requestId: revocation.requestId,
       expectedGeneration: revocation.target.generation,
     };
+    const requestProjection = {
+      operationId: "revokeExecutor",
+      path: { id: revocation.target.executorId },
+      query: {},
+      body: requestBody,
+    };
+    const reopen = () =>
+      fileSelectionJournal(
+        directory,
+        structuredClone(owned),
+        new RoleContext(origin, staleFixtureAdmin),
+        "unused-fixture",
+      );
     const requestPath = `/v1/admin/executors/${encodeURIComponent(revocation.target.executorId)}/revoke`;
     const expectedRequests = {
       "capture-success": 2,
@@ -619,12 +647,7 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
           assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), {
             schemaVersion: 1,
             ownershipSha256: sha256(before),
-            request: {
-              operationId: "revokeExecutor",
-              path: { id: revocation.target.executorId },
-              query: {},
-              body: requestBody,
-            },
+            request: requestProjection,
           });
           if (name === "capture-ambiguous") {
             response.destroy();
@@ -655,57 +678,65 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
     try {
       if (name === "capture-success") {
         const captured = await captureFileSelectionStaleExecutor(journal, revocation.target);
-        assert.equal(captured.record.observationCount, 2);
-        assert.equal(captured.record.response.status, 200);
-        assert.deepEqual(captured.record.response.body, {
-          ...receipt,
-          state: "complete",
-          pendingRecipients: [],
-        });
-        assert.equal(captured.record.request.body.requestId, revocation.requestId);
-        assert.equal(captured.record.request.path.id, revocation.target.executorId);
-        assert.equal(captured.record.ownershipSha256, sha256(before));
-        assert.equal(captured.record.intentSha256, sha256(await readFile(marker)));
+        const original: unknown = JSON.parse(before.toString("utf8"));
+        assertSelectionOwnership(original);
+        const expected = {
+          schemaVersion: 1,
+          sourceCommit: original.sourceCommit,
+          candidateSha256: original.candidateSha256,
+          scope: original.scope,
+          producer: original.producer,
+          jobId: original.jobId,
+          ownershipSha256: sha256(before),
+          intentSha256: sha256(await readFile(marker)),
+          observationCount: 2,
+          request: requestProjection,
+          response: { status: 200, body: { ...receipt, state: "complete", pendingRecipients: [] } },
+        };
         const capturedBytes = await readFile(capturePath);
-        assert.equal(capturedBytes.toString(), `${canonicalJson(captured.record)}\n`);
-        assert.equal(captured.stored.sha256, sha256(capturedBytes));
-        await assert.rejects(
-          captureFileSelectionStaleExecutor(journal, revocation.target),
-          staleIntentRefusal,
-        );
+        assert.deepEqual(captured.record, expected);
+        assert.equal(capturedBytes.toString(), `${canonicalJson(expected)}\n`);
+        assert.deepEqual(captured.stored, {
+          sha256: sha256(capturedBytes),
+          byteLength: capturedBytes.length,
+        });
       } else {
         const target =
           name === "capture-wrong"
             ? { ...revocation.target, generation: revocation.target.generation + 1 }
             : revocation.target;
-        const current =
-          name === "capture-unsaved"
-            ? fileSelectionJournal(directory, structuredClone(owned), roles, "unused-fixture")
-            : journal;
+        const current = name === "capture-unsaved" ? reopen() : journal;
         await assert.rejects(
           captureFileSelectionStaleExecutor(current, target),
           staleIntentRefusal,
         );
         await assert.rejects(lstat(capturePath), { code: "ENOENT" });
-        if (name === "capture-ambiguous" || name === "capture-occupied") {
-          const repeated = fileSelectionJournal(
-            directory,
-            structuredClone(owned),
-            roles,
-            "unused-fixture",
-          );
-          await assert.rejects(
-            captureFileSelectionStaleExecutor(journal, revocation.target),
-            staleIntentRefusal,
-          );
-          assert.deepEqual(await readFile(path), before);
-          await repeated.save();
-          await assert.rejects(
-            captureFileSelectionStaleExecutor(repeated, revocation.target),
-            staleIntentRefusal,
-          );
+      }
+      if (expectedRequests === 0) {
+        await assert.rejects(lstat(marker), { code: "ENOENT" });
+      } else {
+        const markerBytes = await readFile(marker);
+        const priorMarker = await lstat(marker);
+        const captureBytes = name === "capture-success" ? await readFile(capturePath) : undefined;
+        await assert.rejects(
+          captureFileSelectionStaleExecutor(journal, revocation.target),
+          staleIntentRefusal,
+        );
+        const repeated = reopen();
+        await repeated.save();
+        await assert.rejects(
+          captureFileSelectionStaleExecutor(repeated, revocation.target),
+          staleIntentRefusal,
+        );
+        assert.equal((await lstat(marker)).ino, priorMarker.ino);
+        assert.deepEqual(await readFile(marker), markerBytes);
+        if (captureBytes) {
+          assert.deepEqual(await readFile(capturePath), captureBytes);
+        } else {
+          await assert.rejects(lstat(capturePath), { code: "ENOENT" });
         }
       }
+      assert.deepEqual(await readFile(path), before);
       assert.equal(revocation.receipt, undefined);
       assert.equal(arrivals, expectedRequests);
       assert.equal(invalid, false);

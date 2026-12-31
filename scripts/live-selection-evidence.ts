@@ -2770,6 +2770,7 @@ type FileSelectionWriter = {
 };
 const fileSelectionWriters = new WeakMap<SelectionJournal, FileSelectionWriter>();
 const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
+const assertSelectionRevocationOrigin = RoleContext.prototype.assertRevocationOrigin;
 const reserveSelectionRevocation = RoleContext.prototype.reserveRevocationCollector;
 const observeSelectionRevocation = RoleContext.prototype.callObservedRevocation;
 const readSelectionRevocation = RoleContext.prototype.readRevocationObservation;
@@ -2864,7 +2865,8 @@ async function runFileSelectionStaleExecutorIntent(
     assert.equal(body.setupStep, "executor-intervention");
     assert.equal(body.cleanupIntentAt, undefined);
     assert.equal(body.nativeClosure, "running");
-    assert.equal(roles.endpoint, body.issuanceDeployment?.origin);
+    assert.ok(body.issuanceDeployment);
+    assertSelectionRevocationOrigin.call(roles, body.issuanceDeployment.origin);
     const caseAdmissions = body.admissions.filter((entry) => entry.name === "stale-executor");
     const [inspection] = caseAdmissions;
     assert.ok(caseAdmissions.length === 1 && inspection?.turn === "inspect");
@@ -2906,11 +2908,9 @@ async function runFileSelectionStaleExecutorIntent(
     await parent.sync();
     const handle = reserveSelectionRevocation.call(roles, request);
     const deadline = Date.now() + 15000;
-    let observationCount = 0;
     while (true) {
       await checkIntent();
       const observed = await observeSelectionRevocation.call(roles, request, deadline);
-      observationCount++;
       if (readSelectionRevocation.call(roles, observed).response.status === 200) break;
       assert.ok(Date.now() + 100 < deadline);
       await delay(100);
@@ -2926,7 +2926,6 @@ async function runFileSelectionStaleExecutorIntent(
       jobId: snapshot.jobId,
       ownershipSha256,
       intentSha256: sha256(intentBytes),
-      observationCount,
       ...completed,
     };
     sanitizeSelectionIntent.call(roles, record, journal.tokens);

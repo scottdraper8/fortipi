@@ -504,6 +504,9 @@ export class RoleContext {
     }
     return value as OperationValue<K>;
   }
+  assertRevocationOrigin(expected: string): void {
+    assert.ok(this.#endpoint === expected, "Observed coordinator origin differs");
+  }
   /** Reserve before the first observed call; this does not authorize any send. */
   reserveRevocationCollector(...args: [input: RevocationRequest]): RoleRevocationCollector {
     assert.ok(args.length === 1, collectorUnavailable);
@@ -525,14 +528,19 @@ export class RoleContext {
     return handle;
   }
   /** Complete observed history for this context only; legacy or external sends are not tracked. */
-  readRevocationCollector(...args: [handle: unknown]): CompletedRevocationProjection {
+  readRevocationCollector(
+    ...args: [handle: unknown]
+  ): CompletedRevocationProjection & { observationCount: number } {
     const [handle] = args;
     const collector =
       args.length === 1 && handle !== null && typeof handle === "object"
         ? this.#revocationCollectorHandles.get(handle)
         : undefined;
     assert.ok(collector?.state === "complete", collectorUnavailable);
-    return this.#readCompletedRevocation(collector.request, collector.observations, true);
+    return {
+      ...this.#readCompletedRevocation(collector.request, collector.observations, true),
+      observationCount: collector.observations.length,
+    };
   }
   /** One existing authorized revoke call, with no polling or retention outside this context. */
   async callObservedRevocation(

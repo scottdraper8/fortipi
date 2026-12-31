@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
-import { chmod, chown, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, lstat, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, get } from "node:https";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
@@ -58,6 +58,25 @@ async function proveOnlyLoopback() {
       JSON.parse(await run("ip", ["-j", family, "route", "show", "table", "main"])),
       [],
     );
+}
+
+export async function assertIsolatedSyntheticOrigin(root: string) {
+  assert.equal(process.platform, "linux");
+  await proveOnlyLoopback();
+  const fixtureHosts = await lstat(join(root, "hosts-fixture"));
+  const boundHosts = await lstat("/etc/hosts");
+  assert.ok(fixtureHosts.isFile() && boundHosts.isFile());
+  assert.equal(boundHosts.dev, fixtureHosts.dev);
+  assert.equal(boundHosts.ino, fixtureHosts.ino);
+  const mounts = (await readFile("/proc/self/mountinfo", "utf8")).split("\n");
+  const hostBindings = mounts
+    .map((line) => line.split(" "))
+    .filter((fields) => fields[4] === "/etc/hosts");
+  assert.equal(hostBindings.length, 1);
+  assert.ok(hostBindings[0]?.[5]?.split(",").includes("ro"));
+  assert.deepEqual(await lookup(syntheticWorkersHostname, { all: true }), [
+    { address: "127.0.0.1", family: 4 },
+  ]);
 }
 
 async function verifyNamespaceAncestor(pid: string) {
