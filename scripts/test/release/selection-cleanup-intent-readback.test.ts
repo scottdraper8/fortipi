@@ -35,6 +35,7 @@ import {
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
   readFileSelectionNativeSettlement,
+  readFileSelectionWriterReleases,
   readFileSelectionWriterSettlement,
   SelectionJournal,
   type SelectionOwnership,
@@ -1335,6 +1336,31 @@ test(
         fault,
       );
     }
+  },
+);
+
+test(
+  "writer release evidence cannot be recovered from saved released flags or a reopened journal",
+  posix,
+  async (t) => {
+    const refusal = { message: "File-backed selection writer release observations refused" };
+    const f = await writerSettlementFixture(t);
+    const { stages: _stages, ...basis } = f.observations;
+    assert.ok(
+      f.owned.body.stages.every(({ released, terminal }) => released && terminal === "committed"),
+    );
+    const before = await readFile(f.path);
+    const inventory = (await readdir(f.directory, { recursive: true })).sort();
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      "unused-fixture",
+    );
+    await assert.rejects(readFileSelectionWriterReleases(f.journal, basis), refusal);
+    await assert.rejects(readFileSelectionWriterReleases(reopened, basis), refusal);
+    assert.deepEqual(await readFile(f.path), before);
+    assert.deepEqual((await readdir(f.directory, { recursive: true })).sort(), inventory);
   },
 );
 

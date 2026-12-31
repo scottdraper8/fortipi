@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
@@ -15,8 +16,10 @@ import {
   type DurableEvent,
   type Lease,
   type Manifest,
+  type OperationRequest,
   type ResourceScope,
   type UploadStatus,
+  type WorkspaceLeaseReleaseReceipt,
 } from "../../packages/fortipi-contract/dist/index.js";
 import type { Profile } from "../../packages/fortipi-executor/dist/index.js";
 import type { DeploymentIdentity } from "../../scripts/verify-release-gates.ts";
@@ -237,6 +240,30 @@ function requests() {
     }
   };
 }
+export interface OriginalWriterRelease {
+  request: OperationRequest<"releaseWorkspaceLease">;
+  response: WorkspaceLeaseReleaseReceipt;
+  checkedAt: string;
+  checkedTick: number;
+}
+
+/** Observe the installed client's original reply without adding another release call. */
+export async function observeOriginalWriterLeaseRelease(
+  client: FortiPiClient,
+  input: OperationRequest<"releaseWorkspaceLease">,
+  run = requests(),
+): Promise<OriginalWriterRelease> {
+  const request = structuredClone(input);
+  const response = await run(() =>
+    client.operations.releaseWorkspaceLease({
+      path: request.path,
+      query: request.query,
+      body: request.body,
+    }),
+  );
+  return { request, response, checkedAt: new Date().toISOString(), checkedTick: performance.now() };
+}
+
 /** This is an actual hosted Linux phase, not a caller-supplied isolation flag.
  * Two authenticated jobs/boot identities support VM replacement only; physical
  * host loss and provider runtime eviction remain unobserved. */

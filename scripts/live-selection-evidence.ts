@@ -40,7 +40,11 @@ import {
   wireLimits,
 } from "../packages/fortipi-contract/dist/index.js";
 import { immutableIdentity } from "../packages/fortipi-executor/dist/policy.js";
-import { deviceReadRequests } from "../tests/clients/live-device.ts";
+import {
+  deviceReadRequests,
+  type OriginalWriterRelease,
+  observeOriginalWriterLeaseRelease,
+} from "../tests/clients/live-device.ts";
 import { openSelectionNativePeer } from "../tests/clients/live-execution-controls.ts";
 import {
   emptySelectionScope,
@@ -2789,6 +2793,8 @@ type FileSelectionWriter = {
   };
   cleanupIntent?: FileSelectionCleanupIntent;
   cleanupCaptureAttempted?: boolean;
+  writerReleaseCaptureFailed?: boolean;
+  writerReleases?: FileSelectionWriterRelease[];
   activeSaves: number;
   savedOwnershipSha256: string | null;
 };
@@ -5758,6 +5764,13 @@ function assertOwnedWriterContinuity(
   }
 }
 
+type FileSelectionWriterRelease = {
+  roles: RoleContext;
+  lineage: string;
+  receiptSha256: string;
+  original: OriginalWriterRelease;
+};
+
 type SelectionWriterObservation = {
   release: {
     checkedAt: string;
@@ -5804,6 +5817,73 @@ function assertWriterRenewalContinuity(
     preceding = renewal.result;
   }
   assert.deepEqual(preceding, last);
+}
+
+function writerLeaseReleaseRequest(
+  workspaceId: string,
+  stage: SelectionStage,
+  lease: WorkspaceOperationLease,
+) {
+  return {
+    operationId: "releaseWorkspaceLease",
+    path: { workspaceId, leaseId: lease.leaseId },
+    query: {},
+    body: { requestId: stage.releaseRequestId, lease, reason: "completed" },
+  } satisfies OperationRequest<"releaseWorkspaceLease">;
+}
+
+function retainOriginalWriterRelease(
+  journal: SelectionJournal,
+  stage: SelectionStage,
+  original: OriginalWriterRelease,
+) {
+  const writer = fileSelectionWriters.get(journal);
+  if (!writer || writer.writerReleaseCaptureFailed) return;
+  try {
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.equal(writer.savedOwnershipSha256, sha256(bytes));
+    assert.ok(!writer.intentAttempted && !writer.intentInFlight && writer.activeSaves === 0);
+    writer.writerReleases ??= [];
+    const slots = writer.writerReleases;
+    const { stages, workspaceId, roles } = snapshot.body;
+    const ownStage = stages[slots.length];
+    assert.ok(slots.length < 2 && journal.ownership.body.stages[slots.length] === stage);
+    assert.ok(
+      ownStage?.lease &&
+        ownStage.receipt?.providerKind === "computer" &&
+        ownStage.released &&
+        ownStage.terminal === "committed",
+    );
+    assert.equal(ownStage.owner, "writer");
+    assert.equal(ownStage.workspaceId, workspaceId);
+    const ownedRole = roles.find(({ name }) => name === "writer");
+    const issued = journal.issued.get("writer");
+    assert.ok(
+      ownedRole?.credential &&
+        ownedRole.issuance === "known" &&
+        ownedRole.mint?.role === "client" &&
+        issued?.role === "client",
+    );
+    assert.deepEqual(issued.credential, ownedRole.credential);
+    assert.deepEqual(ownStage.lease.credential, ownedRole.credential);
+    assert.deepEqual(
+      original.request,
+      writerLeaseReleaseRequest(ownStage.workspaceId, ownStage, ownStage.lease),
+    );
+    assert.deepEqual(original.response, { leaseId: ownStage.lease.leaseId, released: true });
+    assert.ok(ownStage.receipt.committedAt <= intentTimestamp(original.checkedAt));
+    const lineage = selectionRevocationLineage(snapshot);
+    assertSelectionRevocationOrigin.call(journal.roles, lineage.deployment.origin);
+    sanitizeSelectionIntent.call(journal.roles, original, journal.tokens);
+    slots.push({
+      roles: journal.roles,
+      lineage: canonicalJson(lineage),
+      receiptSha256: sha256(canonicalJson(ownStage.receipt)),
+      original: structuredClone(original),
+    });
+  } catch {
+    writer.writerReleaseCaptureFailed = true;
+  }
 }
 
 function assertWriterSettlementBasis(
@@ -5878,12 +5958,10 @@ export async function readFileSelectionWriterSettlement(
         const { receipt, lease, request } = await writerSettlementReceipt(stage, body.workspaceId);
         const evidence = observed.stages[index];
         assert.ok(evidence);
-        assert.deepEqual(evidence.release.request, {
-          operationId: "releaseWorkspaceLease",
-          path: { workspaceId: stage.workspaceId, leaseId: lease.leaseId },
-          query: {},
-          body: { requestId: stage.releaseRequestId, lease, reason: "completed" },
-        } satisfies OperationRequest<"releaseWorkspaceLease">);
+        assert.deepEqual(
+          evidence.release.request,
+          writerLeaseReleaseRequest(stage.workspaceId, stage, lease),
+        );
         assert.deepEqual(evidence.release.response, { leaseId: lease.leaseId, released: true });
         assert.deepEqual(evidence.readback.request, request);
         assert.deepEqual(evidence.readback.response, receipt);
@@ -5906,6 +5984,73 @@ export async function readFileSelectionWriterSettlement(
     return { ownershipSha256: sha256(bytes), stages };
   } catch {
     throw new Error(refusal);
+  }
+}
+
+/** Read affirmative original releases retained by this file writer, not legacy settled state. */
+export async function readFileSelectionWriterReleases(
+  journal: SelectionJournal,
+  basis: SelectionWriterSettlementBasis,
+): Promise<{ ownershipSha256: string; releases: readonly OriginalWriterRelease[] }> {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    const slots = writer?.writerReleases;
+    assert.ok(writer && !writer.writerReleaseCaptureFailed && slots?.length === 2);
+    const { intent, checkIntent } = observeFileSelectionCleanupIntent(journal);
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const { body } = snapshot;
+    const lineage = selectionRevocationLineage(snapshot);
+    assertSelectionRevocationOrigin.call(intent.roles, lineage.deployment.origin);
+    const expected = structuredClone(basis);
+    sanitizeSelectionIntent.call(intent.roles, expected, journal.tokens);
+    await checkIntent();
+    assertWriterSettlementBasis(snapshot, expected);
+    const intentAt = intentTimestamp(body.cleanupIntentAt);
+    assert.ok(intentAt <= intent.verifiedAt);
+    const releases: OriginalWriterRelease[] = [];
+    for (const [index, stage] of body.stages.entries()) {
+      const { receipt, lease } = await writerSettlementReceipt(stage, body.workspaceId);
+      const saved: FileSelectionWriterRelease | undefined = slots[index];
+      assert.ok(
+        saved?.roles === intent.roles &&
+          saved.lineage === canonicalJson(lineage) &&
+          saved.receiptSha256 === sha256(canonicalJson(receipt)),
+      );
+      const original: OriginalWriterRelease = saved.original;
+      assert.deepEqual(
+        original.request,
+        writerLeaseReleaseRequest(stage.workspaceId, stage, lease),
+      );
+      assert.deepEqual(original.response, { leaseId: lease.leaseId, released: true });
+      const checkedAt = intentTimestamp(original.checkedAt);
+      assert.ok(
+        receipt.committedAt <= checkedAt &&
+          checkedAt <= intentAt &&
+          original.checkedTick < intent.verifiedTick,
+      );
+      sanitizeSelectionIntent.call(intent.roles, original, journal.tokens);
+      releases.push(structuredClone(original));
+    }
+    const [seed, revised] = releases;
+    const revisedReceipt = body.stages[1]?.receipt;
+    assert.ok(
+      seed &&
+        revised &&
+        revisedReceipt &&
+        intentTimestamp(seed.checkedAt) <= revisedReceipt.committedAt &&
+        seed.checkedTick < revised.checkedTick,
+    );
+    assert.notEqual(seed.request.body.requestId, revised.request.body.requestId);
+    await checkIntent();
+    assert.ok(
+      writer.writerReleases === slots && !writer.writerReleaseCaptureFailed && slots.length === 2,
+    );
+    return { ownershipSha256: sha256(bytes), releases };
+  } catch {
+    throw new Error("File-backed selection writer release observations refused");
   }
 }
 
@@ -6874,16 +7019,15 @@ async function publishNotes(
   assert.equal(receipt.providerKind, "computer");
   assert.equal(receipt.baseRevision, binding.revision);
   assert.equal(receipt.manifestHash, manifestHash);
-  const released = await request(() =>
-    client.operations.releaseWorkspaceLease({
-      path: { workspaceId: binding.workspaceId, leaseId: stage.lease!.leaseId },
-      query: {},
-      body: { requestId: stage.releaseRequestId, lease: stage.lease!, reason: "completed" },
-    }),
+  const released = await observeOriginalWriterLeaseRelease(
+    client,
+    writerLeaseReleaseRequest(binding.workspaceId, stage, stage.lease),
+    request,
   );
-  assert.equal(released.released, true);
+  assert.equal(released.response.released, true);
   stage.released = true;
   await journal.save();
+  retainOriginalWriterRelease(journal, stage, released);
   const current = await request(() => client.workspaces.get(binding.workspaceId));
   assert.equal(current.revision, receipt.revision);
   const got = await request(() =>
