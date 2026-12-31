@@ -712,6 +712,7 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
         );
         await assert.rejects(lstat(capturePath), { code: "ENOENT" });
       }
+      assert.deepEqual(await readFile(path), before);
       if (expectedRequests === 0) {
         await assert.rejects(lstat(marker), { code: "ENOENT" });
       } else {
@@ -724,10 +725,16 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
         );
         const repeated = reopen();
         await repeated.save();
+        const reopenedOwnership = await readFile(path);
+        assert.equal(
+          reopenedOwnership.toString(),
+          `${canonicalJson({ ...JSON.parse(before.toString("utf8")), checkedAt: repeated.ownership.checkedAt })}\n`,
+        );
         await assert.rejects(
           captureFileSelectionStaleExecutor(repeated, revocation.target),
           staleIntentRefusal,
         );
+        assert.deepEqual(await readFile(path), reopenedOwnership);
         assert.equal((await lstat(marker)).ino, priorMarker.ino);
         assert.deepEqual(await readFile(marker), markerBytes);
         if (captureBytes) {
@@ -736,7 +743,6 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
           await assert.rejects(lstat(capturePath), { code: "ENOENT" });
         }
       }
-      assert.deepEqual(await readFile(path), before);
       assert.equal(revocation.receipt, undefined);
       assert.equal(arrivals, expectedRequests);
       assert.equal(invalid, false);
