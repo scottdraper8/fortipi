@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertTarget } from "./target-descriptor.ts";
 import {
   type ArtifactReference,
   assertCandidate,
@@ -180,7 +181,7 @@ function archiveMetadata(row: Record<string, unknown>, ref: ArtifactReference, w
  * establish that topology or environment protection by themselves. The expected
  * gate digest is also caller-supplied, not learned from the downloaded ZIP.
  */
-export async function verifyPaidAccessProducer(
+async function authenticatePaidAccessProducer(
   input: PaidProducerInput,
   approvedWorkflowSha256: string,
   request: BoundedGitHubRequest,
@@ -308,5 +309,62 @@ export async function verifyPaidAccessProducer(
   assert.ok(observedAt >= beforeRead, "Paid verification clock moved backwards");
   assertFresh(observedAt);
   freshness(result.checkedAt, 24, observedAt);
-  return { ...result, writerJobId: writer.id, expiresAt: metadata.expiresAt };
+  return {
+    proof: { ...result, writerJobId: writer.id, expiresAt: metadata.expiresAt },
+    candidateExpiresAt,
+    observedAt,
+  };
+}
+
+export async function verifyPaidAccessProducer(
+  input: PaidProducerInput,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  return (await authenticatePaidAccessProducer(input, approvedWorkflowSha256, request, clock))
+    .proof;
+}
+
+/** Bind checked read access to this target for same-process use, not deployment authority. */
+export async function bindPaidAccessToTarget(
+  input: PaidProducerInput,
+  target: unknown,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  const expected = structuredClone(target);
+  assertTarget(expected);
+  assert.equal(expected.slot, "paid-validation", "Original paid access requires a paid target");
+  const targetSha256 = sha256(`${canonicalJson(expected)}\n`);
+  const { proof, candidateExpiresAt, observedAt } = await authenticatePaidAccessProducer(
+    input,
+    approvedWorkflowSha256,
+    request,
+    clock,
+  );
+  assert.ok(
+    proof.accountBindingSha256 === expected.accountBindingSha256,
+    "Paid access account differs from target",
+  );
+  const { checkedAt, expiresAt } = proof;
+  let lastCheckedAt = observedAt;
+  function assertCurrent(currentTarget: unknown) {
+    const now = clock();
+    assert.ok(
+      Number.isSafeInteger(now) && now >= lastCheckedAt,
+      "Paid verification clock moved backwards",
+    );
+    lastCheckedAt = now;
+    assert.ok(candidateExpiresAt > now, "Expired candidate artifact");
+    assert.ok(expiresAt > now, "Expired paid artifact");
+    freshness(checkedAt, 24, now);
+    assert.ok(
+      sha256(`${canonicalJson(currentTarget)}\n`) === targetSha256,
+      "Bound paid target differs",
+    );
+  }
+  assertCurrent(expected);
+  return Object.freeze({ targetSha256, proof: Object.freeze(proof), assertCurrent });
 }

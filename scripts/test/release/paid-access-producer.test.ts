@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
-import { verifyPaidAccessProducer } from "../../paid-access-producer.ts";
-import { canonicalJson, githubRequest, sha256 } from "../../verify-release-gates.ts";
+import { bindPaidAccessToTarget, verifyPaidAccessProducer } from "../../paid-access-producer.ts";
+import { canonicalJson, githubRequest, object, sha256 } from "../../verify-release-gates.ts";
 import {
   candidate,
   directoryArchive,
@@ -53,7 +53,8 @@ const jobsPath = `${attemptPath}/jobs?per_page=100&page=1`;
 const listPath = (page: number) => `${runPath}/artifacts?per_page=100&page=${page}`;
 const paidDetail = `${repo}/actions/artifacts/967`;
 const paidZip = `${paidDetail}/zip`;
-const candidateZip = `${repo}/actions/artifacts/70/zip`;
+const candidateDetail = `${repo}/actions/artifacts/70`;
+const candidateZip = `${candidateDetail}/zip`;
 const checkedAt = at(-40);
 const accountBindingSha256 = "3".repeat(64);
 const encode = (value: unknown) => Buffer.from(`${canonicalJson(value)}\n`);
@@ -220,7 +221,7 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
       },
     ],
     [
-      `${repo}/actions/artifacts/70`,
+      candidateDetail,
       {
         name: candidateArtifact.artifactName,
         digest: candidateArtifact.artifactDigest,
@@ -306,8 +307,145 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     verify(workflowDigest = approvedWorkflowSha256) {
       return verifyPaidAccessProducer(input, workflowDigest, request, () => clock);
     },
+    bind(target: unknown) {
+      return bindPaidAccessToTarget(input, target, approvedWorkflowSha256, request, () => clock);
+    },
   };
 }
+
+async function reviewedTarget(backend: "cloud-js" | "linux" | "free") {
+  const operator = object(
+    JSON.parse(
+      await readFile(
+        new URL(
+          "../../../packages/fortipi-cli/templates/operator-config.example.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ),
+  );
+  const target = { schemaVersion: 1, backend, accountBindingSha256, operator };
+  if (backend === "free") return { ...target, slot: "production" };
+  const deploymentId = "d".repeat(64);
+  const runtime = object(operator.runtime);
+  object(operator.deployment).deploymentId = deploymentId;
+  Object.assign(object(runtime.infrastructure), {
+    profile: "verified",
+    accountPlan: "paid",
+    capabilities: [
+      {
+        capability: backend === "linux" ? "containers" : "loader",
+        state: "available",
+        accountPlan: "paid",
+        deploymentId,
+        observedAt: 1,
+      },
+    ],
+  });
+  runtime.execution =
+    backend === "linux"
+      ? {
+          kind: "linux",
+          backendId: "linux",
+          host: "container",
+          imageDigest: original.image.builtManifestDigest,
+          runtime: { cpuMs: 1, memoryBytes: 1, timeoutMs: 1 },
+        }
+      : { kind: "cloud-js", backendId: "js", modules: [], egress: [], onInterrupt: "fail" };
+  return {
+    ...target,
+    slot: "paid-validation",
+    paidAuthorized: true,
+    ...(backend === "linux" && {
+      containerApplicationId: "c".repeat(32),
+      containerApplicationName: "fixture-container",
+    }),
+  };
+}
+
+test("paid access binds each reviewed target independently before caller mutation", async (t) => {
+  for (const backend of ["cloud-js", "linux"] as const) {
+    const f = fixture(t);
+    const target = await reviewedTarget(backend);
+    const reviewed = structuredClone(target);
+    f.onPaidZip(() => {
+      object(target.operator.deployment).origin = "https://changed.fixture.workers.dev";
+    });
+    const observation = await f.bind(target);
+    assert.deepEqual(
+      f.requests.filter((path) => path.endsWith("/zip")),
+      [candidateZip, paidZip],
+    );
+    assert.equal(observation.targetSha256, sha256(encode(reviewed)));
+    assert.equal(observation.proof.accountBindingSha256, accountBindingSha256);
+    assert.equal(observation.proof.slot, "paid-validation");
+    observation.assertCurrent(reviewed);
+    assert.throws(() => observation.assertCurrent(target), /Bound paid target differs/);
+    const other = await reviewedTarget(backend === "linux" ? "cloud-js" : "linux");
+    assert.throws(() => observation.assertCurrent(other), /Bound paid target differs/);
+    f.archives(1);
+  }
+});
+
+test("invalid and non-paid targets make no request; a wrong paid account fails after authentication", async (t) => {
+  const f = fixture(t);
+  const target = await reviewedTarget("cloud-js");
+  for (const bad of [
+    await reviewedTarget("free"),
+    { ...target, slot: undefined },
+    { ...target, slot: "production" },
+    { ...target, paidAuthorized: false },
+    { ...target, operator: {} },
+  ]) {
+    await assert.rejects(f.bind(bad));
+    assert.deepEqual(f.requests, []);
+  }
+  await assert.rejects(
+    f.bind({ ...target, accountBindingSha256: "e".repeat(64) }),
+    /Paid access account differs from target/,
+  );
+  f.archives(1);
+});
+
+test("paid target handoff rechecks each independent validity boundary without I/O", async (t) => {
+  const target = await reviewedTarget("cloud-js");
+  for (const reason of [
+    "candidate expiry",
+    "paid expiry",
+    "receipt age",
+    "clock rollback",
+  ] as const) {
+    const f = fixture(t);
+    if (reason === "candidate expiry") f.patch(candidateDetail, { expires_at: restTime(1) });
+    if (reason === "paid expiry") {
+      const metadata = { ...f.metadata, expires_at: restTime(1) };
+      f.patch(paidDetail, metadata);
+      f.routes.set(listPath(1), { total_count: 1, artifacts: [metadata] });
+    }
+    const binding = await f.bind(target);
+    const requests = f.requests.length;
+    binding.assertCurrent(target);
+    if (reason === "candidate expiry" || reason === "paid expiry") {
+      f.setClock(1);
+      assert.throws(
+        () => binding.assertCurrent(target),
+        reason === "candidate expiry" ? /Expired candidate artifact/ : /Expired paid artifact/,
+      );
+    } else if (reason === "receipt age") {
+      f.setClock(86_360);
+      binding.assertCurrent(target);
+      f.setClock(86_360.001);
+      assert.throws(() => binding.assertCurrent(target), /Stale\/future proof/);
+    } else {
+      f.setClock(1);
+      binding.assertCurrent(target);
+      f.setClock(0);
+      assert.throws(() => binding.assertCurrent(target), /clock moved backwards/);
+    }
+    assert.equal(f.requests.length, requests);
+  }
+});
 
 test("reads the actual candidate and one paid ZIP, with optional job attempt omitted and original artifact REST lineage", async (t) => {
   const f = fixture(t);
