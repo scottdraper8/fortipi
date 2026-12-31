@@ -2795,6 +2795,7 @@ type FileSelectionWriter = {
   cleanupCaptureAttempted?: boolean;
   writerReleaseCaptureFailed?: boolean;
   writerReleases?: FileSelectionWriterRelease[];
+  writerSettlementCaptureAttempted?: boolean;
   activeSaves: number;
   savedOwnershipSha256: string | null;
 };
@@ -5897,7 +5898,11 @@ function assertWriterSettlementBasis(
   assert.equal(retention.workspaceId, body.workspaceId);
   assertOwnedWriterContinuity(body, seed, revised, intervention, retention);
   const [seedStage, revisedStage] = body.stages;
-  assert.ok(seedStage?.lease && revisedStage?.lease && revisedStage.receipt);
+  assert.ok(seedStage?.lease && seedStage.receipt && revisedStage?.lease && revisedStage.receipt);
+  assert.ok(
+    body.createdAt <= seedStage.receipt.committedAt &&
+      seedStage.receipt.committedAt <= revisedStage.receipt.committedAt,
+  );
   assert.notEqual(seedStage.lease.leaseId, revisedStage.lease.leaseId);
   assert.ok(BigInt(seedStage.lease.fence) < BigInt(revisedStage.lease.fence));
 }
@@ -6109,6 +6114,47 @@ export async function captureFileSelectionWriterReadbacks(
     return { ownershipSha256: sha256(bytes), readbacks };
   } catch {
     throw new Error("File-backed selection writer receipt readbacks refused");
+  }
+}
+
+/** Compose the originals without authorizing settlement, an archive, or another release. */
+export async function captureFileSelectionWriterSettlement(
+  journal: SelectionJournal,
+  basis: SelectionWriterSettlementBasis,
+): Promise<{
+  verification: Awaited<ReturnType<typeof readFileSelectionWriterSettlement>>;
+  observations: SelectionWriterSettlementObservations;
+}> {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    assert.ok(writer && !writer.writerSettlementCaptureAttempted);
+    const { lineage, seed, revised, intervention, retention } = structuredClone(basis);
+    const expected = { lineage, seed, revised, intervention, retention };
+    const released = await readFileSelectionWriterReleases(journal, expected);
+    const [seedRelease, revisedRelease] = released.releases;
+    assert.ok(
+      released.releases.length === 2 &&
+        seedRelease &&
+        revisedRelease &&
+        !writer.writerSettlementCaptureAttempted,
+    );
+    writer.writerSettlementCaptureAttempted = true;
+    const receipts = await captureFileSelectionWriterReadbacks(journal, expected);
+    const [seedReadback, revisedReadback] = receipts.readbacks;
+    assert.equal(receipts.ownershipSha256, released.ownershipSha256);
+    assert.ok(receipts.readbacks.length === 2 && seedReadback && revisedReadback);
+    const observations: SelectionWriterSettlementObservations = {
+      ...expected,
+      stages: [
+        { release: seedRelease, readback: seedReadback },
+        { release: revisedRelease, readback: revisedReadback },
+      ],
+    };
+    const verification = await readFileSelectionWriterSettlement(journal, observations);
+    assert.equal(verification.ownershipSha256, released.ownershipSha256);
+    return { verification, observations };
+  } catch {
+    throw new Error("File-backed selection writer settlement capture refused");
   }
 }
 

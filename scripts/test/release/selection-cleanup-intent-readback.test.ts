@@ -30,6 +30,7 @@ import {
   captureFileSelectionCleanupRevocations,
   captureFileSelectionStaleExecutor,
   captureFileSelectionWriterReadbacks,
+  captureFileSelectionWriterSettlement,
   createSelectionOwnership,
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
@@ -988,6 +989,7 @@ const writerOwnershipFaults = [
   "lease-version",
   "deadline",
   "receipt-workspace",
+  "receipt-before-selection",
   "lease-reuse",
   "fence-reuse",
   "fence-regression",
@@ -1059,7 +1061,7 @@ async function writerSettlementFixture(
       revision: `revision-${version}`,
       manifestHash,
       sourceFactId: `writer-fact-${version}`,
-      committedAt: began + 50_000,
+      committedAt: conflict === "receipt-before-selection" ? body.createdAt - 1 : began + 50_000,
       providerKind: "computer" as const,
       storeRef: { stageId },
     };
@@ -1359,6 +1361,9 @@ test(
     );
     await assert.rejects(readFileSelectionWriterReleases(f.journal, basis), refusal);
     await assert.rejects(readFileSelectionWriterReleases(reopened, basis), refusal);
+    await assert.rejects(captureFileSelectionWriterSettlement(f.journal, basis), {
+      message: "File-backed selection writer settlement capture refused",
+    });
     assert.deepEqual(await readFile(f.path), before);
     assert.deepEqual((await readdir(f.directory, { recursive: true })).sort(), inventory);
   },
@@ -1402,7 +1407,7 @@ test("writer receipt capture uses the two original GETs only after synced intent
   assert.ok(root);
   await assertIsolatedSyntheticOrigin(root);
   const origin = `https://${syntheticWorkersHostname}`;
-  for (const mode of ["complete", "refused", "drift"] as const) {
+  for (const mode of ["complete", "refused", "drift", "no-original-release"] as const) {
     const f = await writerSettlementFixture(t, undefined, {
       scratch: resolve(root, `writer-get-${mode}`),
       origin,
@@ -1444,7 +1449,11 @@ test("writer receipt capture uses the two original GETs only after synced intent
     server.listen(443, "127.0.0.1");
     await once(server, "listening");
     try {
-      if (mode === "complete") {
+      if (mode === "no-original-release") {
+        await assert.rejects(captureFileSelectionWriterSettlement(f.journal, basis), {
+          message: "File-backed selection writer settlement capture refused",
+        });
+      } else if (mode === "complete") {
         const result = await captureFileSelectionWriterReadbacks(f.journal, basis);
         assert.equal(result.ownershipSha256, sha256(ownership));
         assert.deepEqual(
@@ -1458,7 +1467,7 @@ test("writer receipt capture uses the two original GETs only after synced intent
         });
       }
       assert.equal(invalid, false);
-      assert.equal(arrived, mode === "complete" ? 2 : 1);
+      assert.equal(arrived, mode === "complete" ? 2 : mode === "no-original-release" ? 0 : 1);
       assert.deepEqual(await readFile(f.path), ownership);
     } finally {
       const closed = once(server, "close");
