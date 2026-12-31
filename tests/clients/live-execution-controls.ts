@@ -30,7 +30,7 @@ import type { ScenarioEvidence } from "./evidence.ts";
 import { deviceCanonicalBytes, deviceEventPrefix, deviceReadRequests } from "./live-device.ts";
 import { runOrdinaryTools } from "./live-ordinary-tools.ts";
 import type { RecoveryWorkspaceCanary } from "./platform-recovery.ts";
-import type { IssuedRole, RoleContext } from "./roles.ts";
+import { type IssuedRole, RoleContext } from "./roles.ts";
 
 type NativeSettlementPeerBinding = {
   roles: RoleContext;
@@ -40,7 +40,23 @@ type NativeSettlementPeerBinding = {
   workspaceId: string;
   target: Extract<ExecutionIdentity["target"], { kind: "executor" }>;
   credential: CredentialRef;
+  issuedRole: IssuedRole;
 };
+
+export type NativeSelectionClose = (guard: {
+  recheck: () => Promise<void>;
+  checkMemory: () => void;
+}) => Promise<{
+  target: NativeSettlementPeerBinding["target"];
+  ledgerId: string;
+  ledgerInstanceId: string;
+  startedAt: string;
+  startedTick: number;
+  checkedAt: string;
+  exitCode: number;
+  directoryRemoved: boolean;
+}>;
+
 const nativeSettlementPeers = new WeakMap<object, NativeSettlementPeerBinding>();
 
 export function assertOriginalSelectionNativePeer(
@@ -50,7 +66,7 @@ export function assertOriginalSelectionNativePeer(
   const actual =
     peer !== null && typeof peer === "object" ? nativeSettlementPeers.get(peer) : undefined;
   assert.ok(
-    actual && actual.roles === expected.roles,
+    actual && actual.roles === expected.roles && actual.issuedRole === expected.issuedRole,
     "Selection native peer is not owned by this context",
   );
   assert.equal(actual.sourceCommit, expected.sourceCommit);
@@ -63,57 +79,75 @@ export function assertOriginalSelectionNativePeer(
 
 /** Supplied, journaled roles only. Used by the fixed A/B selection scenario;
  * changing a provider rollout never rewrites this logical profile/ledger. */
-export async function openSelectionNativePeer(input: {
-  installed: Installed;
-  roles: RoleContext;
-  role: IssuedRole;
-  executorId: string;
-  resources: ResourceScope;
-  logicalApplicationId: string;
-  workspace: RecoveryWorkspaceCanary;
-}) {
+export async function openSelectionNativePeer(
+  input: {
+    installed: Installed;
+    roles: RoleContext;
+    role: IssuedRole;
+    executorId: string;
+    resources: ResourceScope;
+    logicalApplicationId: string;
+    workspace: RecoveryWorkspaceCanary;
+  },
+  retainClose?: (peer: object, close: NativeSelectionClose) => void,
+) {
   assert.equal(process.platform, "linux");
-  const { installed, roles, role, workspace } = input;
-  assert.equal(role.role, "executor");
+  const { installed, roles, role } = input;
+  const issued = structuredClone(role);
+  assert.equal(issued.role, "executor");
+  const target = Object.freeze<NativeSettlementPeerBinding["target"]>({
+    kind: "executor",
+    executorId: input.executorId,
+    generation: 1,
+  });
+  const workspace = structuredClone(input.workspace.binding);
+  const launch = {
+    origin: roles.endpoint,
+    deploymentId: input.logicalApplicationId,
+    resources: structuredClone(input.resources),
+  };
+  RoleContext.prototype.assertRevocationOrigin.call(roles, launch.origin);
   const bound = {
     roles,
     sourceCommit: installed.candidate.sourceCommit,
     candidateSha256: installed.hash,
     scope: installed.candidate.scope,
-    workspaceId: workspace.binding.workspaceId,
-    credential: structuredClone(role.credential),
+    workspaceId: workspace.workspaceId,
+    target,
+    credential: issued.credential,
+    issuedRole: role,
   };
+  const bin = installed.bins["fortipi-executor"];
+  assert.ok(bin);
   const native = (await import(
-    pathToFileURL(installed.resolveExport(`@${installed.candidate.scope}/fortipi-executor`)).href
+    pathToFileURL(installed.resolveExport(`@${bound.scope}/fortipi-executor`)).href
   )) as typeof import("../../packages/fortipi-executor/dist/index.js");
   const platform = native.adapter();
   const directory = await realpath(await mkdtemp(resolve(tmpdir(), "fortipi-selection-peer-")));
   const root = resolve(directory, "workspace"),
     state = resolve(directory, "private"),
     profilePath = resolve(state, "executor.json");
-  const bin = installed.bins["fortipi-executor"];
-  assert.ok(bin);
   const profile: Profile = {
     version: 1,
-    origin: roles.endpoint,
-    deploymentId: input.logicalApplicationId,
-    executorId: input.executorId,
-    executorGeneration: 1,
+    origin: launch.origin,
+    deploymentId: launch.deploymentId,
+    executorId: target.executorId,
+    executorGeneration: target.generation,
     credential: bound.credential,
-    token: role.token,
+    token: issued.token,
     ledgerId: `selection_${randomUUID().replaceAll("-", "")}`,
     bindings: [
       {
         rootBindingId: "selection-root",
         path: root,
         workspaceId: bound.workspaceId,
-        bindingVersion: workspace.binding.bindingVersion,
-        revision: workspace.binding.revision,
-        manifestHash: workspace.binding.manifestHash,
+        bindingVersion: workspace.bindingVersion,
+        revision: workspace.revision,
+        manifestHash: workspace.manifestHash,
         providerKind: "computer",
       },
     ],
-    resources: input.resources,
+    resources: launch.resources,
     policy: { version: 1, trustedHost: false, requireConfinement: false, rules: [] },
     limits: {},
   };
@@ -151,7 +185,7 @@ export async function openSelectionNativePeer(input: {
             : reject(new Error("Selection installed native command unavailable")),
         );
       });
-      roles.assertSanitized(output, [role.token]);
+      roles.assertSanitized(output, [issued.token]);
       return output;
     } finally {
       clearTimeout(timer);
@@ -315,11 +349,6 @@ export async function openSelectionNativePeer(input: {
       daemon!.once("close", (code) => accept(code));
     });
     void exit.catch(() => {});
-    const target = Object.freeze<NativeSettlementPeerBinding["target"]>({
-      kind: "executor",
-      executorId: input.executorId,
-      generation: 1,
-    });
     const original = {
       target: { ...target },
       ledgerId: initial.ledgerId,
@@ -349,6 +378,44 @@ export async function openSelectionNativePeer(input: {
               row.scratchReleased,
           ),
       );
+    const closeForSettlement: NativeSelectionClose = async (guard) => {
+      const prior = settledDrain;
+      const facts = drainedFacts;
+      assert.ok(prior && facts && !teardown && !legacyTeardownClaimed);
+      const verifyDrained = async () => {
+        const readback = await ledgerRead(true);
+        assert.ok(
+          readback.stable && isDeepStrictEqual(readback.facts, facts),
+          "Selection native terminal ledger changed before closure",
+        );
+        assert.ok(
+          isDeepStrictEqual(readback.observation, prior.drain),
+          "Selection native scratch changed before closure",
+        );
+      };
+      const closing = Promise.resolve().then(async () => {
+        await verifyDrained();
+        await guard.recheck();
+        guard.checkMemory();
+        const startedAt = new Date().toISOString();
+        const startedTick = performance.now();
+        assert.ok(startedAt >= prior.drainedAt && startedTick > prior.drainedTick);
+        await stopPeer(true);
+        await verifyDrained();
+        await rm(directory, { recursive: true, force: true });
+        assert.ok(await pathAbsent(directory));
+        return {
+          ...structuredClone(original),
+          startedAt,
+          startedTick,
+          checkedAt: new Date().toISOString(),
+          exitCode: 0,
+          directoryRemoved: true,
+        };
+      });
+      teardown = closing;
+      return closing;
+    };
     const peer = Object.freeze({
       target,
       async consent(approval: Approval) {
@@ -376,46 +443,6 @@ export async function openSelectionNativePeer(input: {
           drainedTick: performance.now(),
         };
         return structuredClone({ original, ...settledDrain });
-      },
-      async settlementClose(guard?: { recheck: () => Promise<void>; checkMemory: () => void }) {
-        const prior = settledDrain;
-        const facts = drainedFacts;
-        assert.ok(prior && facts && !teardown && !legacyTeardownClaimed);
-        const verifyDrained = async () => {
-          const readback = await ledgerRead(true);
-          assert.ok(
-            readback.stable && isDeepStrictEqual(readback.facts, facts),
-            "Selection native terminal ledger changed before closure",
-          );
-          assert.ok(
-            isDeepStrictEqual(readback.observation, prior.drain),
-            "Selection native scratch changed before closure",
-          );
-        };
-        const closing = Promise.resolve().then(async () => {
-          await verifyDrained();
-          if (guard) {
-            await guard.recheck();
-            guard.checkMemory();
-          }
-          const startedAt = new Date().toISOString();
-          const startedTick = performance.now();
-          assert.ok(startedAt >= prior.drainedAt && startedTick > prior.drainedTick);
-          await stopPeer(true);
-          await verifyDrained();
-          await rm(directory, { recursive: true, force: true });
-          assert.ok(await pathAbsent(directory));
-          return {
-            ...structuredClone(original),
-            startedAt,
-            startedTick,
-            checkedAt: new Date().toISOString(),
-            exitCode: 0,
-            directoryRemoved: true,
-          };
-        });
-        teardown = closing;
-        return closing;
       },
       async observeNotes(jobId: string, expected: Buffer, signal: AbortSignal) {
         return until(async () => {
@@ -452,7 +479,8 @@ export async function openSelectionNativePeer(input: {
       },
       close: () => closePeer(),
     });
-    nativeSettlementPeers.set(peer, { ...bound, target });
+    nativeSettlementPeers.set(peer, bound);
+    retainClose?.(peer, closeForSettlement);
     return peer;
   } catch {
     await closePeer();

@@ -47,6 +47,7 @@ import {
 } from "../tests/clients/live-device.ts";
 import {
   assertOriginalSelectionNativePeer,
+  type NativeSelectionClose,
   openSelectionNativePeer,
 } from "../tests/clients/live-execution-controls.ts";
 import {
@@ -1282,6 +1283,18 @@ function journalSetupFailure(error: unknown): {
     return null;
   }
 }
+const originalSelectionExecutorMints = new WeakMap<
+  SelectionJournal,
+  Map<
+    string,
+    {
+      issued: IssuedRole;
+      mintSha256: string;
+      custodySha256: string;
+    }
+  >
+>();
+
 export class SelectionJournal {
   readonly tokens: string[] = [];
   readonly custody: Record<string, LiveDeviceCustodyEnvelope> = {};
@@ -1378,17 +1391,30 @@ export class SelectionJournal {
     assert.equal(receipt.role, input.role);
     assert.equal(receipt.expiresAt, input.expiresAt);
     if (receipt.state !== "issued") throw new Error(failure);
+    const issued = Object.freeze({
+      ...receipt,
+      credential: Object.freeze(structuredClone(receipt.credential)),
+    });
     const envelope = sealLiveDeviceRole({
       key: this.key,
-      role: receipt,
+      role: issued,
       frame: this.frame(row),
       now: Date.now(),
     });
     this.custody[name] = envelope;
     row.custodySha256 = sha256(canonicalJson(envelope));
+    const { mintSha256, custodySha256 } = row;
     await this.save();
-    this.issued.set(name, receipt);
-    return receipt;
+    this.issued.set(name, issued);
+    if (issued.role === "executor") {
+      let mints = originalSelectionExecutorMints.get(this);
+      if (!mints) {
+        mints = new Map();
+        originalSelectionExecutorMints.set(this, mints);
+      }
+      mints.set(name, { issued, mintSha256, custodySha256 });
+    }
+    return issued;
   }
 }
 
@@ -2797,6 +2823,7 @@ type FileSelectionWriter = {
   cleanupIntent?: FileSelectionCleanupIntent;
   cleanupCaptureAttempted?: boolean;
   nativeSettlementCaptureAttempted?: boolean;
+  nativeClosers?: WeakMap<object, NativeSelectionClose>;
   writerReleaseCaptureFailed?: boolean;
   writerReleases?: FileSelectionWriterRelease[];
   writerSettlementCaptureAttempted?: boolean;
@@ -3312,7 +3339,7 @@ type NativeSelectionExecutionObservation = {
 
 type NativeSelectionPeerDrain = Awaited<ReturnType<NativePeer["settlementDrain"]>>;
 type NativeSelectionPeerObservation = NativeSelectionPeerDrain & {
-  close: Awaited<ReturnType<NativePeer["settlementClose"]>>;
+  close: Awaited<ReturnType<NativeSelectionClose>>;
 };
 
 type NativeSelectionBasis = {
@@ -3542,11 +3569,20 @@ export async function captureFileSelectionNativeSettlement(
     assertDistinctSelectionCredentials(body);
     assert.equal(peers.length, body.executorIds.length);
     const originals = [...peers];
+    const closers: {
+      name: string;
+      peer: NativePeer;
+      issued: IssuedRole;
+      close: NativeSelectionClose;
+    }[] = [];
     for (const [index, peer] of originals.entries()) {
       const target = body.executorRevocations[index]?.target;
       const role = selectionPeerRole(body, index);
       assert.ok(target && role.credential);
       assertOwnedExecutorMint(role, target);
+      const issuedRole = originalSelectionExecutorMint(journal, role.name);
+      const close: NativeSelectionClose | undefined = writer.nativeClosers?.get(peer);
+      assert.ok(issuedRole && close);
       assertOriginalSelectionNativePeer(peer, {
         roles: intent.roles,
         sourceCommit: snapshot.sourceCommit,
@@ -3555,23 +3591,39 @@ export async function captureFileSelectionNativeSettlement(
         workspaceId: body.workspaceId,
         target,
         credential: role.credential,
+        issuedRole,
       });
+      closers.push({ name: role.name, peer, issued: issuedRole, close });
     }
+    const checkClosers = () => {
+      for (const { name, peer, issued, close } of closers) {
+        assert.equal(originalSelectionExecutorMint(journal, name), issued);
+        assert.equal(writer.nativeClosers?.get(peer), close);
+      }
+    };
     await checkIntent();
+    checkClosers();
     assert.ok(!writer.nativeSettlementCaptureAttempted);
     writer.nativeSettlementCaptureAttempted = true;
     const drains = await Promise.all(originals.map((peer) => peer.settlementDrain()));
     sanitizeSelectionIntent.call(intent.roles, drains, journal.tokens);
     checkNativeSelectionDrains(snapshot, supplied, drains, Date.now(), performance.now());
     const closed: NativeSelectionPeerObservation[] = [];
-    for (const [index, peer] of originals.entries()) {
+    for (const [index, { close: closeOriginal }] of closers.entries()) {
       const drain = drains[index];
       assert.ok(drain);
       await checkIntent();
-      const close = await peer.settlementClose({ recheck: checkIntent, checkMemory });
+      const close = await closeOriginal({
+        recheck: checkIntent,
+        checkMemory: () => {
+          checkMemory();
+          checkClosers();
+        },
+      });
       const observation = { ...drain, close };
       checkNativeSelectionClose(observation, intent, Date.now(), performance.now());
       await checkIntent();
+      checkClosers();
       closed.push(observation);
     }
     const observations = { ...supplied, peers: closed };
@@ -4689,7 +4741,7 @@ export async function operateSelection(input: {
       owned.body.nativeClosure = "running";
       await journal.save();
       peers.push(
-        await openSelectionNativePeer({
+        await openJournaledSelectionNativePeer(journal, index === 0 ? "peer-a" : "peer-b", {
           installed: state.installed,
           roles,
           role,
@@ -7223,6 +7275,40 @@ const clientActions = [
   "workspaces.read",
 ];
 type NativePeer = Awaited<ReturnType<typeof openSelectionNativePeer>>;
+
+function originalSelectionExecutorMint(journal: SelectionJournal, name: string) {
+  const original = originalSelectionExecutorMints.get(journal)?.get(name);
+  const owned = journal.ownership.body.roles.find((role) => role.name === name);
+  const envelope = journal.custody[name];
+  if (
+    !original ||
+    original.issued !== journal.issued.get(name) ||
+    owned?.issuance !== "known" ||
+    owned.mint?.role !== "executor" ||
+    owned.mintSha256 !== original.mintSha256 ||
+    owned.custodySha256 !== original.custodySha256 ||
+    !envelope ||
+    sha256(canonicalJson(envelope)) !== original.custodySha256 ||
+    canonicalJson(owned.credential) !== canonicalJson(original.issued.credential)
+  )
+    return undefined;
+  return original.issued;
+}
+
+function openJournaledSelectionNativePeer(
+  journal: SelectionJournal,
+  name: string,
+  input: Parameters<typeof openSelectionNativePeer>[0],
+) {
+  const writer = fileSelectionWriters.get(journal);
+  const original = originalSelectionExecutorMint(journal, name);
+  if (!writer || !original || original !== input.role || journal.roles !== input.roles)
+    return openSelectionNativePeer(input);
+  return openSelectionNativePeer(input, (peer, close) => {
+    writer.nativeClosers ??= new WeakMap();
+    writer.nativeClosers.set(peer, close);
+  });
+}
 async function scopedRole(
   journal: SelectionJournal,
   name: string,
