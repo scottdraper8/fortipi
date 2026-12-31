@@ -3,9 +3,11 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import {
   type Approval,
@@ -82,6 +84,9 @@ export async function openSelectionNativePeer(input: {
     XDG_STATE_HOME: resolve(directory, "xdg-state"),
   };
   let daemon: ReturnType<typeof spawn> | undefined, exit: Promise<number | null> | undefined;
+  let teardown: Promise<unknown> | undefined;
+  let legacyTeardownClaimed = false;
+  let originalRoot: Awaited<ReturnType<typeof native.SafeRoot.open>> | undefined;
   async function command(args: string[]) {
     const child = spawn(process.execPath, [bin!, ...args, "--profile", profilePath], {
       cwd: directory,
@@ -112,8 +117,19 @@ export async function openSelectionNativePeer(input: {
       clearTimeout(timer);
     }
   }
-  async function ledgerRead() {
-    const safeRoot = await native.SafeRoot.open(root, platform);
+  function pathAbsent(path: string) {
+    return lstat(path).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return true;
+        throw error;
+      },
+    );
+  }
+  async function ledgerRead(includeClosed = false) {
+    const safeRoot = includeClosed ? originalRoot : await native.SafeRoot.open(root, platform);
+    assert.ok(safeRoot);
+    if (includeClosed) await safeRoot.verify();
     const ledger = await native.Ledger.open(
       resolve(state, profile.ledgerId),
       profile.ledgerId,
@@ -121,57 +137,91 @@ export async function openSelectionNativePeer(input: {
       platform,
     );
     try {
-      const executions = [];
-      for (const identity of ledger.identities()) {
-        const row = ledger.get(identity.jobId);
-        assert.ok(row);
-        const scratch = ledger.record<{ path: string }>(
-          "stages",
-          `scratch_${identity.executionId}`,
-        );
-        const scratchRoot = ledger.record<{ key: string }>(
-          "stages",
-          `scratch_root_${identity.executionId}`,
-        );
-        const cleanup = ledger.record<{ manifestHash: string }>(
-          "stages",
-          `cleanup_done_${identity.executionId}`,
-        );
-        let absent = false;
-        if (scratch) {
-          assert.ok(scratch.path.startsWith(`${resolve(state, profile.ledgerId, "scratch")}/`));
-          absent = await lstat(scratch.path).then(
-            () => false,
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT") return true;
-              throw error;
-            },
+      const capture = () => {
+        const rows = includeClosed
+          ? ledger.retainedJobs()
+          : ledger.identities().map(({ jobId }) => {
+              const row = ledger.get(jobId);
+              assert.ok(row);
+              return row;
+            });
+        const executions = rows.map((row) => {
+          const identity = row.assignment.identity;
+          const scratch = ledger.record<{ path: string; executionId: string }>(
+            "stages",
+            `scratch_${identity.executionId}`,
           );
-        }
-        executions.push({
-          identity,
-          state: row.state,
-          committed: row.committed ?? null,
-          cleanup: cleanup ?? null,
-          scratchAbsent: absent,
-          scratchReleased: !!scratchRoot && ledger.rootAvailable(scratchRoot.key),
+          const scratchRoot = ledger.record<{ key: string }>(
+            "stages",
+            `scratch_root_${identity.executionId}`,
+          );
+          const cleanup = ledger.record<{ manifestHash: string }>(
+            "stages",
+            `cleanup_done_${identity.executionId}`,
+          );
+          return {
+            row,
+            cleanup,
+            scratch,
+            scratchRoot,
+            scratchReleased: !!scratchRoot && ledger.rootAvailable(scratchRoot.key),
+          };
         });
-      }
-      return {
-        ledgerId: ledger.ledgerId,
-        ledgerInstanceId: ledger.ledgerInstanceId,
-        outbox: ledger.outbox().length,
-        pending: ledger.pending().length,
-        rootAvailable: ledger.rootAvailable(safeRoot.key),
-        executions,
+        return {
+          ledgerId: ledger.ledgerId,
+          ledgerInstanceId: ledger.ledgerInstanceId,
+          workspaceRoot: safeRoot.identity,
+          outbox: ledger.outbox().length,
+          pending: ledger.pending().length,
+          rootAvailable: ledger.rootAvailable(safeRoot.key),
+          executions,
+        };
       };
+      const facts = includeClosed ? ledger.readSnapshot(capture) : capture();
+      const { executions: rows, workspaceRoot: _workspaceRoot, ...status } = facts;
+      const scratchDirectory = resolve(state, profile.ledgerId, "scratch");
+      const executions = await Promise.all(
+        rows.map(async ({ row, scratch, cleanup, scratchReleased }) => {
+          const identity = row.assignment.identity;
+          if (scratch && includeClosed) {
+            const id = identity.executionId;
+            assert.ok(
+              id.length > 0 &&
+                basename(id) === id &&
+                id !== "." &&
+                id !== ".." &&
+                scratch.executionId === id &&
+                scratch.path === resolve(scratchDirectory, id),
+              "Native settlement scratch does not belong to the execution",
+            );
+          } else if (scratch) {
+            assert.ok(scratch.path.startsWith(`${scratchDirectory}/`));
+          }
+          return {
+            identity,
+            state: row.state,
+            committed: row.committed ?? null,
+            cleanup: cleanup ?? null,
+            scratchReleased,
+            scratchAbsent: !!scratch && (await pathAbsent(scratch.path)),
+          };
+        }),
+      );
+      if (includeClosed) await safeRoot.verify();
+      const stable = !includeClosed || isDeepStrictEqual(ledger.readSnapshot(capture), facts);
+      return { observation: { ...status, executions }, facts, stable, safeRoot };
     } finally {
       ledger.close();
     }
   }
-  async function closePeer() {
+  async function stopPeer(requireRunning = false) {
+    if (requireRunning) assert.ok(daemon && daemon.exitCode === null && daemon.signalCode === null);
     if (daemon) {
-      if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGTERM");
+      if (daemon.exitCode === null && daemon.signalCode === null) {
+        const signalled = daemon.kill("SIGTERM");
+        if (requireRunning)
+          assert.ok(signalled, "Selection native close did not signal the original peer");
+      }
       assert.ok(exit);
       assert.equal(
         await Promise.race([
@@ -184,7 +234,21 @@ export async function openSelectionNativePeer(input: {
       );
       daemon = undefined;
     }
-    await rm(directory, { recursive: true, force: true });
+  }
+  async function closePeer() {
+    if (!teardown) {
+      legacyTeardownClaimed = true;
+      teardown = Promise.resolve().then(async () => {
+        await stopPeer();
+        try {
+          await rm(directory, { recursive: true, force: true });
+        } catch (error) {
+          teardown = undefined;
+          throw error;
+        }
+      });
+    }
+    await teardown;
   }
   try {
     await platform.protect(directory, true);
@@ -194,7 +258,8 @@ export async function openSelectionNativePeer(input: {
     }
     await native.privateWrite(profilePath, JSON.stringify(profile), platform, true);
     await command(["init"]);
-    const initial = await ledgerRead();
+    const { observation: initial, safeRoot } = await ledgerRead();
+    originalRoot = safeRoot;
     await command(["policy", "--trusted-host", "--accept-daemon-user-files-and-network"]);
     daemon = spawn(process.execPath, [bin, "start", "--profile", profilePath], {
       cwd: directory,
@@ -206,8 +271,38 @@ export async function openSelectionNativePeer(input: {
       daemon!.once("close", (code) => accept(code));
     });
     void exit.catch(() => {});
+    const target = { kind: "executor" as const, executorId: input.executorId, generation: 1 };
+    const original = {
+      target: { ...target },
+      ledgerId: initial.ledgerId,
+      ledgerInstanceId: initial.ledgerInstanceId,
+    };
+    let settledDrain: { drain: typeof initial; drainedAt: string; drainedTick: number } | undefined;
+    let drainedFacts: Awaited<ReturnType<typeof ledgerRead>>["facts"] | undefined;
+    const waitSettled = (includeClosed: boolean) =>
+      until(
+        async () => {
+          const found = await ledgerRead(includeClosed);
+          assert.equal(found.observation.ledgerId, initial.ledgerId);
+          assert.equal(found.observation.ledgerInstanceId, initial.ledgerInstanceId);
+          return found;
+        },
+        ({ observation: now, stable }) =>
+          stable &&
+          now.outbox === 0 &&
+          now.pending === 0 &&
+          now.rootAvailable &&
+          now.executions.every(
+            (row) =>
+              row.state === "closed" &&
+              row.committed !== null &&
+              row.cleanup !== null &&
+              row.scratchAbsent &&
+              row.scratchReleased,
+          ),
+      );
     return {
-      target: { kind: "executor" as const, executorId: input.executorId, generation: 1 },
+      target,
       async consent(approval: Approval) {
         const local = await until(async () => {
           const rows: unknown = JSON.parse(await command(["approvals", "list"]));
@@ -220,29 +315,52 @@ export async function openSelectionNativePeer(input: {
         await command(["approve", approval.jobId, "--digest", local.digest]);
         return local.assignment.identity.executionId;
       },
-      async settled() {
-        return until(
-          async () => {
-            const now = await ledgerRead();
-            assert.equal(now.ledgerId, initial.ledgerId);
-            assert.equal(now.ledgerInstanceId, initial.ledgerInstanceId);
-            return now;
-          },
-          (now) =>
-            now.outbox === 0 &&
-            now.pending === 0 &&
-            now.rootAvailable &&
-            now.executions.every(
-              (row) =>
-                row.state === "closed" &&
-                row.committed !== null &&
-                row.cleanup !== null &&
-                row.scratchAbsent &&
-                row.scratchReleased,
-            ),
-        );
+      settled: async () => (await waitSettled(false)).observation,
+      snapshot: async () => (await ledgerRead()).observation,
+      async settlementDrain() {
+        assert.ok(!settledDrain && !teardown && !legacyTeardownClaimed);
+        const { observation: drain, facts } = await waitSettled(true);
+        assert.ok(!settledDrain && !teardown && !legacyTeardownClaimed);
+        drainedFacts = facts;
+        settledDrain = {
+          drain,
+          drainedAt: new Date().toISOString(),
+          drainedTick: performance.now(),
+        };
+        return structuredClone({ original, ...settledDrain });
       },
-      snapshot: ledgerRead,
+      async settlementClose() {
+        const prior = settledDrain;
+        const facts = drainedFacts;
+        assert.ok(prior && facts && !teardown && !legacyTeardownClaimed);
+        const closing = Promise.resolve().then(async () => {
+          const startedAt = new Date().toISOString();
+          const startedTick = performance.now();
+          assert.ok(startedAt >= prior.drainedAt && startedTick > prior.drainedTick);
+          await stopPeer(true);
+          const final = await ledgerRead(true);
+          assert.ok(
+            final.stable && isDeepStrictEqual(final.facts, facts),
+            "Selection native terminal ledger changed before closure",
+          );
+          assert.ok(
+            isDeepStrictEqual(final.observation, prior.drain),
+            "Selection native scratch changed before closure",
+          );
+          await rm(directory, { recursive: true, force: true });
+          assert.ok(await pathAbsent(directory));
+          return {
+            ...structuredClone(original),
+            startedAt,
+            startedTick,
+            checkedAt: new Date().toISOString(),
+            exitCode: 0,
+            directoryRemoved: true,
+          };
+        });
+        teardown = closing;
+        return closing;
+      },
       async observeNotes(jobId: string, expected: Buffer, signal: AbortSignal) {
         return until(async () => {
           signal.throwIfAborted();
@@ -276,7 +394,7 @@ export async function openSelectionNativePeer(input: {
           }
         }, Boolean);
       },
-      close: closePeer,
+      close: () => closePeer(),
     };
   } catch {
     await closePeer();

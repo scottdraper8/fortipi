@@ -17,8 +17,10 @@ import {
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { type TestContext, test } from "node:test";
 import type { TLSSocket } from "node:tls";
+import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
 import { syntheticWorkersHostname } from "../../../tests/clients/fixture-tls.ts";
 import { emptySelectionScope } from "../../../tests/clients/live-selection-tools.ts";
 import { RoleContext } from "../../../tests/clients/roles.ts";
@@ -31,11 +33,17 @@ import {
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
+  readFileSelectionNativeSettlement,
+  readFileSelectionWriterSettlement,
   SelectionJournal,
   type SelectionOwnership,
+  type SelectionStage,
   selectionTarget,
 } from "../../live-selection-evidence.ts";
-import { releaseWorkspaceRequestId } from "../../release-resource-identities.ts";
+import {
+  releaseWorkspaceRequestId,
+  type SelectionWorkspaceLedger,
+} from "../../release-resource-identities.ts";
 import type { TargetDescriptor } from "../../target-descriptor.ts";
 import {
   canonicalJson,
@@ -590,6 +598,742 @@ test(
       await assert.rejects(lstat(resolve(directory, "cleanup-revocation-capture")), {
         code: "ENOENT",
       });
+    }
+  },
+);
+
+async function nativeSettlementFixture(
+  t: TestContext,
+  { alignedTimeline = false, aliasClient = false } = {},
+) {
+  const original = await fixture(t);
+  const { owned, path, directory } = original;
+  const { body } = owned;
+  const deployment = body.issuanceDeployment;
+  assert.ok(deployment);
+  if (alignedTimeline) {
+    const phase = body.phases[1];
+    assert.ok(phase);
+    phase.intentAt = deployment.checkedAt;
+  }
+  const roles = new RoleContext(deployment.origin, staleFixtureAdmin);
+  const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
+  const workspaceId = "native-settlement-workspace";
+  const agentId = "native-settlement-agent";
+  body.workspaceId = workspaceId;
+  body.agentId = agentId;
+  const role = (name: string) => {
+    const row = body.roles.find((item) => item.name === name);
+    assert.ok(row);
+    row.issuance = "known";
+    const alias = aliasClient && name === "preferred-a-client";
+    row.credential = {
+      credentialId: alias ? "native-peer-a" : `native-${name}`,
+      generation: alias ? 2 : 1,
+      grantVersion: 1,
+    };
+    return { row, credential: row.credential };
+  };
+  const grant = (name: string, resources: ReturnType<typeof emptySelectionScope>) => ({
+    grantId: `grant-${name}`,
+    version: 1,
+    resources,
+  });
+  const expiresAt = body.createdAt + 55 * 60000;
+  (["peer-a", "peer-b"] as const).forEach((name, index) => {
+    const { row, credential } = role(name);
+    const executorId = body.executorIds[index];
+    assert.ok(executorId);
+    row.mint = {
+      requestId: row.mintRequestId,
+      role: "executor",
+      executorId,
+      expiresAt,
+      grants: [grant(name, { ...emptySelectionScope(), executorIds: [executorId] })],
+    };
+    row.mintSha256 = sha256(canonicalJson(row.mint));
+  });
+  const executions = (["preferred-a", "preferred-b", "override-a"] as const).map((name) => {
+    const { row: client, credential } = role(`${name}-client`);
+    const conversationId = `conversation-${name}`,
+      jobId = `job-${name}`,
+      taskId = `task-${name}`;
+    const cancelRequestId = randomUUID();
+    const index = name === "preferred-b" ? 1 : 0;
+    const target = body.executorRevocations[index]?.target;
+    assert.ok(target);
+    body.conversations[name] = conversationId;
+    client.mint = {
+      requestId: client.mintRequestId,
+      role: "client",
+      expiresAt,
+      grants: [
+        grant(client.name, {
+          ...emptySelectionScope(),
+          agentIds: [agentId],
+          workspaceIds: [workspaceId],
+          conversationIds: [conversationId],
+        }),
+      ],
+    };
+    client.mintSha256 = sha256(canonicalJson(client.mint));
+    body.admissions.push({
+      name,
+      turn: "dispatch",
+      conversationId,
+      input: { clientRequestId: randomUUID(), content: "fixture", busyBehavior: "followUp" },
+      cancelRequestId,
+      clientCredential: credential,
+      state: "known",
+      receipt: {
+        taskId,
+        operationId: `admission-${name}`,
+        messageId: `message-${name}`,
+        revision: `head-${name}`,
+        eventSeq: 1,
+      },
+      task: { taskId, conversationId, version: 1, status: { state: "completed" } },
+    });
+    body.jobs.push({ jobId, taskId, conversationId, cancelRequestId });
+    const baseRevision = `before-${name}`,
+      deadline = body.createdAt + 60_000;
+    const identity = {
+      jobId,
+      executionId: `execution-${name}`,
+      operationDigest: sha256(`op-${name}`),
+      assignmentDigest: sha256(`assignment-${name}`),
+      target,
+      baseRevision,
+      deadline,
+      lease: {
+        leaseId: `lease-${name}`,
+        operationId: `operation-${name}`,
+        credential,
+        registrationId: `registration-${index}`,
+        leaseVersion: 1,
+        workspaceId,
+        executorId: target.executorId,
+        executorGeneration: target.generation,
+        fence: "1",
+        baseRevision,
+        expiresAt: deadline - 1000,
+        ownerKind: "job",
+        jobId,
+      },
+    } as const;
+    const receipt = {
+      commitId: `commit-${name}`,
+      jobId,
+      operationId: identity.lease.operationId,
+      workspaceId,
+      commitDigest: sha256(`commit-${name}`),
+      baseRevision,
+      revision: `after-${name}`,
+      manifestHash: sha256(`manifest-${name}`),
+      sourceFactId: `fact-${name}`,
+      committedAt: body.createdAt + 50_000,
+      providerKind: "computer" as const,
+      storeRef: { stageId: `stage-${name}` },
+    };
+    return { name, identity, receipt };
+  });
+  const drainedTick = performance.now();
+  delete body.cleanupIntentAt;
+  await journal.save();
+  const beforeDurableTick = performance.now();
+  await persistFileSelectionCleanupIntent(journal);
+  const startedTick = performance.now();
+  const recordedIntentAt = owned.body.cleanupIntentAt;
+  assert.ok(recordedIntentAt);
+  const when = new Date(Date.now()).toISOString();
+  const peers = body.executorRevocations.map(({ target }, index) => {
+    const ledgerId = `ledger-${index}`,
+      ledgerInstanceId = `ledger-instance-${index}`;
+    return {
+      original: { target, ledgerId, ledgerInstanceId },
+      drainedAt: when,
+      drainedTick,
+      drain: {
+        ledgerId,
+        ledgerInstanceId,
+        pending: 0,
+        outbox: 0,
+        rootAvailable: true,
+        executions: executions
+          .filter((row) => row.identity.target.executorId === target.executorId)
+          .map(({ identity, receipt }) => ({
+            identity: {
+              ...structuredClone(identity),
+              lease: {
+                ...structuredClone(identity.lease),
+                leaseVersion: 2,
+                expiresAt: identity.lease.expiresAt + 500,
+              },
+            },
+            state: "closed" as const,
+            scratchAbsent: true,
+            scratchReleased: true,
+            cleanup: { manifestHash: receipt.manifestHash },
+            committed: {
+              identity: structuredClone(identity),
+              evidence: { kind: "committed" as const, receipt: structuredClone(receipt) },
+              terminalVersion: 2,
+              eventSeq: 3,
+            },
+          })),
+      },
+      close: {
+        target,
+        ledgerId,
+        ledgerInstanceId,
+        startedAt: when,
+        startedTick,
+        checkedAt: when,
+        exitCode: 0,
+        directoryRemoved: true,
+      },
+    };
+  });
+  const lineage = {
+    deployment,
+    sourceCommit: owned.sourceCommit,
+    candidateSha256: owned.candidateSha256,
+    scope: owned.scope,
+    producer: owned.producer,
+    jobId: owned.jobId,
+  };
+  return {
+    journal,
+    owned,
+    directory,
+    path,
+    intent: resolve(directory, "selection-cleanup-intent-reservation.json"),
+    observations: { lineage, peers, executions },
+    beforeDurableTick,
+    recordedIntentAt,
+    when,
+    roles,
+  };
+}
+
+test(
+  "native pre-F settlement joins original peers and exact private ownership without writes",
+  posix,
+  async (t) => {
+    for (const aligned of [false, true]) {
+      const f = await nativeSettlementFixture(t, { alignedTimeline: aligned });
+      const [saved, intent] = await Promise.all([readFile(f.path), readFile(f.intent)]);
+      const inventory = (await readdir(f.directory, { recursive: true })).sort();
+      const expected = {
+        ownershipSha256: sha256(saved),
+        closedAt: f.when,
+        jobIds: ["job-preferred-a", "job-preferred-b", "job-override-a"],
+      };
+      assert.deepEqual(
+        await Promise.all([
+          readFileSelectionNativeSettlement(f.journal, f.observations),
+          readFileSelectionNativeSettlement(f.journal, f.observations),
+        ]),
+        [expected, expected],
+      );
+      assert.deepEqual(await readFile(f.path), saved);
+      assert.deepEqual(await readFile(f.intent), intent);
+      assert.deepEqual((await readdir(f.directory, { recursive: true })).sort(), inventory);
+      assert.equal(f.owned.body.nativeClosure, "running");
+    }
+  },
+);
+
+test(
+  "native settlement rejects foreign lineage, missing peers and inconsistent close or drain",
+  posix,
+  async (t) => {
+    const logicalNow = Date.now() + 60_000;
+    t.mock.method(Date, "now", () => logicalNow);
+    const f = await nativeSettlementFixture(t);
+    assert.ok(Date.parse(f.recordedIntentAt) < logicalNow);
+    const refused = { message: "File-backed native selection settlement refused" };
+    for (const fault of [
+      "job",
+      "different B",
+      "missing",
+      "instance",
+      "pending",
+      "dirty",
+      "exit",
+      "directory",
+      "before-intent",
+      "same millisecond before durable intent",
+      "receipt",
+      "future-commit",
+      "peer-credential",
+      "invalid-renewal",
+      "expiry regression",
+      "expiry after deadline",
+      "renewed terminal identity",
+      "changed-identity",
+      "extra",
+    ] as const) {
+      const input = structuredClone(f.observations);
+      const [first] = input.peers;
+      assert.ok(first);
+      const [row] = first.drain.executions;
+      assert.ok(row);
+      switch (fault) {
+        case "job":
+          input.lineage.jobId++;
+          break;
+        case "different B":
+          input.lineage.deployment.workerVersionId = "deadbeef-dead-4eef-8ead-deadbeefdead";
+          break;
+        case "missing":
+          input.peers.pop();
+          break;
+        case "instance":
+          first.drain.ledgerInstanceId = "different-instance";
+          break;
+        case "pending":
+          first.drain.pending = 1;
+          break;
+        case "dirty":
+          row.scratchReleased = false;
+          break;
+        case "exit":
+          first.close.exitCode = 1;
+          break;
+        case "directory":
+          first.close.directoryRemoved = false;
+          break;
+        case "before-intent":
+          first.drainedAt = f.recordedIntentAt;
+          first.close.startedAt = f.recordedIntentAt;
+          break;
+        case "same millisecond before durable intent":
+          first.close.startedTick = f.beforeDurableTick;
+          break;
+        case "receipt":
+          row.committed = {
+            ...row.committed,
+            evidence: {
+              ...row.committed.evidence,
+              receipt: { ...row.committed.evidence.receipt, commitId: "unrelated" },
+            },
+          };
+          break;
+        case "future-commit": {
+          const [expected] = input.executions;
+          assert.ok(expected);
+          const later = Date.parse(f.when) + 1;
+          expected.receipt.committedAt = later;
+          row.committed.evidence.receipt.committedAt = later;
+          break;
+        }
+        case "peer-credential": {
+          const [expected] = input.executions;
+          const peer = f.owned.body.roles.find(({ name }) => name === "peer-a");
+          assert.ok(expected && peer?.credential);
+          Object.assign(expected.identity.lease, { credential: peer.credential });
+          row.identity.lease.credential = peer.credential;
+          Object.assign(row.committed.identity.lease, { credential: peer.credential });
+          break;
+        }
+        case "invalid-renewal":
+          row.identity.lease.leaseVersion = 1;
+          break;
+        case "expiry regression":
+          row.identity.lease.expiresAt = row.committed.identity.lease.expiresAt - 1;
+          break;
+        case "expiry after deadline":
+          row.identity.lease.expiresAt = row.identity.deadline + 1;
+          break;
+        case "renewed terminal identity":
+          Object.assign(row.committed.identity, row.identity);
+          break;
+        case "changed-identity":
+          Object.assign(row.identity.lease, { fence: "200" });
+          break;
+        case "extra":
+          first.drain.executions.push(row);
+          break;
+      }
+      await assert.rejects(readFileSelectionNativeSettlement(f.journal, input), refused);
+    }
+    const aliased = await nativeSettlementFixture(t, { aliasClient: true });
+    await assert.rejects(
+      readFileSelectionNativeSettlement(aliased.journal, aliased.observations),
+      refused,
+    );
+    const saved = await readFile(f.path);
+    const marker = await readFile(f.intent);
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      "unused-fixture",
+    );
+    await assert.rejects(readFileSelectionNativeSettlement(reopened, f.observations), refused);
+    await writeFile(f.intent, "{}\n");
+    await assert.rejects(readFileSelectionNativeSettlement(f.journal, f.observations), refused);
+    assert.equal((await readFile(f.intent)).toString(), "{}\n");
+    assert.deepEqual(await readFile(f.path), saved);
+    await writeFile(f.intent, marker);
+    assert.deepEqual(await readFile(f.intent), marker);
+  },
+);
+
+const writerOwnershipFaults = [
+  "fence",
+  "upload",
+  "target",
+  "lease-version",
+  "deadline",
+  "receipt-workspace",
+  "lease-reuse",
+  "fence-reuse",
+  "fence-regression",
+] as const;
+
+async function writerSettlementFixture(
+  t: TestContext,
+  fault?: (typeof writerOwnershipFaults)[number],
+) {
+  const f = await fileWriterFixture(t);
+  const { body } = f.owned;
+  const workspaceId = body.workspaceId;
+  const deployment = body.issuanceDeployment;
+  const credential = body.roles.find(({ name }) => name === "writer")?.credential;
+  assert.ok(deployment && workspaceId && credential);
+  const authority = { workspaceId, credential };
+  async function committedStage(version: 2 | 6, label: "seed" | "stale-revision") {
+    const { workspaceId, credential } = authority;
+    const checksum = sha256(`notes-${version}`),
+      operationId = `writer-operation-${version}`,
+      baseRevision = `revision-${version - 1}`;
+    const entry = {
+      type: "file" as const,
+      path: "notes.txt",
+      mode: 420 as const,
+      size: 7,
+      sha256: checksum,
+    };
+    const manifest = { version: 1 as const, entries: [entry] };
+    const manifestHash = await manifestDigest(manifest);
+    const began = body.createdAt + (version === 2 ? 0 : 75_000);
+    const conflict = version === 2 ? fault : undefined;
+    const commitId = `writer-commit-${version}`,
+      beginId = `begin-${version}`,
+      uploadId = conflict === "upload" ? "other-upload" : beginId,
+      stageId = `writer-stage-${version}`;
+    const acquired = {
+      ownerKind: "workspace-operation" as const,
+      operationId,
+      baseRevision,
+      credential,
+      workspaceId,
+      registrationId: "writer-registration",
+      executorId: conflict === "target" ? "writer-computer" : workspaceId,
+      executorGeneration: 1,
+      leaseId: `writer-lease-${fault === "lease-reuse" ? 2 : version}`,
+      leaseVersion: conflict === "lease-version" ? 2 : 1,
+      fence:
+        version === 2 || fault === "fence-reuse" ? "9" : fault === "fence-regression" ? "8" : "10",
+      expiresAt: began + 30_000,
+    };
+    const intermediate = {
+      ...acquired,
+      leaseVersion: acquired.leaseVersion + 1,
+      expiresAt: began + 45_000,
+    };
+    const lease = {
+      ...intermediate,
+      leaseVersion: intermediate.leaseVersion + 1,
+      expiresAt: began + 60_000,
+    };
+    const receipt = {
+      workspaceId: conflict === "receipt-workspace" ? "different-workspace" : workspaceId,
+      operationId,
+      baseRevision,
+      commitId,
+      commitDigest: sha256(`commit-${version}`),
+      revision: `revision-${version}`,
+      manifestHash,
+      sourceFactId: `writer-fact-${version}`,
+      committedAt: began + 50_000,
+      providerKind: "computer" as const,
+      storeRef: { stageId },
+    };
+    const stage = {
+      owner: "writer",
+      workspaceId,
+      acquire: {
+        requestId: `acquire-${version}`,
+        operationId,
+        bindingVersion: 1,
+        baseRevision,
+        deadline: began + (conflict === "deadline" ? 59_000 : 120_000),
+      },
+      releaseRequestId: `release-${version}`,
+      lease,
+      begin: {
+        requestId: beginId,
+        baseRevision,
+        lease: acquired,
+        operationId,
+        commitId,
+        manifestHash,
+        manifest,
+        mutations: [
+          {
+            kind: "put" as const,
+            path: entry.path,
+            mode: entry.mode,
+            size: entry.size,
+            sha256: checksum,
+          },
+        ],
+      },
+      uploadId,
+      commit: {
+        requestId: `commit-${version}`,
+        stageId,
+        commitId,
+        uploadId,
+        operationId,
+        workspaceId,
+        lease,
+        manifestHash,
+        baseRevision,
+      },
+      receipt,
+      released: true as const,
+      terminal: "committed" as const,
+      renewals: [
+        { requestId: `renew-${version}-first`, lease: acquired, result: intermediate },
+        { requestId: `renew-${version}-final`, lease: intermediate, result: lease },
+      ],
+    } satisfies SelectionStage;
+    const workspace = {
+      binding: {
+        workspaceId: receipt.workspaceId,
+        bindingVersion: 1,
+        config: { kind: "computer" as const },
+        revision: receipt.revision,
+        manifestHash,
+        availability: "available" as const,
+      },
+      files: [{ path: entry.path, size: entry.size, sha256: checksum }],
+    };
+    const retained = {
+      version,
+      label,
+      bindingVersion: 1,
+      revision: receipt.revision,
+      manifestHash,
+      baseRevision,
+      commitId,
+      commitDigest: receipt.commitDigest,
+      receiptSha256: sha256(canonicalJson(receipt)),
+    };
+    return { stage, receipt, workspace, retained };
+  }
+  const seed = await committedStage(2, "seed");
+  const revised = await committedStage(6, "stale-revision");
+  body.stages = [seed.stage, revised.stage];
+  if (fault === "fence") {
+    const renewal = body.stages[0]?.renewals?.[0];
+    assert.ok(renewal?.result);
+    renewal.result = { ...renewal.result, fence: "900" };
+  }
+  await f.journal.save();
+  await persistFileSelectionCleanupIntent(f.journal);
+  const intentAt = body.cleanupIntentAt;
+  assert.ok(intentAt);
+  const readbackAt = new Date(Date.now()).toISOString();
+  const labels = [
+    "create",
+    "seed",
+    "preferred-a",
+    "preferred-b",
+    "override-a",
+    "stale-revision",
+  ] as const;
+  const retention: SelectionWorkspaceLedger = {
+    workspaceId,
+    retainedLimit: 8,
+    currentRevision: revised.receipt.revision,
+    revisions: ([1, 2, 3, 4, 5, 6] as const).map((version, index) => {
+      if (version === 2) return seed.retained;
+      if (version === 6) return revised.retained;
+      const label = labels[index];
+      assert.ok(label);
+      return {
+        version,
+        label,
+        revision: `revision-${version}`,
+        manifestHash: sha256(`manifest-${version}`),
+        bindingVersion: 1,
+        baseRevision: index ? `revision-${index}` : null,
+        commitId: index ? `retained-commit-${version}` : null,
+        commitDigest: index ? sha256(`retained-digest-${version}`) : null,
+        receiptSha256: index ? sha256(`retained-receipt-${version}`) : null,
+      };
+    }),
+  };
+  const stages = [seed, revised].map(({ stage, receipt }) => ({
+    release: {
+      checkedAt: new Date(receipt.committedAt + 1_000).toISOString(),
+      request: {
+        operationId: "releaseWorkspaceLease" as const,
+        path: { workspaceId, leaseId: stage.lease.leaseId },
+        query: {},
+        body: {
+          requestId: stage.releaseRequestId,
+          lease: stage.lease,
+          reason: "completed" as const,
+        },
+      },
+      response: { leaseId: stage.lease.leaseId, released: true },
+    },
+    readback: {
+      checkedAt: readbackAt,
+      request: {
+        operationId: "getCommitReceipt" as const,
+        path: { workspaceId, commitId: receipt.commitId },
+        query: { commitDigest: receipt.commitDigest },
+        body: undefined,
+      },
+      response: receipt,
+    },
+  }));
+  const lineage = {
+    sourceCommit: f.owned.sourceCommit,
+    candidateSha256: f.owned.candidateSha256,
+    scope: f.owned.scope,
+    producer: f.owned.producer,
+    jobId: f.owned.jobId,
+    deployment,
+  };
+  return {
+    ...f,
+    observations: {
+      lineage,
+      seed: seed.workspace,
+      revised: revised.workspace,
+      intervention: revised.receipt,
+      retention,
+      stages,
+    },
+  };
+}
+
+test(
+  "writer settlement joins original release and independent receipt without effects",
+  posix,
+  async (t) => {
+    const f = await writerSettlementFixture(t);
+    const [ownership, reservation] = await Promise.all([readFile(f.path), readFile(f.reservation)]);
+    const inventory = (await readdir(f.directory, { recursive: true })).sort();
+    const expected = {
+      ownershipSha256: sha256(ownership),
+      stages: f.observations.stages.map(({ readback }) => ({
+        commitId: readback.response.commitId,
+        commitDigest: readback.response.commitDigest,
+        checkedAt: readback.checkedAt,
+      })),
+    };
+    assert.deepEqual(await readFileSelectionWriterSettlement(f.journal, f.observations), expected);
+    assert.deepEqual(await readFileSelectionWriterSettlement(f.journal, f.observations), expected);
+    assert.deepEqual(await readFile(f.path), ownership);
+    assert.deepEqual(await readFile(f.reservation), reservation);
+    assert.deepEqual((await readdir(f.directory, { recursive: true })).sort(), inventory);
+  },
+);
+
+test(
+  "writer settlement rejects unmatched transport, order, retention and journal",
+  posix,
+  async (t) => {
+    const logicalNow = Date.now() + 60_000;
+    t.mock.method(Date, "now", () => logicalNow);
+    const f = await writerSettlementFixture(t);
+    const intentAt = f.owned.body.cleanupIntentAt;
+    assert.ok(intentAt && Date.parse(intentAt) < logicalNow);
+    const refusal = { message: "File-backed selection writer settlement refused" };
+    for (const fault of [
+      "release request",
+      "release lease",
+      "unreleased",
+      "swapped",
+      "late seed release",
+      "before durable readback",
+      "expired readback window",
+      "receipt",
+      "retention",
+      "lineage",
+      "manifest",
+    ] as const) {
+      const input = structuredClone(f.observations);
+      const [stage] = input.stages;
+      assert.ok(stage);
+      switch (fault) {
+        case "release request":
+          stage.release.request.body.requestId = "unknown-release";
+          break;
+        case "release lease":
+          stage.release.request.body.lease.leaseVersion--;
+          break;
+        case "unreleased":
+          stage.release.response.released = false;
+          break;
+        case "swapped":
+          input.stages.reverse();
+          break;
+        case "late seed release":
+          stage.release.checkedAt = new Date(input.intervention.committedAt + 1).toISOString();
+          break;
+        case "before durable readback":
+          stage.readback.checkedAt = intentAt;
+          break;
+        case "expired readback window":
+          stage.readback.checkedAt = stage.release.checkedAt;
+          break;
+        case "receipt":
+          stage.readback.response.sourceFactId = "misbound-receipt";
+          break;
+        case "retention": {
+          const retainedSeed = input.retention.revisions[1];
+          assert.ok(retainedSeed);
+          retainedSeed.receiptSha256 = sha256("different-receipt");
+          break;
+        }
+        case "lineage":
+          input.lineage.jobId++;
+          break;
+        case "manifest":
+          input.revised.binding.manifestHash = sha256("unrelated-manifest");
+          break;
+      }
+      await assert.rejects(readFileSelectionWriterSettlement(f.journal, input), refusal);
+    }
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      "unused-fixture",
+    );
+    await assert.rejects(readFileSelectionWriterSettlement(reopened, f.observations), refusal);
+    const intact = await readFile(f.reservation);
+    await writeFile(f.reservation, "{}\n");
+    await assert.rejects(readFileSelectionWriterSettlement(f.journal, f.observations), refusal);
+    assert.equal(await readFile(f.reservation, "utf8"), "{}\n");
+    await writeFile(f.reservation, intact);
+    for (const fault of writerOwnershipFaults) {
+      const broken = await writerSettlementFixture(t, fault);
+      await assert.rejects(
+        readFileSelectionWriterSettlement(broken.journal, broken.observations),
+        refusal,
+        fault,
+      );
     }
   },
 );

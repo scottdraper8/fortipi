@@ -225,7 +225,13 @@ export class Ledger {
     }
   }
   transaction<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
+    return this.#inTransaction("BEGIN IMMEDIATE", fn);
+  }
+  readSnapshot<T>(fn: () => T): T {
+    return this.#inTransaction("BEGIN DEFERRED", fn);
+  }
+  #inTransaction<T>(begin: "BEGIN IMMEDIATE" | "BEGIN DEFERRED", fn: () => T): T {
+    this.db.exec(begin);
     try {
       const result = fn();
       this.db.exec("COMMIT");
@@ -525,6 +531,14 @@ export class Ledger {
         .prepare("SELECT data FROM jobs WHERE state!='closed' ORDER BY id LIMIT ?")
         .all(this.limits.historyRows) as { data: string }[]
     ).map((r) => (JSON.parse(r.data) as JobRow).assignment.identity);
+  }
+  /** Bounded observational view, including terminal jobs omitted from active enumeration. */
+  retainedJobs(): JobRow[] {
+    const rows = this.db
+      .prepare("SELECT data FROM jobs ORDER BY id LIMIT ?")
+      .all(this.limits.historyRows + 1) as { data: string }[];
+    if (rows.length > this.limits.historyRows) throw new Error("ledger history bound exceeded");
+    return rows.map(({ data }) => JSON.parse(data) as JobRow);
   }
   close(): void {
     this.db.close();
