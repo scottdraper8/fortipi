@@ -24,6 +24,7 @@ import {
   createSelectionOwnership,
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
+  persistFileSelectionStaleExecutorIntent,
   SelectionJournal,
   type SelectionOwnership,
   selectionTarget,
@@ -169,12 +170,14 @@ async function snapshot() {
   return { owned, deployment, peer };
 }
 
-function addCleanupCoordinates(owned: SelectionOwnership) {
+function addCleanupCoordinates(
+  owned: SelectionOwnership,
+  name: "preferred-a" | "stale-executor" = "preferred-a",
+) {
   const { body } = owned;
   const agentId = "fixture-agent";
   const workspaceId = "fixture-workspace";
-  const conversationId = "fixture-preferred-a";
-  const name = "preferred-a";
+  const conversationId = `fixture-${name}`;
   body.agentId = agentId;
   body.workspaceId = workspaceId;
   body.conversations[name] = conversationId;
@@ -401,6 +404,130 @@ test("a failed original ownership write after custody sync remains ambiguous and
   assert.equal((await lstat(path)).ino, before.ino);
   assert.equal((await lstat(custody)).ino, ambiguous.ino);
 });
+
+const staleIntentRefusal = { message: "File-backed stale executor intent refused" };
+
+async function staleWriterFixture(t: TestContext) {
+  const base = await fixture(t);
+  const { directory, owned } = base;
+  addCleanupCoordinates(owned, "stale-executor");
+  const { body } = owned;
+  body.admissions.pop();
+  body.jobs = [];
+  body.setupStage = "exercise-routing";
+  body.setupCase = "stale-executor";
+  body.setupStep = "executor-intervention";
+  delete body.cleanupIntentAt;
+  assert.ok(body.issuanceDeployment);
+  const roles = new RoleContext(
+    body.issuanceDeployment.origin,
+    "synthetic-selection-stale-proof-value",
+  );
+  const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
+  await journal.save();
+  const revocation = body.executorRevocations[1];
+  assert.ok(revocation);
+  const marker = resolve(directory, "stale-executor-revocation-intent.json");
+  return { ...base, journal, revocation, marker, roles };
+}
+
+test(
+  "stale executor intent retains the exact real saved ownership and one original request",
+  posix,
+  async (t) => {
+    const { directory, path, journal, owned, roles, revocation, marker } =
+      await staleWriterFixture(t);
+    const oldBytes = await readFile(path);
+    const before = await lstat(path);
+    const first = persistFileSelectionStaleExecutorIntent(journal, revocation.target);
+    await assert.rejects(
+      persistFileSelectionStaleExecutorIntent(journal, revocation.target),
+      staleIntentRefusal,
+    );
+    const request = await first;
+    assert.deepEqual(request, {
+      operationId: "revokeExecutor",
+      path: { id: revocation.target.executorId },
+      query: {},
+      body: { requestId: revocation.requestId, expectedGeneration: revocation.target.generation },
+    });
+    const markerBytes = await readFile(marker);
+    const saved = await lstat(marker);
+    assert.equal(saved.mode & 0o7777, 0o600);
+    assert.equal(saved.nlink, 1);
+    assert.equal(
+      markerBytes.toString(),
+      `${canonicalJson({ schemaVersion: 1, ownershipSha256: sha256(oldBytes), request })}\n`,
+    );
+    assert.deepEqual(await readFile(path), oldBytes);
+    assert.equal((await lstat(path)).ino, before.ino);
+    assert.equal(owned.body.cleanupIntentAt, undefined);
+    const other = fileSelectionJournal(directory, structuredClone(owned), roles, "unused-fixture");
+    await other.save();
+    await assert.rejects(
+      persistFileSelectionStaleExecutorIntent(other, revocation.target),
+      staleIntentRefusal,
+    );
+    assert.deepEqual(await readFile(marker), markerBytes);
+    assert.equal((await lstat(marker)).ino, saved.ino);
+  },
+);
+
+test(
+  "stale executor writer rejects request, case, inspection and B drift before creating a marker",
+  posix,
+  async (t) => {
+    for (const fault of [
+      "subject",
+      "generation",
+      "stage",
+      "receipt",
+      "inspect",
+      "request",
+      "b",
+      "restore",
+      "disk",
+    ] as const) {
+      const { directory, path, owned, journal, roles, revocation, marker } =
+        await staleWriterFixture(t);
+      let target = structuredClone(revocation.target);
+      let chosen = journal;
+      const { body } = owned;
+      if (fault === "subject") target = { ...target, executorId: "different-target" };
+      if (fault === "generation") target = { ...target, generation: 2 };
+      if (fault === "stage") {
+        body.setupStage = "phase-f-rollout";
+        body.setupCase = null;
+        body.setupStep = "enter-stage";
+      }
+      if (fault === "receipt") revocation.receipt = { state: "unrelated" };
+      if (fault === "inspect") {
+        const inspection = body.admissions[0];
+        assert.ok(inspection);
+        delete inspection.task;
+      }
+      if (fault === "request") revocation.requestId = body.agentRequestId;
+      if (fault === "b") {
+        assert.ok(body.issuanceDeployment);
+        body.issuanceDeployment = {
+          ...body.issuanceDeployment,
+          workerVersionId: "different-phase-b",
+        };
+      }
+      if (["stage", "receipt", "inspect", "request", "b"].includes(fault)) await journal.save();
+      if (fault === "restore")
+        chosen = fileSelectionJournal(directory, structuredClone(owned), roles, "unused-fixture");
+      if (fault === "disk") await saveJson(path, { ...owned, checkedAt }, false);
+      const before = await readFile(path);
+      await assert.rejects(
+        persistFileSelectionStaleExecutorIntent(chosen, target),
+        staleIntentRefusal,
+      );
+      await assert.rejects(lstat(marker), { code: "ENOENT" });
+      assert.deepEqual(await readFile(path), before);
+    }
+  },
+);
 
 test(
   "reads exact saveJson bytes without changing the input, ownership file or journal members",

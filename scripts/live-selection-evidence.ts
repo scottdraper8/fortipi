@@ -2570,38 +2570,38 @@ function selectionJournalPaths(directory: string) {
   };
 }
 
-function selectionCleanupIntentBytes(expected: SelectionOwnership): Buffer {
+function selectionIntentSnapshot(expected: SelectionOwnership) {
   const bytes = Buffer.from(`${canonicalJson(expected)}\n`);
   assert.ok(bytes.length <= 1_048_576);
   const snapshot: unknown = JSON.parse(bytes.toString("utf8"));
   assertSelectionOwnership(snapshot);
+  return { bytes, snapshot };
+}
+
+function intentTimestamp(value: unknown): number {
+  const text = string(value, 24);
+  const time = Date.parse(text);
+  assert.equal(new Date(time).toISOString(), text);
+  return time;
+}
+
+function assertSelectionIntentBasis(snapshot: SelectionOwnership, intentAt: number): void {
   assertProducer(snapshot.producer);
   assert.ok(Number.isSafeInteger(snapshot.jobId) && snapshot.jobId > 0);
   assert.match(string(snapshot.scope), /^[a-z0-9][a-z0-9._-]*$/);
   const { body } = snapshot;
   assert.equal(body.mode, "perform");
-  assert.equal(body.setupStage, "phase-f-rollout");
-  assert.equal(body.setupCase, null);
-  assert.equal(body.setupStep, "enter-stage");
   assert.equal(body.setupFailure, undefined);
   assert.equal(body.cleanup, undefined);
   assert.equal(body.phases.length, 2);
-
-  const timestamp = (value: unknown) => {
-    const text = string(value, 24);
-    const time = Date.parse(text);
-    assert.equal(new Date(time).toISOString(), text);
-    return time;
-  };
-  const intentAt = timestamp(body.cleanupIntentAt);
-  assert.ok(body.createdAt <= intentAt && intentAt <= timestamp(snapshot.checkedAt));
+  assert.ok(body.createdAt <= intentAt && intentAt <= intentTimestamp(snapshot.checkedAt));
   let previousObservation: number | undefined;
   for (const phase of body.phases) {
     rawObject(phase, ["phase", "target", "intentAt", "deployment"]);
     const { deployment, target } = phase;
     assertDeployment(deployment);
-    const phaseIntent = timestamp(phase.intentAt);
-    const observedAt = timestamp(deployment.checkedAt);
+    const phaseIntent = intentTimestamp(phase.intentAt);
+    const observedAt = intentTimestamp(deployment.checkedAt);
     assert.ok(previousObservation === undefined || previousObservation <= phaseIntent);
     assert.ok(phaseIntent <= observedAt && observedAt <= intentAt);
     previousObservation = observedAt;
@@ -2689,7 +2689,14 @@ function selectionCleanupIntentBytes(expected: SelectionOwnership): Buffer {
     jobIds.add(jobId);
     jobAdmissions.add(admission);
   }
+}
 
+function selectionCleanupIntentBytes(expected: SelectionOwnership): Buffer {
+  const { bytes, snapshot } = selectionIntentSnapshot(expected);
+  assert.equal(snapshot.body.setupStage, "phase-f-rollout");
+  assert.equal(snapshot.body.setupCase, null);
+  assert.equal(snapshot.body.setupStep, "enter-stage");
+  assertSelectionIntentBasis(snapshot, intentTimestamp(snapshot.body.cleanupIntentAt));
   return bytes;
 }
 
@@ -2713,12 +2720,11 @@ async function inspectPrivateSelectionRecord(directory: string, path: string) {
   return stat;
 }
 
-async function assertPrivateSelectionOwnershipBytes(directory: string, bytes: Buffer) {
+async function assertPrivateSelectionRecordBytes(directory: string, path: string, bytes: Buffer) {
   assert.ok(bytes.length <= 1_048_576);
-  const { ownership } = selectionJournalPaths(directory);
-  const before = await inspectPrivateSelectionRecord(directory, ownership);
-  assert.ok(bytes.equals(await regularBytes(ownership, bytes.length)));
-  const after = await fs.lstat(ownership);
+  const before = await inspectPrivateSelectionRecord(directory, path);
+  assert.ok(bytes.equals(await regularBytes(path, bytes.length)));
+  const after = await fs.lstat(path);
   assert.ok(
     after.dev === before.dev &&
       after.ino === before.ino &&
@@ -2728,6 +2734,14 @@ async function assertPrivateSelectionOwnershipBytes(directory: string, bytes: Bu
       after.size === before.size &&
       after.mtimeMs === before.mtimeMs &&
       after.ctimeMs === before.ctimeMs,
+  );
+}
+
+function assertPrivateSelectionOwnershipBytes(directory: string, bytes: Buffer) {
+  return assertPrivateSelectionRecordBytes(
+    directory,
+    selectionJournalPaths(directory).ownership,
+    bytes,
   );
 }
 
@@ -2749,7 +2763,9 @@ type FileSelectionWriter = {
   persist: SelectionJournal["persist"];
   intentAttempted: boolean;
   intentInFlight: boolean;
+  staleIntentAttempted: boolean;
   activeSaves: number;
+  savedOwnershipSha256: string | null;
 };
 const fileSelectionWriters = new WeakMap<SelectionJournal, FileSelectionWriter>();
 const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
@@ -2759,7 +2775,8 @@ const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
 export async function persistFileSelectionCleanupIntent(journal: SelectionJournal): Promise<void> {
   const writer = fileSelectionWriters.get(journal);
   const refusal = "File-backed selection cleanup intent refused";
-  if (!writer || writer.intentAttempted || writer.activeSaves !== 0) throw new Error(refusal);
+  if (!writer || writer.intentAttempted || writer.intentInFlight || writer.activeSaves !== 0)
+    throw new Error(refusal);
   writer.intentAttempted = true;
   writer.intentInFlight = true;
   try {
@@ -2800,6 +2817,68 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
   }
 }
 
+/** Bind a local pre-effect request to its latest real owned save. No request is sent. */
+export async function persistFileSelectionStaleExecutorIntent(
+  journal: SelectionJournal,
+  selected: NativeTarget,
+): Promise<OperationRequest<"revokeExecutor">> {
+  const writer = fileSelectionWriters.get(journal);
+  const refusal = "File-backed stale executor intent refused";
+  if (!writer || writer.staleIntentAttempted || writer.intentInFlight || writer.activeSaves !== 0)
+    throw new Error(refusal);
+  writer.staleIntentAttempted = true;
+  writer.intentInFlight = true;
+  try {
+    const { directory } = writer;
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.equal(writer.savedOwnershipSha256, sha256(bytes));
+    const { body } = snapshot;
+    assertSelectionIntentBasis(snapshot, intentTimestamp(snapshot.checkedAt));
+    assert.equal(body.setupStage, "exercise-routing");
+    assert.equal(body.setupCase, "stale-executor");
+    assert.equal(body.setupStep, "executor-intervention");
+    assert.equal(body.cleanupIntentAt, undefined);
+    assert.equal(body.nativeClosure, "running");
+    assert.equal(journal.roles.endpoint, body.issuanceDeployment?.origin);
+    const caseAdmissions = body.admissions.filter((entry) => entry.name === "stale-executor");
+    const [inspection] = caseAdmissions;
+    assert.ok(caseAdmissions.length === 1 && inspection?.turn === "inspect");
+    assert.equal(inspection.task?.status.state, "completed");
+    assert.ok(body.executorRevocations.every((entry) => entry.receipt === undefined));
+    const [owned, duplicate] = body.executorRevocations.filter(
+      (entry) => entry.target.executorId === selected.executorId,
+    );
+    assert.ok(owned && !duplicate);
+    assert.deepEqual(selected, owned.target);
+    const request: OperationRequest<"revokeExecutor"> = {
+      operationId: "revokeExecutor",
+      path: { id: owned.target.executorId },
+      query: {},
+      body: { requestId: owned.requestId, expectedGeneration: owned.target.generation },
+    };
+    sanitizeSelectionIntent.call(journal.roles, snapshot, journal.tokens);
+    const liveBytes = () => Buffer.from(`${canonicalJson(journal.ownership)}\n`);
+    await inspectPrivateSelectionRecord(directory, selectionJournalPaths(directory).custody);
+    await assertPrivateSelectionOwnershipBytes(directory, bytes);
+    assert.ok(bytes.equals(liveBytes()));
+    const marker = resolve(directory, "stale-executor-revocation-intent.json");
+    const value = { schemaVersion: 1, ownershipSha256: sha256(bytes), request };
+    await saveJson(marker, value);
+    await assertPrivateSelectionRecordBytes(
+      directory,
+      marker,
+      Buffer.from(`${canonicalJson(value)}\n`),
+    );
+    await assertPrivateSelectionOwnershipBytes(directory, bytes);
+    assert.ok(bytes.equals(liveBytes()));
+    return request;
+  } catch {
+    throw new Error(refusal);
+  } finally {
+    writer.intentInFlight = false;
+  }
+}
+
 export function fileSelectionJournal(
   directory: string,
   owned: SelectionOwnership,
@@ -2824,7 +2903,9 @@ export function fileSelectionJournal(
     persist,
     intentAttempted: false,
     intentInFlight: false,
+    staleIntentAttempted: false,
     activeSaves: 0,
+    savedOwnershipSha256: null,
   };
   const journal = new SelectionJournal(
     owned,
@@ -2833,8 +2914,13 @@ export function fileSelectionJournal(
     async (ownership, custody) => {
       assert.ok(!writer.intentInFlight, "Selection intent write in progress");
       writer.activeSaves++;
+      writer.savedOwnershipSha256 = null;
       try {
         await persist(ownership, custody);
+        writer.savedOwnershipSha256 = sha256(`${canonicalJson(ownership)}\n`);
+      } catch (error) {
+        writer.savedOwnershipSha256 = null;
+        throw error;
       } finally {
         writer.activeSaves--;
       }
