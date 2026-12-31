@@ -25,6 +25,7 @@ import { RoleContext } from "../../../tests/clients/roles.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
   assertSelectionOwnership,
+  captureFileSelectionCleanupRevocations,
   captureFileSelectionStaleExecutor,
   createSelectionOwnership,
   fileSelectionJournal,
@@ -537,6 +538,35 @@ test(
   },
 );
 
+test(
+  "cleanup capture requires the genuine durable intent on the same file writer",
+  posix,
+  async (t) => {
+    const { directory, owned, roles, journal, path } = await fileWriterFixture(t);
+    const refused = { message: "File-backed cleanup revocation capture refused" };
+    await assert.rejects(captureFileSelectionCleanupRevocations(journal), refused);
+    await assert.rejects(lstat(resolve(directory, "cleanup-revocation-capture")), {
+      code: "ENOENT",
+    });
+    await persistFileSelectionCleanupIntent(journal);
+    const reopened = fileSelectionJournal(
+      directory,
+      structuredClone(owned),
+      roles,
+      "unused-fixture",
+    );
+    await assert.rejects(captureFileSelectionCleanupRevocations(reopened), refused);
+    const before = await readFile(path);
+    await writeFile(path, "{}\n");
+    await assert.rejects(captureFileSelectionCleanupRevocations(journal), refused);
+    await writeFile(path, before);
+    await assert.rejects(captureFileSelectionCleanupRevocations(journal), refused);
+    await assert.rejects(lstat(resolve(directory, "cleanup-revocation-capture")), {
+      code: "ENOENT",
+    });
+  },
+);
+
 test("stale executor intent binds the private transport origin", posix, async (t) => {
   const { directory, owned, roles, revocation, marker } = await staleWriterFixture(t);
   class MismatchedRoleContext extends RoleContext {
@@ -757,7 +787,263 @@ test("owned stale executor capture uses the isolated Workers HTTPS origin", {
       await closed;
     }
   }
+  await exerciseOwnedCleanupCapture(t, root, origin);
 });
+
+async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin: string) {
+  for (const fault of [
+    "none",
+    "lost-response",
+    "occupied-storage",
+    "duplicate-receipt",
+    "missing-stale",
+  ] as const) {
+    const { directory, journal, owned, path, marker, revocation } = await staleWriterFixture(t, {
+      scratch: resolve(root, `cleanup-${fault}`),
+      origin,
+    });
+    const { body } = owned;
+    const peer = body.roles.find((r) => r.name === "peer-b");
+    const other = body.roles.find((r) => r.name === "peer-a");
+    const [otherExecutor] = body.executorRevocations;
+    assert.ok(peer?.mint && peer.credential && other && otherExecutor);
+    other.issuance = "known";
+    other.credential = { ...peer.credential, credentialId: "fixture-peer-a" };
+    other.mint = {
+      role: "executor",
+      expiresAt: body.createdAt + 55 * 60_000,
+      requestId: other.mintRequestId,
+      executorId: otherExecutor.target.executorId,
+      grants: [
+        {
+          grantId: "fixture-peer-a-grant",
+          version: 1,
+          resources: { ...emptySelectionScope(), executorIds: [otherExecutor.target.executorId] },
+        },
+      ],
+    };
+    other.mintSha256 = sha256(canonicalJson(other.mint));
+    await journal.save();
+
+    const cleanupRoot = resolve(directory, "cleanup-revocation-capture");
+    const asReceipt = (id: string) => ({
+      operationId: `fixture-operation-${id}`,
+      revocationId: `fixture-revocation-${id}`,
+    });
+    const staleReceipt = asReceipt("stale");
+    const credentials = body.roles.flatMap((r, roleIndex) =>
+      r.credential
+        ? [
+            {
+              index: body.executorRevocations.length + roleIndex,
+              operationId: "revokeCredential",
+              subject: r.credential.credentialId,
+              body: { requestId: r.revokeRequestId, expectedGeneration: r.credential.generation },
+            },
+          ]
+        : [],
+    );
+    assert.ok(credentials.length >= 3);
+    const expected = [
+      {
+        index: 0,
+        operationId: "revokeExecutor",
+        subject: otherExecutor.target.executorId,
+        body: {
+          requestId: otherExecutor.requestId,
+          expectedGeneration: otherExecutor.target.generation,
+        },
+      },
+      ...credentials,
+    ];
+    const faultRow = credentials[0];
+    assert.ok(faultRow);
+    const pendingRow = credentials[1];
+    assert.ok(pendingRow);
+    const capturePath = (index: number) =>
+      resolve(cleanupRoot, String(index), "revocation-observations/owned-revocations.json");
+    const stalePath = resolve(
+      directory,
+      "stale-executor-capture/revocation-observations/owned-revocations.json",
+    );
+    let cleanupBytes: Buffer | undefined;
+    let staleArrivals = 0;
+    let invalid = false;
+    const sent = new Map<number, number>();
+    const server = createServer(
+      {
+        key: await readFile(resolve(root, "leaf.key")),
+        cert: await readFile(resolve(root, "leaf.pem")),
+      },
+      async (request, response) => {
+        try {
+          assert.equal((request.socket as TLSSocket).servername, syntheticWorkersHostname);
+          assert.equal(request.headers.host, syntheticWorkersHostname);
+          assert.equal(request.headers.authorization, `Bearer ${staleFixtureAdmin}`);
+          assert.equal(request.method, "POST");
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of request) {
+            const bytes = Buffer.from(chunk);
+            size += bytes.length;
+            assert.ok(size <= 1024);
+            chunks.push(bytes);
+          }
+          const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let receipt: ReturnType<typeof asReceipt>;
+          let pending: boolean;
+          if (!cleanupBytes) {
+            staleArrivals++;
+            assert.ok(staleArrivals <= 2);
+            assert.equal(request.url, `/v1/admin/executors/${revocation.target.executorId}/revoke`);
+            const originalIntent = JSON.parse(await readFile(marker, "utf8"));
+            assert.deepEqual(input, originalIntent.request.body);
+            assert.equal(originalIntent.ownershipSha256, sha256(await readFile(path)));
+            pending = staleArrivals === 1;
+            receipt = staleReceipt;
+          } else {
+            const row = expected.find((r) => r.body.requestId === input.requestId);
+            assert.ok(row);
+            assert.equal(
+              request.url,
+              `/v1/admin/${row.operationId === "revokeCredential" ? "credentials" : "executors"}/${row.subject}/revoke`,
+            );
+            assert.deepEqual(input, row.body);
+            assert.deepEqual(await readFile(path), cleanupBytes);
+            const intent = JSON.parse(
+              await readFile(
+                resolve(directory, "selection-cleanup-intent-reservation.json"),
+                "utf8",
+              ),
+            );
+            assert.equal(intent.intentSha256, sha256(cleanupBytes));
+            const count = (sent.get(row.index) ?? 0) + 1;
+            sent.set(row.index, count);
+            assert.ok(count <= (row === pendingRow ? 2 : 1));
+            if (row === faultRow && fault === "lost-response") {
+              response.destroy();
+              return;
+            }
+            if (row === faultRow && fault === "occupied-storage")
+              await mkdir(dirname(capturePath(row.index)), { mode: 0o700 });
+            receipt =
+              row === faultRow && fault === "duplicate-receipt"
+                ? staleReceipt
+                : asReceipt(String(row.index));
+            pending = row === pendingRow && count === 1;
+          }
+          response.writeHead(pending ? 202 : 200, { "Content-Type": "application/json" });
+          response.end(
+            JSON.stringify({
+              ...receipt,
+              state: pending ? "pending" : "complete",
+              pendingRecipients: pending ? [{ kind: "agent", id: "synthetic-recipient" }] : [],
+            }),
+          );
+        } catch {
+          invalid = true;
+          response.destroy();
+        }
+      },
+    );
+    server.listen(443, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const stale = await captureFileSelectionStaleExecutor(journal, revocation.target);
+      const staleBytes = await readFile(stalePath);
+      const markerBytes = await readFile(marker);
+      revocation.receipt = stale.record.response.body;
+      body.setupStage = "phase-f-rollout";
+      body.setupCase = null;
+      body.setupStep = "enter-stage";
+      await journal.save();
+      await persistFileSelectionCleanupIntent(journal);
+      cleanupBytes = await readFile(path);
+      if (fault === "missing-stale") await rm(stalePath);
+      const result = await captureFileSelectionCleanupRevocations(journal);
+      assert.equal(staleArrivals, 2);
+      assert.equal(invalid, false);
+      assert.equal(result.length, body.roles.length + body.executorRevocations.length);
+      assert.deepEqual(
+        [...sent],
+        expected.map((row) => [row.index, row === pendingRow ? 2 : 1]),
+      );
+      assert.deepEqual(await readFile(path), cleanupBytes);
+      assert.deepEqual(await readFile(marker), markerBytes);
+      assert.deepEqual(
+        result[1],
+        fault === "missing-stale"
+          ? { index: 1, state: "unknown" }
+          : {
+              index: 1,
+              state: "complete",
+              stored: { byteLength: staleBytes.length, sha256: sha256(staleBytes) },
+            },
+      );
+      if (fault !== "missing-stale") assert.deepEqual(await readFile(stalePath), staleBytes);
+      const noIssue = body.roles.findIndex((role) => role.issuance === "not-attempted") + 2;
+      assert.ok(noIssue >= 2);
+      assert.deepEqual(result[noIssue], { index: noIssue, state: "not-issued" });
+      for (const row of expected) {
+        if (
+          row === faultRow &&
+          ["lost-response", "occupied-storage", "duplicate-receipt"].includes(fault)
+        ) {
+          assert.deepEqual(result[row.index], { index: row.index, state: "unknown" });
+          await assert.rejects(lstat(capturePath(row.index)), { code: "ENOENT" });
+          continue;
+        }
+        const expectedRecord: Record<string, unknown> = {
+          schemaVersion: 1,
+          sourceCommit: owned.sourceCommit,
+          candidateSha256: owned.candidateSha256,
+          scope: owned.scope,
+          producer: owned.producer,
+          jobId: owned.jobId,
+          deployment: body.issuanceDeployment,
+          ownershipSha256: sha256(cleanupBytes),
+          intentSha256: sha256(
+            await readFile(resolve(directory, "selection-cleanup-intent-reservation.json")),
+          ),
+          index: row.index,
+          observationCount: row === pendingRow ? 2 : 1,
+          request: {
+            operationId: row.operationId,
+            path: { id: row.subject },
+            query: {},
+            body: row.body,
+          },
+          response: {
+            status: 200,
+            body: { ...asReceipt(String(row.index)), state: "complete", pendingRecipients: [] },
+          },
+        };
+        const captured: Buffer = await readFile(capturePath(row.index));
+        assert.equal(captured.toString(), `${canonicalJson(expectedRecord)}\n`);
+        assert.deepEqual(result[row.index], {
+          index: row.index,
+          state: "complete",
+          stored: { byteLength: captured.length, sha256: sha256(captured) },
+        });
+      }
+      const closedCount = [...sent];
+      await assert.rejects(captureFileSelectionCleanupRevocations(journal));
+      const reopened = fileSelectionJournal(
+        directory,
+        structuredClone(owned),
+        new RoleContext(origin, staleFixtureAdmin),
+        "unused-fixture",
+      );
+      await assert.rejects(captureFileSelectionCleanupRevocations(reopened));
+      assert.deepEqual([...sent], closedCount);
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  }
+}
 
 test(
   "reads exact saveJson bytes without changing the input, ownership file or journal members",

@@ -2759,12 +2759,23 @@ export async function assertLocalSelectionCleanupIntentReadback(
   }
 }
 
+type SelectionRevocationRequest = Parameters<RoleContext["reserveRevocationCollector"]>[0];
+type SelectionRevocationResult = ReturnType<RoleContext["readRevocationCollector"]>;
+
 type FileSelectionWriter = {
   directory: string;
   persist: SelectionJournal["persist"];
   intentAttempted: boolean;
   intentInFlight: boolean;
   staleIntentAttempted: boolean;
+  staleRevocation?: {
+    request: SelectionRevocationRequest;
+    deployment: DeploymentIdentity;
+    intentBytes: Buffer;
+    captured?: { bytes: Buffer; observation: SelectionRevocationResult };
+  };
+  cleanupIntent?: { ownershipBytes: Buffer; reservationBytes: Buffer };
+  cleanupCaptureAttempted?: boolean;
   activeSaves: number;
   savedOwnershipSha256: string | null;
 };
@@ -2797,18 +2808,23 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
     expected.checkedAt = now;
     expected.body.cleanupIntentAt = now;
     const bytes = selectionCleanupIntentBytes(expected);
-    assert.equal(journal.roles.endpoint, expected.body.issuanceDeployment?.origin);
+    assert.ok(expected.body.issuanceDeployment);
+    assertSelectionRevocationOrigin.call(journal.roles, expected.body.issuanceDeployment.origin);
     sanitizeSelectionIntent.call(journal.roles, expected, journal.tokens);
     const custody = structuredClone(journal.custody);
     await inspectPrivateSelectionRecord(directory, selectionJournalPaths(directory).custody);
     await assertPrivateSelectionOwnershipBytes(directory, previous);
     assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
     // Keep the reservation outside the archived ownership and custody subdirectories.
-    await saveJson(resolve(directory, "selection-cleanup-intent-reservation.json"), {
+    const reservation = {
       schemaVersion: 1,
       predecessorSha256: sha256(previous),
       intentSha256: sha256(bytes),
-    });
+    };
+    const reservationPath = resolve(directory, "selection-cleanup-intent-reservation.json");
+    const reservationBytes = Buffer.from(`${canonicalJson(reservation)}\n`);
+    await saveJson(reservationPath, reservation);
+    await assertPrivateSelectionRecordBytes(directory, reservationPath, reservationBytes);
     await assertPrivateSelectionOwnershipBytes(directory, previous);
     assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
     await writer.persist(expected, custody);
@@ -2816,6 +2832,7 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
     assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
     journal.ownership.checkedAt = now;
     journal.ownership.body.cleanupIntentAt = now;
+    writer.cleanupIntent = { ownershipBytes: bytes, reservationBytes };
   } catch {
     throw new Error(refusal);
   } finally {
@@ -2894,6 +2911,12 @@ async function runFileSelectionStaleExecutorIntent(
     const marker = resolve(directory, "stale-executor-revocation-intent.json");
     const value = { schemaVersion: 1, ownershipSha256, request };
     const intentBytes = Buffer.from(`${canonicalJson(value)}\n`);
+    const stale: NonNullable<FileSelectionWriter["staleRevocation"]> = {
+      request: structuredClone(request),
+      deployment: body.issuanceDeployment,
+      intentBytes,
+    };
+    writer.staleRevocation = stale;
     await saveJson(marker, value);
     const checkIntent = async () => {
       await assertPrivateSelectionRecordBytes(directory, marker, intentBytes);
@@ -2906,17 +2929,12 @@ async function runFileSelectionStaleExecutorIntent(
     await fs.mkdir(root, { mode: 0o700 });
     await using parent = await fs.open(directory, "r");
     await parent.sync();
-    const handle = reserveSelectionRevocation.call(roles, request);
-    const deadline = Date.now() + 15000;
-    while (true) {
-      await checkIntent();
-      const observed = await observeSelectionRevocation.call(roles, request, deadline);
-      if (readSelectionRevocation.call(roles, observed).response.status === 200) break;
-      assert.ok(Date.now() + 100 < deadline);
-      await delay(100);
-    }
-    const completed = completeSelectionRevocation.call(roles, handle);
-    assert.deepEqual(completed.request, request);
+    const completed = await observeOwnedSelectionRevocation(
+      roles,
+      request,
+      Date.now() + 15_000,
+      checkIntent,
+    );
     const record = {
       schemaVersion: 1,
       sourceCommit: snapshot.sourceCommit,
@@ -2933,7 +2951,224 @@ async function runFileSelectionStaleExecutorIntent(
     await checkIntent();
     const stored = await storeSelectionRevocationCapture(root, captureBytes);
     await checkIntent();
+    stale.captured = { bytes: captureBytes, observation: structuredClone(completed) };
     return { request, capture: { record, stored } };
+  } catch {
+    throw new Error(refusal);
+  } finally {
+    writer.intentInFlight = false;
+  }
+}
+
+async function observeOwnedSelectionRevocation(
+  roles: RoleContext,
+  request: SelectionRevocationRequest,
+  deadline: number,
+  checkIntent: () => Promise<void>,
+) {
+  const handle = reserveSelectionRevocation.call(roles, request);
+  while (true) {
+    await checkIntent();
+    const observed = await observeSelectionRevocation.call(roles, request, deadline);
+    if (readSelectionRevocation.call(roles, observed).response.status === 200) break;
+    assert.ok(Date.now() + 100 < deadline);
+    await delay(100);
+  }
+  const completed = completeSelectionRevocation.call(roles, handle);
+  assert.deepEqual(completed.request, request);
+  return completed;
+}
+
+type SelectionCleanupCaptureRow = {
+  state: "ready" | "retained-stale" | "not-issued" | "unknown";
+  request?: SelectionRevocationRequest;
+  priorReceipt?: unknown;
+};
+
+function ownedCleanupCaptureRows(
+  body: SelectionOwnership["body"],
+  stale?: SelectionRevocationRequest,
+): SelectionCleanupCaptureRow[] {
+  const rows: SelectionCleanupCaptureRow[] = body.executorRevocations.map((row, index) => {
+    const issued = body.roles.find(({ name }) => name === (index === 0 ? "peer-a" : "peer-b"));
+    assert.ok(issued);
+    if (issued.issuance === "not-attempted") return { state: "not-issued" };
+    const request: SelectionRevocationRequest = {
+      operationId: "revokeExecutor",
+      path: { id: row.target.executorId },
+      query: {},
+      body: { requestId: row.requestId, expectedGeneration: row.target.generation },
+    };
+    if (stale && canonicalJson(stale) === canonicalJson(request))
+      return { state: "retained-stale", request, priorReceipt: row.receipt };
+    // Without an exact remembered intervention there is no safe way to pick the other executor.
+    if (
+      !stale ||
+      row.requestId === stale.body.requestId ||
+      row.receipt !== undefined ||
+      issued.issuance !== "known"
+    )
+      return { state: "unknown" };
+    return { state: "ready", request };
+  });
+  for (const row of body.roles) {
+    if (row.issuance === "not-attempted") rows.push({ state: "not-issued" });
+    else if (row.issuance !== "known" || !row.credential) rows.push({ state: "unknown" });
+    else
+      rows.push({
+        state: "ready",
+        request: {
+          operationId: "revokeCredential",
+          path: { id: row.credential.credentialId },
+          query: {},
+          body: { requestId: row.revokeRequestId, expectedGeneration: row.credential.generation },
+        },
+      });
+  }
+  return rows;
+}
+
+/** Capture revocation evidence only. Does not settle other resources, archive custody, or grant F authority. */
+export async function captureFileSelectionCleanupRevocations(journal: SelectionJournal) {
+  const writer = fileSelectionWriters.get(journal);
+  const intent = writer?.cleanupIntent;
+  const refusal = "File-backed cleanup revocation capture refused";
+  if (
+    !writer ||
+    !intent ||
+    writer.intentInFlight ||
+    writer.activeSaves !== 0 ||
+    writer.cleanupCaptureAttempted
+  )
+    throw new Error(refusal);
+  writer.cleanupCaptureAttempted = true;
+  writer.intentInFlight = true;
+  try {
+    const { directory, staleRevocation } = writer;
+    const roles = journal.roles;
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const deployment = snapshot.body.issuanceDeployment;
+    assert.ok(deployment);
+    assertSelectionRevocationOrigin.call(roles, deployment.origin);
+    sanitizeSelectionIntent.call(roles, snapshot, journal.tokens);
+    const reservation = resolve(directory, "selection-cleanup-intent-reservation.json");
+    const checkIntent = async () => {
+      await assertPrivateSelectionRecordBytes(directory, reservation, intent.reservationBytes);
+      await assertPrivateSelectionOwnershipBytes(directory, bytes);
+      assert.ok(
+        journal.roles === roles &&
+          bytes.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)),
+      );
+    };
+    await checkIntent();
+    const stale =
+      staleRevocation &&
+      canonicalJson(staleRevocation.deployment) === canonicalJson(deployment) &&
+      snapshot.body.executorRevocations.some(
+        ({ requestId, target }) =>
+          requestId === staleRevocation.request.body.requestId &&
+          target.executorId === staleRevocation.request.path.id &&
+          target.generation === staleRevocation.request.body.expectedGeneration,
+      )
+        ? staleRevocation
+        : undefined;
+    const rows = ownedCleanupCaptureRows(snapshot.body, stale?.request);
+    const directoryRoot = resolve(directory, "cleanup-revocation-capture");
+    await fs.mkdir(directoryRoot, { mode: 0o700 });
+    await using parent = await fs.open(directory, "r");
+    await parent.sync();
+    const slots = rows.map((_, index) => resolve(directoryRoot, String(index)));
+    for (const slot of slots) await fs.mkdir(slot, { mode: 0o700 });
+    await using root = await fs.open(directoryRoot, "r");
+    await root.sync();
+
+    const operationIds = new Set<string>();
+    const revocationIds = new Set<string>();
+    const claim = ({ response: { body } }: SelectionRevocationResult) => {
+      assert.ok(!operationIds.has(body.operationId) && !revocationIds.has(body.revocationId));
+      operationIds.add(body.operationId);
+      revocationIds.add(body.revocationId);
+    };
+    let original: { byteLength: number; sha256: string } | undefined;
+    const staleRow = rows.find(({ state }) => state === "retained-stale");
+    if (staleRow && stale?.captured) {
+      const { captured } = stale;
+      claim(captured.observation);
+      try {
+        assert.deepEqual(staleRow.priorReceipt, captured.observation.response.body);
+        await assertPrivateSelectionRecordBytes(
+          directory,
+          resolve(directory, "stale-executor-revocation-intent.json"),
+          stale.intentBytes,
+        );
+        await assertPrivateSelectionRecordBytes(
+          directory,
+          resolve(
+            directory,
+            "stale-executor-capture/revocation-observations/owned-revocations.json",
+          ),
+          captured.bytes,
+        );
+        original = { byteLength: captured.bytes.length, sha256: sha256(captured.bytes) };
+      } catch {
+        // A missing or mismatched original is not a license to repeat it.
+      }
+    }
+
+    const deadline = Date.now() + 95_000;
+    const results: {
+      index: number;
+      state: "complete" | "unknown" | "not-issued";
+      stored?: { byteLength: number; sha256: string };
+    }[] = [];
+    for (const [index, row] of rows.entries()) {
+      await checkIntent();
+      if (row.state === "retained-stale" && original) {
+        results.push({ index, state: "complete", stored: original });
+      } else if (row.state === "ready" && row.request) {
+        let stored: { byteLength: number; sha256: string } | undefined;
+        try {
+          const completed = await observeOwnedSelectionRevocation(
+            roles,
+            row.request,
+            Math.min(deadline, Date.now() + 15_000),
+            checkIntent,
+          );
+          claim(completed);
+          const record = {
+            schemaVersion: 1,
+            sourceCommit: snapshot.sourceCommit,
+            candidateSha256: snapshot.candidateSha256,
+            scope: snapshot.scope,
+            producer: snapshot.producer,
+            jobId: snapshot.jobId,
+            deployment,
+            ownershipSha256: sha256(bytes),
+            intentSha256: sha256(intent.reservationBytes),
+            index,
+            ...completed,
+          };
+          sanitizeSelectionIntent.call(roles, record, journal.tokens);
+          const slot = slots[index];
+          assert.ok(slot);
+          await checkIntent();
+          stored = await storeSelectionRevocationCapture(
+            slot,
+            Buffer.from(`${canonicalJson(record)}\n`),
+          );
+        } catch {
+          // An ambiguous send or storage failure leaves this row unknown; never send it again.
+        }
+        results.push(stored ? { index, state: "complete", stored } : { index, state: "unknown" });
+      } else {
+        results.push({ index, state: row.state === "not-issued" ? "not-issued" : "unknown" });
+      }
+    }
+    await checkIntent();
+    return results;
   } catch {
     throw new Error(refusal);
   } finally {
@@ -2976,6 +3211,7 @@ export function fileSelectionJournal(
     async (ownership, custody) => {
       assert.ok(!writer.intentInFlight, "Selection intent write in progress");
       writer.activeSaves++;
+      delete writer.cleanupIntent;
       writer.savedOwnershipSha256 = null;
       try {
         await persist(ownership, custody);
