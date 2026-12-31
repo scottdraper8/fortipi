@@ -3291,7 +3291,11 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
         }
         results.push(stored ? { index, state: "complete", stored } : { index, state: "unknown" });
       } else {
-        if (row.state === "not-issued") retained.push({ index, source: "not-issued" });
+        if (
+          row.state === "not-issued" &&
+          snapshot.body.executorRevocations[index]?.receipt === undefined
+        )
+          retained.push({ index, source: "not-issued" });
         results.push({ index, state: row.state === "not-issued" ? "not-issued" : "unknown" });
       }
     }

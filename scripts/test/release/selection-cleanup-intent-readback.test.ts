@@ -2026,6 +2026,8 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         if (fault === "transient-context") assert.equal(journal.roles, roles);
         await assert.rejects(captureFileSelectionCleanupRevocations(journal));
         await assert.rejects(readFileSelectionRevocationArchiveMembers(journal), projectionRefused);
+        assert.equal(arrivals, fault === "transient-context" ? 3 : 2);
+        assert.equal(invalid, false);
         continue;
       }
       const result = await captureFileSelectionCleanupRevocations(journal);
@@ -2122,7 +2124,11 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       );
       await assert.rejects(readFileSelectionRevocationArchiveMembers(reopened), projectionRefused);
       if (fault === "none") {
-        for (const { stored } of result) if (stored) stored.sha256 = "caller-mutated";
+        const staleStored = result[1]?.stored;
+        assert.ok(staleStored);
+        staleStored.sha256 = "caller-mutated";
+        for (const { index, stored } of result)
+          if (index !== 1 && stored) assert.ok(Object.isFrozen(stored));
         const projection = await readFileSelectionRevocationArchiveMembers(journal);
         const reserve = await readFile(
           resolve(directory, "selection-cleanup-intent-reservation.json"),
