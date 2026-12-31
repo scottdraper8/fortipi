@@ -10,6 +10,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -20,7 +21,14 @@ import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { type TestContext, test } from "node:test";
 import type { TLSSocket } from "node:tls";
-import { manifestDigest } from "../../../packages/fortipi-contract/dist/index.js";
+import { FortiPiClient } from "../../../packages/fortipi-client/dist/node.js";
+import { protocol } from "../../../packages/fortipi-client/test/fixtures/wire.ts";
+import {
+  type CommitReceipt,
+  manifestDigest,
+  type WorkspaceBinding,
+  type WorkspaceOperationLease,
+} from "../../../packages/fortipi-contract/dist/index.js";
 import { syntheticWorkersHostname } from "../../../tests/clients/fixture-tls.ts";
 import { emptySelectionScope } from "../../../tests/clients/live-selection-tools.ts";
 import { RoleContext } from "../../../tests/clients/roles.ts";
@@ -35,6 +43,7 @@ import {
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
+  publishNotes,
   readFileSelectionNativeSettlement,
   readFileSelectionWriterReleases,
   readFileSelectionWriterSettlement,
@@ -1469,6 +1478,373 @@ test("writer receipt capture uses the two original GETs only after synced intent
       assert.equal(invalid, false);
       assert.equal(arrived, mode === "complete" ? 2 : mode === "no-original-release" ? 0 : 1);
       assert.deepEqual(await readFile(f.path), ownership);
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  }
+});
+
+test("original writer release pair survives genuine file and HTTPS capture", {
+  timeout: 195_000,
+  skip:
+    !process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT &&
+    "requires the dedicated synthetic Linux namespace",
+}, async (t) => {
+  const root = process.env.FORTIPI_SYNTHETIC_STALE_NAMESPACE_ROOT;
+  assert.ok(root);
+  await assertIsolatedSyntheticOrigin(root);
+  const origin = `https://${syntheticWorkersHostname}`;
+  const writerBearer = "synthetic_scoped_writer_pair_not_a_credential";
+  for (const mode of ["complete", "post-release-save-failure"] as const) {
+    const f = await fileWriterFixture(t, { scratch: resolve(root, `writer-pair-${mode}`), origin });
+    const { body } = f.owned;
+    body.stages.length = 0;
+    const move = Date.now() - Date.parse(checkedAt) - 120_000;
+    const moveTimestamp = (value: string) => new Date(Date.parse(value) + move).toISOString();
+    body.createdAt += move;
+    for (const phase of body.phases) {
+      phase.intentAt = moveTimestamp(phase.intentAt);
+      assert.ok(phase.deployment);
+      phase.deployment.checkedAt = moveTimestamp(phase.deployment.checkedAt);
+    }
+    assert.ok(body.issuanceDeployment && body.workspaceId);
+    body.issuanceDeployment.checkedAt = moveTimestamp(body.issuanceDeployment.checkedAt);
+    for (const role of body.roles) {
+      if (!role.mint) continue;
+      role.mint.expiresAt = body.createdAt + 55 * 60_000;
+      role.mintSha256 = sha256(canonicalJson(role.mint));
+    }
+    const scoped = body.roles.find(({ name }) => name === "writer");
+    assert.ok(scoped?.mint?.role === "client" && scoped.credential);
+    scoped.mint.grants[0]?.resources.actions.push(
+      "workspace.write",
+      "workspace.read",
+      "workspaces.read",
+    );
+    scoped.mintSha256 = sha256(canonicalJson(scoped.mint));
+    const credential = scoped.credential;
+    f.journal.tokens.push(writerBearer);
+    f.journal.issued.set("writer", {
+      state: "issued",
+      role: "client",
+      credential,
+      token: writerBearer,
+      expiresAt: body.createdAt + 55 * 60_000,
+    });
+    await f.journal.save();
+
+    const workspace = `/v1/workspaces/${body.workspaceId}`;
+    const initial: WorkspaceBinding = {
+      workspaceId: body.workspaceId,
+      bindingVersion: 1,
+      config: { kind: "computer" },
+      revision: "r1",
+      availability: "available",
+      manifestHash: await manifestDigest({ version: 1, entries: [] }),
+    };
+    let current = initial;
+    let lease: WorkspaceOperationLease | undefined;
+    let deadline: number;
+    let uploaded: { id: string; hash: string; commitId: string; contents?: Buffer } | undefined;
+    let sealed: Buffer | undefined;
+    const receipts: CommitReceipt[] = [];
+    const releases: string[] = [];
+    const gets: string[] = [];
+    let invalid = false;
+    let wireStage = "startup";
+    const server = createServer(
+      {
+        key: await readFile(resolve(root, "leaf.key")),
+        cert: await readFile(resolve(root, "leaf.pem")),
+      },
+      async (req, res) => {
+        const send = (status: number, value: unknown) =>
+          res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+        try {
+          assert.equal((req.socket as TLSSocket).servername, syntheticWorkersHostname);
+          const url = new URL(req.url ?? "", origin);
+          const path = url.pathname;
+          if (path === "/v1/protocol") {
+            wireStage = "protocol";
+            assert.equal(req.method, "GET");
+            assert.equal(req.headers.authorization, undefined);
+            send(200, protocol);
+            return;
+          }
+          if (req.method === "GET" && path.startsWith(`${workspace}/commits/`)) {
+            wireStage = "receipt";
+            assert.equal(req.headers.authorization, `Bearer ${writerFixtureAdmin}`);
+            assert.ok(sealed);
+            assert.deepEqual(await readFile(f.path), sealed);
+            const found = receipts[gets.length];
+            assert.ok(found);
+            assert.equal(path, `${workspace}/commits/${found.commitId}`);
+            assert.equal(url.search, `?commitDigest=${found.commitDigest}`);
+            gets.push(found.commitId);
+            send(200, found);
+            return;
+          }
+          assert.equal(req.headers.authorization, `Bearer ${writerBearer}`);
+          if (req.method === "GET") {
+            wireStage = "read";
+            if (path === workspace) {
+              send(200, current);
+            } else {
+              assert.equal(path, `${workspace}/read`);
+              assert.equal(url.searchParams.get("path"), "notes.txt");
+              assert.equal(url.searchParams.get("revision"), current.revision);
+              const bytes = uploaded?.contents;
+              assert.ok(bytes);
+              res
+                .writeHead(200, {
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": bytes.length,
+                  "X-Content-Sha256": sha256(bytes),
+                })
+                .end(bytes);
+            }
+            return;
+          }
+          const chunks: Buffer[] = [];
+          for await (const part of req) chunks.push(part as Buffer);
+          const bytes = Buffer.concat(chunks);
+          if (req.method === "PUT") {
+            wireStage = "chunk";
+            assert.ok(uploaded && lease);
+            const hash = sha256(bytes);
+            assert.equal(path, `${workspace}/uploads/${uploaded.id}/blobs/${hash}/chunks/0`);
+            assert.equal(url.searchParams.get("sha256"), hash);
+            assert.equal(url.searchParams.get("length"), String(bytes.length));
+            uploaded.contents = bytes;
+            res.writeHead(204).end();
+            return;
+          }
+          assert.equal(req.method, "POST");
+          if (path === `${workspace}/leases`) {
+            wireStage = "acquire";
+            const acquire = object(JSON.parse(bytes.toString("utf8")));
+            deadline = Number(acquire.deadline);
+            assert.equal(acquire.baseRevision, current.revision);
+            assert.equal(acquire.bindingVersion, current.bindingVersion);
+            lease = {
+              ownerKind: "workspace-operation",
+              operationId: String(acquire.operationId),
+              credential,
+              registrationId: "fixture-registration",
+              leaseId: `writer-lease-${receipts.length}`,
+              workspaceId: initial.workspaceId,
+              executorId: initial.workspaceId,
+              executorGeneration: initial.bindingVersion,
+              baseRevision: current.revision,
+              leaseVersion: 1,
+              fence: String(receipts.length === 0 ? 2 : 6),
+              expiresAt: Math.min(Date.now() + 30000, deadline),
+            };
+            send(201, lease);
+            return;
+          }
+          assert.ok(lease);
+          const oldPath = `${workspace}/leases/${lease.leaseId}`;
+          if (path === `${oldPath}/renew`) {
+            wireStage = "renew";
+            assert.deepEqual(object(JSON.parse(bytes.toString("utf8"))).lease, lease);
+            lease = {
+              ...lease,
+              leaseVersion: lease.leaseVersion + 1,
+              expiresAt: Math.min(Date.now() + 30000, deadline),
+            };
+            send(200, lease);
+          } else if (path === `${workspace}/uploads`) {
+            wireStage = "begin";
+            const upload = object(JSON.parse(bytes.toString("utf8")));
+            assert.deepEqual(upload.lease, lease);
+            uploaded = {
+              id: String(upload.requestId),
+              hash: String(upload.manifestHash),
+              commitId: String(upload.commitId),
+            };
+            send(201, {
+              uploadId: uploaded.id,
+              manifestHash: uploaded.hash,
+              baseRevision: lease.baseRevision,
+              state: "open",
+              receivedChunks: [],
+              expiresAt: Date.now() + 900000,
+            });
+          } else if (path === `${workspace}/uploads/${uploaded?.id}/validate`) {
+            wireStage = "validate";
+            assert.ok(uploaded?.contents && bytes.length === 0);
+            send(200, {
+              uploadId: uploaded.id,
+              manifestHash: uploaded.hash,
+              stageId: `stage-${receipts.length}`,
+              validated: true,
+            });
+          } else if (path === `${workspace}/uploads/${uploaded?.id}/commit`) {
+            wireStage = "commit";
+            assert.ok(uploaded?.contents);
+            const commit = object(JSON.parse(bytes.toString("utf8")));
+            assert.deepEqual(commit.lease, lease);
+            assert.equal(commit.uploadId, uploaded.id);
+            assert.equal(commit.commitId, uploaded.commitId);
+            assert.equal(commit.manifestHash, uploaded.hash);
+            const receipt: CommitReceipt = {
+              providerKind: "computer",
+              workspaceId: current.workspaceId,
+              operationId: lease.operationId,
+              commitId: uploaded.commitId,
+              commitDigest: sha256(canonicalJson(commit)),
+              baseRevision: current.revision,
+              revision: receipts.length === 0 ? "r2" : "r6",
+              manifestHash: uploaded.hash,
+              sourceFactId: `source-${receipts.length}`,
+              committedAt: Date.now(),
+              storeRef: { stageId: String(commit.stageId) },
+            };
+            receipts.push(receipt);
+            current = {
+              ...current,
+              revision: receipt.revision,
+              manifestHash: receipt.manifestHash,
+            };
+            send(200, receipt);
+          } else {
+            wireStage = "release";
+            assert.equal(path, `${oldPath}/release`);
+            const release = object(JSON.parse(bytes.toString("utf8")));
+            assert.equal(release.reason, "completed");
+            assert.deepEqual(release.lease, lease);
+            const saved: unknown = JSON.parse(await readFile(f.path, "utf8"));
+            assertSelectionOwnership(saved);
+            const row = saved.body.stages[releases.length];
+            assert.ok(row && !row.released);
+            assert.equal(row.releaseRequestId, release.requestId);
+            assert.deepEqual(row.receipt, receipts[releases.length]);
+            releases.push(lease.leaseId);
+            if (mode === "post-release-save-failure") {
+              const custodyDirectory = dirname(f.custody);
+              await rename(custodyDirectory, resolve(f.scratch, "displaced-custody"));
+              await writeFile(custodyDirectory, "fault\n", { flag: "wx", mode: 0o600 });
+            }
+            send(200, { leaseId: lease.leaseId, released: true });
+          }
+        } catch {
+          invalid = true;
+          res.destroy();
+        }
+      },
+    );
+
+    server.listen(443, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const client = new FortiPiClient({ endpoint: origin, credentials: async () => writerBearer });
+      if (mode === "post-release-save-failure") {
+        await assert.rejects(
+          publishNotes(f.journal, client, initial, Buffer.from("original seed")),
+        );
+        const unfilled = await writerSettlementFixture(t);
+        const { stages: _stages, ...basis } = unfilled.observations;
+        await assert.rejects(captureFileSelectionWriterSettlement(f.journal, basis), {
+          message: "File-backed selection writer settlement capture refused",
+        });
+        assert.equal(invalid, false, "failed-save wire transcript invalid");
+        assert.equal(f.owned.body.stages[0]?.released, true);
+        const disk: unknown = JSON.parse(await readFile(f.path, "utf8"));
+        assertSelectionOwnership(disk);
+        assert.equal(disk.body.stages[0]?.released, undefined);
+        assert.deepEqual(releases, ["writer-lease-0"]);
+        assert.deepEqual(gets, []);
+        continue;
+      }
+      const seed = await publishNotes(f.journal, client, initial, Buffer.from("original seed"));
+      current = { ...current, revision: "r5", manifestHash: sha256("revision 5") };
+      const revised = await publishNotes(
+        f.journal,
+        client,
+        current,
+        Buffer.from("original revision"),
+      );
+      assert.deepEqual(releases, ["writer-lease-0", "writer-lease-1"]);
+      await persistFileSelectionCleanupIntent(f.journal);
+      sealed = await readFile(f.path);
+      const labels = [
+        "create",
+        "seed",
+        "preferred-a",
+        "preferred-b",
+        "override-a",
+        "stale-revision",
+      ] as const;
+      const retention: SelectionWorkspaceLedger = {
+        workspaceId: initial.workspaceId,
+        retainedLimit: 8,
+        currentRevision: revised.receipt.revision,
+        revisions: ([1, 2, 3, 4, 5, 6] as const).map((version, index) => {
+          const label = labels[index];
+          assert.ok(label);
+          const publication =
+            label === "seed" ? seed : label === "stale-revision" ? revised : undefined;
+          return {
+            version,
+            label,
+            revision: `r${version}`,
+            bindingVersion: 1,
+            manifestHash:
+              publication?.receipt.manifestHash ??
+              (index === 0 ? initial.manifestHash : sha256(`revision ${index + 1}`)),
+            baseRevision: index === 0 ? null : `r${index}`,
+            commitId: publication?.receipt.commitId ?? (index === 0 ? null : `retained-${index}`),
+            commitDigest:
+              publication?.receipt.commitDigest ??
+              (index === 0 ? null : sha256(`committed ${index}`)),
+            receiptSha256: publication
+              ? sha256(canonicalJson(publication.receipt))
+              : index === 0
+                ? null
+                : sha256(`retained receipt ${index}`),
+          };
+        }),
+      };
+      const basis = {
+        lineage: {
+          sourceCommit: f.owned.sourceCommit,
+          candidateSha256: f.owned.candidateSha256,
+          scope: f.owned.scope,
+          producer: f.owned.producer,
+          jobId: f.owned.jobId,
+          deployment: body.issuanceDeployment,
+        },
+        seed: seed.workspace,
+        revised: revised.workspace,
+        intervention: revised.receipt,
+        retention,
+      };
+      const result = await captureFileSelectionWriterSettlement(f.journal, basis);
+      assert.equal(result.verification.ownershipSha256, sha256(sealed));
+      assert.deepEqual(
+        result.observations.stages.map(({ release }) => release.response.leaseId),
+        releases,
+      );
+      assert.deepEqual(
+        gets,
+        receipts.map(({ commitId }) => commitId),
+      );
+      assert.deepEqual(
+        result.observations.stages.map(({ readback }) => readback.response),
+        receipts,
+      );
+      await assert.rejects(captureFileSelectionWriterSettlement(f.journal, basis), {
+        message: "File-backed selection writer settlement capture refused",
+      });
+      assert.equal(gets.length, 2);
+      assert.equal(releases.length, 2);
+      assert.equal(invalid, false, "complete wire transcript invalid");
+    } catch {
+      throw new Error(`Original writer pair ${mode}: ${wireStage}${invalid ? "-invalid" : ""}`);
     } finally {
       const closed = once(server, "close");
       server.close();

@@ -21,7 +21,7 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const script = fileURLToPath(import.meta.url);
 const network = "/proc/self/ns/net";
 const mounts = "/proc/self/ns/mnt";
-const captureTest = "owned stale executor capture uses the isolated Workers HTTPS origin";
+const captureTest = "original writer release pair survives genuine file and HTTPS capture";
 const stages = [
   "controller",
   "namespaces",
@@ -33,7 +33,7 @@ const stages = [
 ] as const;
 let stage: (typeof stages)[number] = "controller";
 const captureRefusal =
-  /Synthetic capture case capture-(?:success|ambiguous|occupied|wrong|unsaved): (?:invalid-request|requests-[0-9])/;
+  /Original writer pair (?:complete|post-release-save-failure): (?:startup|protocol|receipt|read|chunk|acquire|renew|begin|validate|commit|release)(?:-invalid)?/;
 let control: string | undefined;
 
 function childControl(error: unknown, field: "stdout" | "stderr") {
@@ -42,8 +42,8 @@ function childControl(error: unknown, field: "stdout" | "stderr") {
   if (typeof output === "string") return output;
 }
 
-async function run(tool: keyof typeof tools, args: string[]) {
-  return (await execute(tools[tool], args, { timeout: 60_000, maxBuffer: 32_768 })).stdout;
+async function run(tool: keyof typeof tools, args: string[], timeout = 60_000) {
+  return (await execute(tools[tool], args, { timeout, maxBuffer: 32_768 })).stdout;
 }
 
 async function proveOnlyLoopback() {
@@ -133,7 +133,7 @@ async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }
     ],
     {
       cwd: repo,
-      timeout: 30_000,
+      timeout: 205_000,
       maxBuffer: 32_768,
       env: {
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -245,7 +245,7 @@ async function proveInNamespace(controller: string) {
     await rm(tls.directory, { recursive: true, force: true });
   }
   process.stdout.write(
-    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, ownedStaleCaptureControls: 5 })}\n`,
+    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, originalWriterPairControls: 2 })}\n`,
   );
 }
 
@@ -262,7 +262,7 @@ async function main() {
   assert.equal(process.argv.length, 2);
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_REPOSITORY, "scottdraper8/fortipi");
-  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-owned-stale");
+  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-writer-original-pair");
   assert.equal(process.env.GITHUB_JOB, "synthetic-origin");
   assert.equal(`${await realpath(process.cwd())}/`, repo);
   for (const key of [
@@ -270,24 +270,32 @@ async function main() {
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "GITHUB_TOKEN",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
   ])
     assert.ok(!Object.hasOwn(process.env, key));
-  const result = await run("sudo", [
-    "-n",
-    "/usr/bin/env",
-    "-i",
-    "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-    "LC_ALL=C",
-    "/usr/bin/unshare",
-    "--net",
-    "--mount",
-    "--fork",
-    "--kill-child",
-    process.execPath,
-    script,
-    "namespace",
-    String(process.pid),
-  ]).catch((error: unknown) => {
+  const result = await run(
+    "sudo",
+    [
+      "-n",
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+      "LC_ALL=C",
+      "/usr/bin/unshare",
+      "--net",
+      "--mount",
+      "--fork",
+      "--kill-child",
+      process.execPath,
+      script,
+      "namespace",
+      String(process.pid),
+    ],
+    220_000,
+  ).catch((error: unknown) => {
     const stderr = childControl(error, "stderr");
     if (stderr !== undefined) {
       const label = /^Synthetic Workers HTTPS fixture refused: ([a-z-]+)$/m.exec(stderr)?.[1];
@@ -301,7 +309,7 @@ async function main() {
   const value = JSON.parse(result);
   assert.equal(value.outcome, "pass");
   assert.equal(value.requests, 1);
-  assert.equal(value.ownedStaleCaptureControls, 5);
+  assert.equal(value.originalWriterPairControls, 2);
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 

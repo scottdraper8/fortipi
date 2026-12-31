@@ -6947,7 +6947,7 @@ async function until<T>(read: () => Promise<T>, accept: (value: T) => boolean) {
   } while (Date.now() < end);
   throw new Error(failure);
 }
-async function publishNotes(
+export async function publishNotes(
   journal: SelectionJournal,
   client: FortiPiClient,
   binding: WorkspaceBinding,
