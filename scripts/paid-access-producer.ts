@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertTokenFreeAuthority } from "./credential-authority.ts";
 import { assertTarget } from "./target-descriptor.ts";
 import {
   type ArtifactReference,
@@ -41,10 +42,15 @@ interface PaidProducerInput extends PaidCandidateInput {
   gateSha256: string;
 }
 
-interface PaidAdmissionInput extends PaidCandidateInput {
+interface PaidTargetInput extends PaidCandidateInput {
   targetJson: unknown;
+}
+
+interface PaidAdmissionInput extends PaidTargetInput {
   dispatchJson: unknown;
 }
+
+type PaidAdmissionContext = { runId: number; runAttempt: number; runnerName?: string };
 
 function paidCandidate(input: PaidCandidateInput) {
   const { candidate, candidateArtifact, candidateSha256 } = input;
@@ -409,11 +415,60 @@ function paidAdmissionDispatch(dispatchJson: unknown, sourceCommit: string) {
   return expected;
 }
 
+function hostedPaidInvocation() {
+  assertTokenFreeAuthority();
+  for (const key of [
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  ])
+    assert.ok(!Object.hasOwn(process.env, key), "Paid admission received publication authority");
+
+  const env = process.env;
+  assert.ok(
+    env.GITHUB_ACTIONS === "true" &&
+      env.RUNNER_ENVIRONMENT === "github-hosted" &&
+      env.RUNNER_OS === "Linux" &&
+      env.RUNNER_ARCH === "X64",
+    "Paid admission requires GitHub-hosted Linux x64",
+  );
+  assert.ok(
+    env.GITHUB_REPOSITORY === REPOSITORY && env.GITHUB_REPOSITORY_ID === String(REPOSITORY_ID),
+    "Paid admission repository differs",
+  );
+  assert.ok(
+    env.GITHUB_REF === "refs/heads/main" &&
+      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_JOB === "admit-paid" &&
+      env.GITHUB_WORKFLOW_REF === `${REPOSITORY}/${workflowPath}@refs/heads/main`,
+    "Paid admission job differs",
+  );
+  assert.ok(
+    env.GITHUB_SHA &&
+      /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) &&
+      env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA,
+    "Paid admission source differs",
+  );
+  const currentInteger = (value: string | undefined) => {
+    const result = integer(Number(value));
+    assert.ok(String(result) === value, "Invalid paid run coordinate");
+    return result;
+  };
+  return {
+    sourceCommit: env.GITHUB_SHA,
+    runId: currentInteger(env.GITHUB_RUN_ID),
+    runAttempt: currentInteger(env.GITHUB_RUN_ATTEMPT),
+    runnerName: string(env.RUNNER_NAME, 128),
+  };
+}
+
 async function readPaidAdmissionJob(
   producer: Producer,
   sourceCommit: string,
   request: BoundedGitHubRequest,
   clock: () => number,
+  runnerName?: string,
 ) {
   const runPath = `${base}/actions/runs/${producer.runId}`;
   const attemptPath = `${runPath}/attempts/${producer.runAttempt}`;
@@ -462,28 +517,45 @@ async function readPaidAdmissionJob(
       "Paid writer must not execute ahead of admission",
     );
   }
+  const runner =
+    runnerName === undefined
+      ? undefined
+      : {
+          id: integer(admission.runner_id),
+          name: string(admission.runner_name, 128),
+        };
+  if (runner) {
+    assert.ok(runner.name === runnerName, "Paid admission runner differs");
+    assert.deepEqual(admission.labels, ["ubuntu-24.04"], "Paid admission runner label differs");
+  }
   assert.equal(await executingStart(runPath), runStart, "Latest paid run start changed");
-  return { jobId, startedAt, attemptStart, runStart };
+  return { jobId, startedAt, attemptStart, runStart, runner };
 }
 
-/** Current read-only admission, not writer permission or a completed producer proof. */
-export async function authenticateCurrentPaidAdmission(
-  input: PaidAdmissionInput,
+async function verifyCurrentPaidAdmission<T extends PaidTargetInput>(
+  input: T,
+  readContext: (original: T, sourceCommit: string) => PaidAdmissionContext,
   approvedWorkflowSha256: string,
   request: BoundedGitHubRequest,
-  clock: () => number = Date.now,
+  clock: () => number,
 ) {
   const original = structuredClone(input);
   const { candidate, candidateArtifact, candidateSha256 } = paidCandidate(original);
   const { sourceCommit, scope } = candidate;
-  const { runId, runAttempt } = paidAdmissionDispatch(original.dispatchJson, sourceCommit);
+  const { runId, runAttempt, runnerName } = readContext(original, sourceCommit);
   const { target, targetSha256 } = paidTarget(original.targetJson);
   const workflowSha256 = digest(approvedWorkflowSha256);
   const sampleClock = monotonicClock(clock);
   await trustedMain(candidate, request);
   const workflow = await readPinnedPaidWorkflow(sourceCommit, workflowSha256, request);
   const producer: Producer = { ...workflow, runId, runAttempt };
-  const admission = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
+  const admission = await readPaidAdmissionJob(
+    producer,
+    sourceCommit,
+    request,
+    sampleClock,
+    runnerName,
+  );
   const { expiresAt, freshThrough } = await verifyCandidateProducerTimes(
     candidate,
     candidateArtifact,
@@ -491,7 +563,13 @@ export async function authenticateCurrentPaidAdmission(
     sampleClock(),
   );
   await trustedMain(candidate, request);
-  const latest = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
+  const latest = await readPaidAdmissionJob(
+    producer,
+    sourceCommit,
+    request,
+    sampleClock,
+    runnerName,
+  );
   assert.deepEqual(latest, admission, "Current paid admission job changed");
   const observedAt = sampleClock();
   assert.ok(expiresAt > observedAt, "Expired candidate artifact");
@@ -502,11 +580,51 @@ export async function authenticateCurrentPaidAdmission(
     scope,
     producer,
     admissionJobId: admission.jobId,
+    ...(admission.runner && { runner: admission.runner }),
     targetSha256,
     accountBindingSha256: target.accountBindingSha256,
     candidateExpiresAt: expiresAt,
     candidateFreshThrough: freshThrough,
   };
+}
+
+/** Current read-only admission, not writer permission or a completed producer proof. */
+export async function authenticateCurrentPaidAdmission(
+  input: PaidAdmissionInput,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  return verifyCurrentPaidAdmission(
+    input,
+    ({ dispatchJson }, source) => paidAdmissionDispatch(dispatchJson, source),
+    approvedWorkflowSha256,
+    request,
+    clock,
+  );
+}
+
+/** Bind the current read-only observation to the invoking hosted runner, without granting authority. */
+export async function authenticateHostedPaidAdmission(
+  input: PaidTargetInput,
+  approvedWorkflowSha256: string,
+  request: BoundedGitHubRequest,
+  clock: () => number = Date.now,
+) {
+  const invocation = hostedPaidInvocation();
+  const proof = await verifyCurrentPaidAdmission(
+    input,
+    (_, source) => {
+      assert.ok(source === invocation.sourceCommit, "Paid admission source differs");
+      return invocation;
+    },
+    approvedWorkflowSha256,
+    request,
+    clock,
+  );
+  assert.deepEqual(hostedPaidInvocation(), invocation, "Paid admission invoking context changed");
+  assert.ok(proof.runner);
+  return { ...proof, runner: proof.runner };
 }
 
 /** Bind checked read access to this target for same-process use, not deployment authority. */

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
 import {
   authenticateCurrentPaidAdmission,
+  authenticateHostedPaidAdmission,
   bindPaidAccessToTarget,
   verifyPaidAccessProducer,
 } from "../../paid-access-producer.ts";
@@ -25,17 +26,17 @@ const paidSource = `on: workflow_dispatch
 permissions: {}
 jobs:
   admit-paid:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: synthetic-fixture/admission@0000000000000000000000000000000000000000
   cloudflare-paid:
     needs: admit-paid
     environment: paid-validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: synthetic-fixture/upload-archive@0000000000000000000000000000000000000000
 `;
-const approvedWorkflowSha256 = "c317814e6cd9dd2a89764bfde1f2f4928a7ae1979800729acdbb30b7d6950349";
+const approvedWorkflowSha256 = "7c64a2a65a8c0b3d40cab294444486e26769e814d1db64186e2888f7380ebe47";
 const mainPath = `${repo}/git/ref/heads/main`;
 const workflowRoute = `${repo}/actions/workflows/access-paid-preflight.yml`;
 const original = candidate();
@@ -327,6 +328,14 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     bind(target: unknown) {
       return bindPaidAccessToTarget(input, target, approvedWorkflowSha256, request, () => clock);
     },
+    admitHosted(targetJson: unknown) {
+      return authenticateHostedPaidAdmission(
+        { ...input, targetJson },
+        approvedWorkflowSha256,
+        request,
+        () => clock,
+      );
+    },
     admit(targetJson: unknown, dispatchJson: unknown, workflowDigest = approvedWorkflowSha256) {
       return authenticateCurrentPaidAdmission(
         { ...input, targetJson, dispatchJson },
@@ -418,6 +427,114 @@ function runningAdmission(f: ReturnType<typeof fixture>, queueWriter = false) {
   f.routes.set(jobsPath, { total_count: jobs.length, jobs });
   return { admission, writer };
 }
+
+const hostedEnv = {
+  GITHUB_ACTIONS: "true",
+  GITHUB_REPOSITORY: dispatch.repository,
+  GITHUB_REPOSITORY_ID: String(dispatch.repositoryId),
+  GITHUB_REF: dispatch.ref,
+  GITHUB_EVENT_NAME: dispatch.event,
+  GITHUB_SHA: dispatch.sourceCommit,
+  GITHUB_WORKFLOW_REF: dispatch.workflowRef,
+  GITHUB_WORKFLOW_SHA: dispatch.workflowCommit,
+  GITHUB_RUN_ID: String(dispatch.runId),
+  GITHUB_RUN_ATTEMPT: String(dispatch.runAttempt),
+  GITHUB_JOB: dispatch.job,
+  RUNNER_ENVIRONMENT: "github-hosted",
+  RUNNER_OS: "Linux",
+  RUNNER_ARCH: "X64",
+  RUNNER_NAME: "Hosted linux runner fixture",
+};
+
+function hostedJob(f: ReturnType<typeof fixture>) {
+  const { admission } = runningAdmission(f);
+  return {
+    ...admission,
+    runner_id: 92,
+    runner_name: hostedEnv.RUNNER_NAME,
+    labels: ["ubuntu-24.04"],
+  };
+}
+
+test("hosted paid admission binds both REST observations to the invoking runner", async (t) => {
+  const env = { ...hostedEnv };
+  t.mock.property(process, "env", env);
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  const f = fixture(t);
+  const job = hostedJob(f);
+  const list = (change = {}) =>
+    f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...job, ...change }] });
+  list();
+  const current = await f.admitHosted(target);
+  assert.deepEqual(current.runner, { id: job.runner_id, name: job.runner_name });
+  assert.equal(current.admissionJobId, job.id);
+  assert.equal(f.requests.filter((path) => path === jobsPath).length, 2);
+  assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
+  for (const change of [
+    { runner_id: null },
+    { runner_name: "another runner" },
+    { labels: ["self-hosted", "ubuntu-24.04"] },
+    { labels: ["ubuntu-latest"] },
+  ]) {
+    const before = f.requests.filter((path) => path === candidateZip).length;
+    list(change);
+    await assert.rejects(f.admitHosted(target));
+    assert.equal(f.requests.filter((path) => path === candidateZip).length, before);
+  }
+  list();
+  f.onCandidateZip(() => list({ runner_id: job.runner_id + 1 }));
+  await assert.rejects(f.admitHosted(target), /Current paid admission job changed/);
+  list();
+  f.onCandidateZip(() => {
+    env.RUNNER_NAME = "Changed while verifying";
+  });
+  await assert.rejects(f.admitHosted(target), /invoking context changed/);
+});
+
+test("hosted paid admission refuses untrusted environment and even empty write authority before network", async (t) => {
+  const target = encode(await reviewedTarget("linux")).toString("utf8");
+  const f = fixture(t);
+  const context = {
+    GITHUB_ACTIONS: "false",
+    GITHUB_REPOSITORY_ID: `0${hostedEnv.GITHUB_REPOSITORY_ID}`,
+    GITHUB_REF: "refs/heads/alternate",
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_SHA: "e".repeat(40),
+    GITHUB_WORKFLOW_SHA: "e".repeat(40),
+    GITHUB_WORKFLOW_REF: "unexpected.yml@refs/heads/main",
+    GITHUB_RUN_ID: `0${hostedEnv.GITHUB_RUN_ID}`,
+    GITHUB_RUN_ATTEMPT: `${hostedEnv.GITHUB_RUN_ATTEMPT}.0`,
+    GITHUB_JOB: "cloudflare-paid",
+    RUNNER_ENVIRONMENT: "self-hosted",
+    RUNNER_OS: "Windows",
+    RUNNER_ARCH: "ARM64",
+    RUNNER_NAME: "",
+  };
+  const env: NodeJS.ProcessEnv = { ...hostedEnv };
+  t.mock.property(process, "env", env);
+  for (const [key, value] of Object.entries(context)) {
+    env[key] = value;
+    await assert.rejects(f.admitHosted(target), Error, key);
+    Object.assign(env, hostedEnv);
+  }
+  env.GITHUB_SHA = env.GITHUB_WORKFLOW_SHA = "e".repeat(40);
+  await assert.rejects(f.admitHosted(target), /Paid admission source differs/);
+  Object.assign(env, hostedEnv);
+  for (const key of [
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "FORTIPI_ADMIN_TOKEN",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+  ]) {
+    env[key] = "";
+    await assert.rejects(f.admitHosted(target), /received .*authority/);
+    delete env[key];
+  }
+  assert.deepEqual(f.requests, []);
+});
 
 test("current admission binds the exact candidate ZIP and in-progress uncredentialed job", async (t) => {
   for (const queueWriter of [false, true]) {
