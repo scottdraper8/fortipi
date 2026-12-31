@@ -2769,12 +2769,13 @@ type FileSelectionWriter = {
   intentInFlight: boolean;
   staleIntentAttempted: boolean;
   staleRevocation?: {
-    request: SelectionRevocationRequest;
-    deployment: DeploymentIdentity;
+    roles: RoleContext;
+    lineage: string;
+    observation: SelectionRevocationResult;
     intentBytes: Buffer;
-    captured?: { bytes: Buffer; observation: SelectionRevocationResult };
+    capturedBytes?: Buffer;
   };
-  cleanupIntent?: { ownershipBytes: Buffer; reservationBytes: Buffer };
+  cleanupIntent?: { roles: RoleContext; ownershipBytes: Buffer; reservationBytes: Buffer };
   cleanupCaptureAttempted?: boolean;
   activeSaves: number;
   savedOwnershipSha256: string | null;
@@ -2787,6 +2788,21 @@ const observeSelectionRevocation = RoleContext.prototype.callObservedRevocation;
 const readSelectionRevocation = RoleContext.prototype.readRevocationObservation;
 const completeSelectionRevocation = RoleContext.prototype.readRevocationCollector;
 
+class SharedSelectionIntentFailure extends Error {}
+
+function selectionRevocationLineage(snapshot: SelectionOwnership) {
+  const { sourceCommit, candidateSha256, scope, producer, jobId, body } = snapshot;
+  assert.ok(body.issuanceDeployment);
+  return {
+    sourceCommit,
+    candidateSha256,
+    scope,
+    producer,
+    jobId,
+    deployment: body.issuanceDeployment,
+  };
+}
+
 /** Sync original custody and ownership with the real file writer, then verify exact readback.
  * This does not grant permission to send or attest the archive or cloud identity. */
 export async function persistFileSelectionCleanupIntent(journal: SelectionJournal): Promise<void> {
@@ -2798,6 +2814,7 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
   writer.intentInFlight = true;
   try {
     const { directory } = writer;
+    const roles = journal.roles;
     const previous = Buffer.from(`${canonicalJson(journal.ownership)}\n`);
     assert.ok(previous.length <= 1_048_576);
     const expected: unknown = JSON.parse(previous.toString("utf8"));
@@ -2809,8 +2826,8 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
     expected.body.cleanupIntentAt = now;
     const bytes = selectionCleanupIntentBytes(expected);
     assert.ok(expected.body.issuanceDeployment);
-    assertSelectionRevocationOrigin.call(journal.roles, expected.body.issuanceDeployment.origin);
-    sanitizeSelectionIntent.call(journal.roles, expected, journal.tokens);
+    assertSelectionRevocationOrigin.call(roles, expected.body.issuanceDeployment.origin);
+    sanitizeSelectionIntent.call(roles, expected, journal.tokens);
     const custody = structuredClone(journal.custody);
     await inspectPrivateSelectionRecord(directory, selectionJournalPaths(directory).custody);
     await assertPrivateSelectionOwnershipBytes(directory, previous);
@@ -2829,10 +2846,13 @@ export async function persistFileSelectionCleanupIntent(journal: SelectionJourna
     assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
     await writer.persist(expected, custody);
     await assertPrivateSelectionOwnershipBytes(directory, bytes);
-    assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
+    assert.ok(
+      journal.roles === roles &&
+        previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)),
+    );
     journal.ownership.checkedAt = now;
     journal.ownership.body.cleanupIntentAt = now;
-    writer.cleanupIntent = { ownershipBytes: bytes, reservationBytes };
+    writer.cleanupIntent = { roles, ownershipBytes: bytes, reservationBytes };
   } catch {
     throw new Error(refusal);
   } finally {
@@ -2911,12 +2931,6 @@ async function runFileSelectionStaleExecutorIntent(
     const marker = resolve(directory, "stale-executor-revocation-intent.json");
     const value = { schemaVersion: 1, ownershipSha256, request };
     const intentBytes = Buffer.from(`${canonicalJson(value)}\n`);
-    const stale: NonNullable<FileSelectionWriter["staleRevocation"]> = {
-      request: structuredClone(request),
-      deployment: body.issuanceDeployment,
-      intentBytes,
-    };
-    writer.staleRevocation = stale;
     await saveJson(marker, value);
     const checkIntent = async () => {
       await assertPrivateSelectionRecordBytes(directory, marker, intentBytes);
@@ -2935,6 +2949,14 @@ async function runFileSelectionStaleExecutorIntent(
       Date.now() + 15_000,
       checkIntent,
     );
+    await checkIntent();
+    const stale: NonNullable<FileSelectionWriter["staleRevocation"]> = {
+      roles,
+      lineage: canonicalJson(selectionRevocationLineage(snapshot)),
+      observation: structuredClone(completed),
+      intentBytes,
+    };
+    writer.staleRevocation = stale;
     const record = {
       schemaVersion: 1,
       sourceCommit: snapshot.sourceCommit,
@@ -2951,7 +2973,7 @@ async function runFileSelectionStaleExecutorIntent(
     await checkIntent();
     const stored = await storeSelectionRevocationCapture(root, captureBytes);
     await checkIntent();
-    stale.captured = { bytes: captureBytes, observation: structuredClone(completed) };
+    stale.capturedBytes = captureBytes;
     return { request, capture: { record, stored } };
   } catch {
     throw new Error(refusal);
@@ -2993,6 +3015,9 @@ function ownedCleanupCaptureRows(
     const issued = body.roles.find(({ name }) => name === (index === 0 ? "peer-a" : "peer-b"));
     assert.ok(issued);
     if (issued.issuance === "not-attempted") return { state: "not-issued" };
+    if (issued.issuance !== "known") return { state: "unknown" };
+    assert.ok(issued.mint?.role === "executor" && issued.mint.executorId === row.target.executorId);
+    assert.deepEqual(issued.mint.grants[0]?.resources.executorIds, [row.target.executorId]);
     const request: SelectionRevocationRequest = {
       operationId: "revokeExecutor",
       path: { id: row.target.executorId },
@@ -3002,19 +3027,17 @@ function ownedCleanupCaptureRows(
     if (stale && canonicalJson(stale) === canonicalJson(request))
       return { state: "retained-stale", request, priorReceipt: row.receipt };
     // Without an exact remembered intervention there is no safe way to pick the other executor.
-    if (
-      !stale ||
-      row.requestId === stale.body.requestId ||
-      row.receipt !== undefined ||
-      issued.issuance !== "known"
-    )
+    if (!stale || row.requestId === stale.body.requestId || row.receipt !== undefined)
       return { state: "unknown" };
     return { state: "ready", request };
   });
+  const credentialIds = new Set<string>();
   for (const row of body.roles) {
     if (row.issuance === "not-attempted") rows.push({ state: "not-issued" });
     else if (row.issuance !== "known" || !row.credential) rows.push({ state: "unknown" });
-    else
+    else {
+      assert.ok(!credentialIds.has(row.credential.credentialId), "Repeated owned credential ID");
+      credentialIds.add(row.credential.credentialId);
       rows.push({
         state: "ready",
         request: {
@@ -3024,6 +3047,7 @@ function ownedCleanupCaptureRows(
           body: { requestId: row.revokeRequestId, expectedGeneration: row.credential.generation },
         },
       });
+    }
   }
   return rows;
 }
@@ -3045,37 +3069,44 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
   writer.intentInFlight = true;
   try {
     const { directory, staleRevocation } = writer;
-    const roles = journal.roles;
+    const { roles } = intent;
     const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
     assert.ok(
       bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
     );
-    const deployment = snapshot.body.issuanceDeployment;
-    assert.ok(deployment);
-    assertSelectionRevocationOrigin.call(roles, deployment.origin);
+    const lineage = selectionRevocationLineage(snapshot);
+    assertSelectionRevocationOrigin.call(roles, lineage.deployment.origin);
     sanitizeSelectionIntent.call(roles, snapshot, journal.tokens);
     const reservation = resolve(directory, "selection-cleanup-intent-reservation.json");
     const checkIntent = async () => {
-      await assertPrivateSelectionRecordBytes(directory, reservation, intent.reservationBytes);
-      await assertPrivateSelectionOwnershipBytes(directory, bytes);
-      assert.ok(
-        journal.roles === roles &&
-          bytes.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)),
-      );
+      try {
+        await assertPrivateSelectionRecordBytes(directory, reservation, intent.reservationBytes);
+        await assertPrivateSelectionOwnershipBytes(directory, bytes);
+        assert.ok(
+          journal.roles === roles &&
+            bytes.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)),
+        );
+      } catch {
+        throw new SharedSelectionIntentFailure();
+      }
     };
     await checkIntent();
+    const prior = staleRevocation?.observation.request;
+    if (staleRevocation)
+      assert.ok(
+        staleRevocation.roles === roles && staleRevocation.lineage === canonicalJson(lineage),
+      );
     const stale =
-      staleRevocation &&
-      canonicalJson(staleRevocation.deployment) === canonicalJson(deployment) &&
+      prior &&
       snapshot.body.executorRevocations.some(
         ({ requestId, target }) =>
-          requestId === staleRevocation.request.body.requestId &&
-          target.executorId === staleRevocation.request.path.id &&
-          target.generation === staleRevocation.request.body.expectedGeneration,
+          requestId === prior.body.requestId &&
+          target.executorId === prior.path.id &&
+          target.generation === prior.body.expectedGeneration,
       )
         ? staleRevocation
         : undefined;
-    const rows = ownedCleanupCaptureRows(snapshot.body, stale?.request);
+    const rows = ownedCleanupCaptureRows(snapshot.body, stale?.observation.request);
     const directoryRoot = resolve(directory, "cleanup-revocation-capture");
     await fs.mkdir(directoryRoot, { mode: 0o700 });
     await using parent = await fs.open(directory, "r");
@@ -3088,17 +3119,19 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
     const operationIds = new Set<string>();
     const revocationIds = new Set<string>();
     const claim = ({ response: { body } }: SelectionRevocationResult) => {
-      assert.ok(!operationIds.has(body.operationId) && !revocationIds.has(body.revocationId));
+      const repeated = operationIds.has(body.operationId) || revocationIds.has(body.revocationId);
       operationIds.add(body.operationId);
       revocationIds.add(body.revocationId);
+      assert.ok(!repeated, "Repeated owned revocation receipt identity");
     };
     let original: { byteLength: number; sha256: string } | undefined;
     const staleRow = rows.find(({ state }) => state === "retained-stale");
-    if (staleRow && stale?.captured) {
-      const { captured } = stale;
-      claim(captured.observation);
+    if (staleRow && stale) {
+      claim(stale.observation);
       try {
-        assert.deepEqual(staleRow.priorReceipt, captured.observation.response.body);
+        const { capturedBytes } = stale;
+        assert.ok(capturedBytes);
+        assert.deepEqual(staleRow.priorReceipt, stale.observation.response.body);
         await assertPrivateSelectionRecordBytes(
           directory,
           resolve(directory, "stale-executor-revocation-intent.json"),
@@ -3110,9 +3143,9 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
             directory,
             "stale-executor-capture/revocation-observations/owned-revocations.json",
           ),
-          captured.bytes,
+          capturedBytes,
         );
-        original = { byteLength: captured.bytes.length, sha256: sha256(captured.bytes) };
+        original = { byteLength: capturedBytes.length, sha256: sha256(capturedBytes) };
       } catch {
         // A missing or mismatched original is not a license to repeat it.
       }
@@ -3140,12 +3173,7 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
           claim(completed);
           const record = {
             schemaVersion: 1,
-            sourceCommit: snapshot.sourceCommit,
-            candidateSha256: snapshot.candidateSha256,
-            scope: snapshot.scope,
-            producer: snapshot.producer,
-            jobId: snapshot.jobId,
-            deployment,
+            ...lineage,
             ownershipSha256: sha256(bytes),
             intentSha256: sha256(intent.reservationBytes),
             index,
@@ -3159,7 +3187,8 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
             slot,
             Buffer.from(`${canonicalJson(record)}\n`),
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof SharedSelectionIntentFailure) throw error;
           // An ambiguous send or storage failure leaves this row unknown; never send it again.
         }
         results.push(stored ? { index, state: "complete", stored } : { index, state: "unknown" });
