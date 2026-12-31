@@ -16,6 +16,7 @@ import {
   sha256,
   string,
   trustedMain,
+  verifyCandidateProducerTimes,
   verifyProducer,
 } from "./verify-release-gates.ts";
 
@@ -416,15 +417,16 @@ async function readPaidAdmissionJob(
 ) {
   const runPath = `${base}/actions/runs/${producer.runId}`;
   const attemptPath = `${runPath}/attempts/${producer.runAttempt}`;
-  const run = paidRun(await request(runPath), producer, sourceCommit);
-  const attempt = paidRun(await request(attemptPath), producer, sourceCommit);
-  for (const row of [run, attempt])
+  const executingStart = async (path: string) => {
+    const run = paidRun(await request(path), producer, sourceCommit);
     assert.ok(
-      row.status === "in_progress" && row.conclusion === null,
+      run.status === "in_progress" && run.conclusion === null,
       "Paid admission attempt is not executing",
     );
-  const runStart = time(run.run_started_at);
-  const attemptStart = time(attempt.run_started_at);
+    return time(run.run_started_at);
+  };
+  const runStart = await executingStart(runPath);
+  const attemptStart = await executingStart(attemptPath);
   assert.ok(runStart <= attemptStart, "Paid admission attempt precedes its run");
   const list = object(await request(`${attemptPath}/jobs?per_page=${pageSize}&page=1`));
   assert.ok(
@@ -460,6 +462,7 @@ async function readPaidAdmissionJob(
       "Paid writer must not execute ahead of admission",
     );
   }
+  assert.equal(await executingStart(runPath), runStart, "Latest paid run start changed");
   return { jobId, startedAt, attemptStart, runStart };
 }
 
@@ -481,10 +484,8 @@ export async function authenticateCurrentPaidAdmission(
   const workflow = await readPinnedPaidWorkflow(sourceCommit, workflowSha256, request);
   const producer: Producer = { ...workflow, runId, runAttempt };
   const admission = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
-  const expiresAt = await verifyProducer(
+  const { expiresAt, freshThrough } = await verifyCandidateProducerTimes(
     candidate,
-    "candidate",
-    candidate.producer,
     candidateArtifact,
     request,
     sampleClock(),
@@ -492,7 +493,9 @@ export async function authenticateCurrentPaidAdmission(
   await trustedMain(candidate, request);
   const latest = await readPaidAdmissionJob(producer, sourceCommit, request, sampleClock);
   assert.deepEqual(latest, admission, "Current paid admission job changed");
-  assert.ok(expiresAt > sampleClock(), "Expired candidate artifact");
+  const observedAt = sampleClock();
+  assert.ok(expiresAt > observedAt, "Expired candidate artifact");
+  assert.ok(observedAt <= freshThrough, "Stale candidate producer");
   return {
     candidateSha256,
     sourceCommit,
@@ -502,6 +505,7 @@ export async function authenticateCurrentPaidAdmission(
     targetSha256,
     accountBindingSha256: target.accountBindingSha256,
     candidateExpiresAt: expiresAt,
+    candidateFreshThrough: freshThrough,
   };
 }
 

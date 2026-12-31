@@ -252,6 +252,7 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     [paidDetail, { ...metadata, workflow_run: lineage }],
   ]);
   const requests: string[] = [];
+  const afterRead = new Map<string, () => void>();
   let afterCandidateDownload: () => void = () => {};
   let afterDownload: () => void = () => {};
   let clock = now;
@@ -272,7 +273,9 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
       return new Response(Uint8Array.from(paid.bytes));
     }
     assert.ok(routes.has(path), `Unexpected synthetic GET ${path}`);
-    return Response.json(routes.get(path));
+    const result = routes.get(path);
+    afterRead.get(path)?.();
+    return Response.json(result);
   };
   const request = githubRequest(undefined, transport);
   const bounded = t.mock.method(request, "verifyArtifactMembers");
@@ -291,6 +294,9 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     routes,
     requests,
     input,
+    onRead(path: string, callback: () => void) {
+      afterRead.set(path, callback);
+    },
     onCandidateZip(callback: () => void) {
       afterCandidateDownload = callback;
     },
@@ -417,6 +423,7 @@ test("current admission binds the exact candidate ZIP and in-progress uncredenti
   for (const queueWriter of [false, true]) {
     const f = fixture(t);
     runningAdmission(f, queueWriter);
+    f.patch(`${repo}/actions/runs/10/attempts/2`, { updated_at: restTime(-121) });
     const target = encode(await reviewedTarget(queueWriter ? "linux" : "cloud-js")).toString(
       "utf8",
     );
@@ -430,6 +437,7 @@ test("current admission binds the exact candidate ZIP and in-progress uncredenti
       targetSha256: sha256(Buffer.from(target)),
       accountBindingSha256,
       candidateExpiresAt: Date.parse(at(172_800)),
+      candidateFreshThrough: Date.parse(at(86_279)),
     });
     assert.deepEqual(
       f.requests.filter((path) => path.endsWith("/zip")),
@@ -438,6 +446,8 @@ test("current admission binds the exact candidate ZIP and in-progress uncredenti
     assert.ok(f.requests.indexOf(contentPath) < f.requests.indexOf(jobsPath));
     assert.ok(f.requests.indexOf(jobsPath) < f.requests.indexOf(candidateZip));
     assert.ok(f.requests.lastIndexOf(jobsPath) > f.requests.indexOf(candidateZip));
+    assert.equal(f.requests.filter((path) => path === runPath).length, 4);
+    assert.ok(f.requests.lastIndexOf(runPath) > f.requests.lastIndexOf(jobsPath));
     assert.equal(f.requests.filter((path) => path === mainPath).length, 2);
     f.archives(0);
   }
@@ -525,9 +535,27 @@ test("wrong current workflow or job and premature writer never open the candidat
   }
 });
 
+test("the final latest-run observation catches supersession during the final job read", async (t) => {
+  const f = fixture(t);
+  runningAdmission(f);
+  let jobReads = 0;
+  f.onRead(jobsPath, () => {
+    if (++jobReads === 2) f.patch(runPath, { run_attempt: 3 });
+  });
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  await assert.rejects(
+    f.admit(target, encode(dispatch).toString("utf8")),
+    /Superseded paid attempt/,
+  );
+  assert.equal(jobReads, 2);
+  assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
+  assert.equal(f.requests.at(-1), runPath);
+  f.archives(0);
+});
+
 test("candidate bytes cannot authorize a changed admission or expire during the recheck", async (t) => {
   const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
-  for (const fault of ["job", "branch", "expiry"] as const) {
+  for (const fault of ["job", "branch", "expiry", "age"] as const) {
     const f = fixture(t);
     const { admission } = runningAdmission(f);
     if (fault === "expiry") f.patch(candidateDetail, { expires_at: restTime(1) });
@@ -536,11 +564,13 @@ test("candidate bytes cannot authorize a changed admission or expire during the 
         f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...admission, id: admission.id + 7 }] });
       if (fault === "branch") f.routes.set(mainPath, { object: { sha: "e".repeat(40) } });
       if (fault === "expiry") f.setClock(1);
+      if (fault === "age") f.setClock(86_280.001);
     });
     const message = {
       job: /Current paid admission job changed/,
       branch: /Main advanced beyond candidate/,
       expiry: /Expired candidate artifact/,
+      age: /Stale candidate producer/,
     }[fault];
     await assert.rejects(f.admit(target, encode(dispatch).toString("utf8")), message);
     assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
