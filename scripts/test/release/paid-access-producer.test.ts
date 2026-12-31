@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
-import { verifyPaidAccessProducer } from "../../paid-access-producer.ts";
-import { canonicalJson, githubRequest, sha256 } from "../../verify-release-gates.ts";
+import {
+  authenticateCurrentPaidAdmission,
+  bindPaidAccessToTarget,
+  verifyPaidAccessProducer,
+} from "../../paid-access-producer.ts";
+import { canonicalJson, githubRequest, object, sha256 } from "../../verify-release-gates.ts";
 import {
   candidate,
   directoryArchive,
@@ -53,7 +57,8 @@ const jobsPath = `${attemptPath}/jobs?per_page=100&page=1`;
 const listPath = (page: number) => `${runPath}/artifacts?per_page=100&page=${page}`;
 const paidDetail = `${repo}/actions/artifacts/967`;
 const paidZip = `${paidDetail}/zip`;
-const candidateZip = `${repo}/actions/artifacts/70/zip`;
+const candidateDetail = `${repo}/actions/artifacts/70`;
+const candidateZip = `${candidateDetail}/zip`;
 const checkedAt = at(-40);
 const accountBindingSha256 = "3".repeat(64);
 const encode = (value: unknown) => Buffer.from(`${canonicalJson(value)}\n`);
@@ -220,7 +225,7 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
       },
     ],
     [
-      `${repo}/actions/artifacts/70`,
+      candidateDetail,
       {
         name: candidateArtifact.artifactName,
         digest: candidateArtifact.artifactDigest,
@@ -247,6 +252,8 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     [paidDetail, { ...metadata, workflow_run: lineage }],
   ]);
   const requests: string[] = [];
+  const afterRead = new Map<string, () => void>();
+  let afterCandidateDownload: () => void = () => {};
   let afterDownload: () => void = () => {};
   let clock = now;
   const transport: typeof fetch = async (url, options) => {
@@ -257,13 +264,18 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     assert.equal(new Headers(options?.headers).has("authorization"), false);
     const path = `${address.pathname}${address.search}`;
     requests.push(path);
-    if (path === candidateZip) return new Response(Uint8Array.from(retained.bytes));
+    if (path === candidateZip) {
+      afterCandidateDownload();
+      return new Response(Uint8Array.from(retained.bytes));
+    }
     if (path === paidZip) {
       afterDownload();
       return new Response(Uint8Array.from(paid.bytes));
     }
     assert.ok(routes.has(path), `Unexpected synthetic GET ${path}`);
-    return Response.json(routes.get(path));
+    const result = routes.get(path);
+    afterRead.get(path)?.();
+    return Response.json(result);
   };
   const request = githubRequest(undefined, transport);
   const bounded = t.mock.method(request, "verifyArtifactMembers");
@@ -282,6 +294,12 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     routes,
     requests,
     input,
+    onRead(path: string, callback: () => void) {
+      afterRead.set(path, callback);
+    },
+    onCandidateZip(callback: () => void) {
+      afterCandidateDownload = callback;
+    },
     onPaidZip(callback: () => void) {
       afterDownload = callback;
     },
@@ -306,8 +324,387 @@ function fixture(t: TestContext, paid = exactPaid, retained = exactCandidate) {
     verify(workflowDigest = approvedWorkflowSha256) {
       return verifyPaidAccessProducer(input, workflowDigest, request, () => clock);
     },
+    bind(target: unknown) {
+      return bindPaidAccessToTarget(input, target, approvedWorkflowSha256, request, () => clock);
+    },
+    admit(targetJson: unknown, dispatchJson: unknown, workflowDigest = approvedWorkflowSha256) {
+      return authenticateCurrentPaidAdmission(
+        { ...input, targetJson, dispatchJson },
+        workflowDigest,
+        request,
+        () => clock,
+      );
+    },
   };
 }
+
+async function reviewedTarget(backend: "cloud-js" | "linux" | "free") {
+  const operator = object(
+    JSON.parse(
+      await readFile(
+        new URL(
+          "../../../packages/fortipi-cli/templates/operator-config.example.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ),
+  );
+  const target = { schemaVersion: 1, backend, accountBindingSha256, operator };
+  if (backend === "free") return { ...target, slot: "production" };
+  const deploymentId = "d".repeat(64);
+  const runtime = object(operator.runtime);
+  object(operator.deployment).deploymentId = deploymentId;
+  Object.assign(object(runtime.infrastructure), {
+    profile: "verified",
+    accountPlan: "paid",
+    capabilities: [
+      {
+        capability: backend === "linux" ? "containers" : "loader",
+        state: "available",
+        accountPlan: "paid",
+        deploymentId,
+        observedAt: 1,
+      },
+    ],
+  });
+  runtime.execution =
+    backend === "linux"
+      ? {
+          kind: "linux",
+          backendId: "linux",
+          host: "container",
+          imageDigest: original.image.builtManifestDigest,
+          runtime: { cpuMs: 1, memoryBytes: 1, timeoutMs: 1 },
+        }
+      : { kind: "cloud-js", backendId: "js", modules: [], egress: [], onInterrupt: "fail" };
+  return {
+    ...target,
+    slot: "paid-validation",
+    paidAuthorized: true,
+    ...(backend === "linux" && {
+      containerApplicationId: "c".repeat(32),
+      containerApplicationName: "fixture-container",
+    }),
+  };
+}
+
+const dispatch = {
+  purpose: "deployment",
+  repository: "scottdraper8/fortipi",
+  repositoryId,
+  ref: "refs/heads/main",
+  sourceCommit: original.sourceCommit,
+  workflowCommit: original.sourceCommit,
+  event: "workflow_dispatch",
+  workflowRef: `scottdraper8/fortipi/${paidWorkflowPath}@refs/heads/main`,
+  job: "admit-paid",
+  runId: producer.runId,
+  runAttempt: producer.runAttempt,
+};
+
+function runningAdmission(f: ReturnType<typeof fixture>, queueWriter = false) {
+  f.patch(runPath, { status: "in_progress", conclusion: null });
+  f.patch(attemptPath, { status: "in_progress", conclusion: null });
+  const admission = { ...f.admission, status: "in_progress", conclusion: null, completed_at: null };
+  const writer = {
+    ...f.writer,
+    status: "queued",
+    conclusion: null,
+    started_at: null,
+    completed_at: null,
+  };
+  const jobs = queueWriter ? [admission, writer] : [admission];
+  f.routes.set(jobsPath, { total_count: jobs.length, jobs });
+  return { admission, writer };
+}
+
+test("current admission binds the exact candidate ZIP and in-progress uncredentialed job", async (t) => {
+  for (const queueWriter of [false, true]) {
+    const f = fixture(t);
+    runningAdmission(f, queueWriter);
+    f.patch(`${repo}/actions/runs/10/attempts/2`, { updated_at: restTime(-121) });
+    const target = encode(await reviewedTarget(queueWriter ? "linux" : "cloud-js")).toString(
+      "utf8",
+    );
+    const observed = await f.admit(target, encode(dispatch).toString("utf8"));
+    assert.deepEqual(observed, {
+      candidateSha256: f.input.candidateSha256,
+      sourceCommit: original.sourceCommit,
+      scope: original.scope,
+      producer,
+      admissionJobId: 91,
+      targetSha256: sha256(Buffer.from(target)),
+      accountBindingSha256,
+      candidateExpiresAt: Date.parse(at(172_800)),
+      candidateFreshThrough: Date.parse(at(86_279)),
+    });
+    assert.deepEqual(
+      f.requests.filter((path) => path.endsWith("/zip")),
+      [candidateZip],
+    );
+    assert.ok(f.requests.indexOf(contentPath) < f.requests.indexOf(jobsPath));
+    assert.ok(f.requests.indexOf(jobsPath) < f.requests.indexOf(candidateZip));
+    assert.ok(f.requests.lastIndexOf(jobsPath) > f.requests.indexOf(candidateZip));
+    assert.equal(f.requests.filter((path) => path === runPath).length, 4);
+    assert.ok(f.requests.lastIndexOf(runPath) > f.requests.lastIndexOf(jobsPath));
+    assert.equal(f.requests.filter((path) => path === mainPath).length, 2);
+    f.archives(0);
+  }
+});
+
+test("dispatch and paid slot validation occur before any authority read", async (t) => {
+  const f = fixture(t);
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const change of [
+    { purpose: "publication" },
+    { repositoryId: 1 },
+    { sourceCommit: "f".repeat(40) },
+    { ref: "refs/heads/alternate" },
+    { workflowCommit: "e".repeat(40) },
+    { workflowRef: `${repo}/${paidWorkflowPath}@refs/heads/main` },
+    { event: "push" },
+    { job: "cloudflare-paid" },
+    { runId: 0 },
+    { runAttempt: "2" },
+    { extra: true },
+  ]) {
+    await assert.rejects(f.admit(target, encode({ ...dispatch, ...change }).toString("utf8")));
+    assert.deepEqual(f.requests, []);
+  }
+  await assert.rejects(
+    f.admit(
+      encode(await reviewedTarget("free")).toString("utf8"),
+      encode(dispatch).toString("utf8"),
+    ),
+    /paid target/,
+  );
+  assert.deepEqual(f.requests, []);
+});
+
+test("wrong current workflow or job and premature writer never open the candidate ZIP", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const fault of [
+    "workflow digest",
+    "superseded",
+    "alias",
+    "completed admission",
+    "active writer",
+    "duplicate job",
+    "future start",
+  ] as const) {
+    const f = fixture(t);
+    const { admission, writer } = runningAdmission(f);
+    let workflowDigest = approvedWorkflowSha256;
+    switch (fault) {
+      case "workflow digest":
+        workflowDigest = "f".repeat(64);
+        break;
+      case "superseded":
+        f.patch(attemptPath, { run_attempt: 1 });
+        break;
+      case "alias":
+        f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...admission, name: "alias" }] });
+        break;
+      case "completed admission":
+        f.routes.set(jobsPath, { total_count: 1, jobs: [f.admission] });
+        break;
+      case "active writer":
+        f.routes.set(jobsPath, {
+          total_count: 2,
+          jobs: [admission, { ...writer, status: "in_progress" }],
+        });
+        break;
+      case "duplicate job":
+        f.routes.set(jobsPath, {
+          total_count: 2,
+          jobs: [admission, { ...writer, id: admission.id }],
+        });
+        break;
+      case "future start":
+        f.routes.set(jobsPath, {
+          total_count: 1,
+          jobs: [{ ...admission, started_at: restTime(1) }],
+        });
+        break;
+    }
+    await assert.rejects(f.admit(target, encode(dispatch).toString("utf8"), workflowDigest));
+    assert.ok(f.requests.length > 0);
+    assert.equal(f.requests.includes(candidateZip), false);
+    f.archives(0);
+  }
+});
+
+test("the final latest-run observation catches supersession during the final job read", async (t) => {
+  const f = fixture(t);
+  runningAdmission(f);
+  let jobReads = 0;
+  f.onRead(jobsPath, () => {
+    if (++jobReads === 2) f.patch(runPath, { run_attempt: 3 });
+  });
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  await assert.rejects(
+    f.admit(target, encode(dispatch).toString("utf8")),
+    /Superseded paid attempt/,
+  );
+  assert.equal(jobReads, 2);
+  assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
+  assert.equal(f.requests.at(-1), runPath);
+  f.archives(0);
+});
+
+test("candidate bytes cannot authorize a changed admission or expire during the recheck", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const fault of ["job", "branch", "expiry", "age"] as const) {
+    const f = fixture(t);
+    const { admission } = runningAdmission(f);
+    if (fault === "expiry") f.patch(candidateDetail, { expires_at: restTime(1) });
+    f.onCandidateZip(() => {
+      if (fault === "job")
+        f.routes.set(jobsPath, { total_count: 1, jobs: [{ ...admission, id: admission.id + 7 }] });
+      if (fault === "branch") f.routes.set(mainPath, { object: { sha: "e".repeat(40) } });
+      if (fault === "expiry") f.setClock(1);
+      if (fault === "age") f.setClock(86_280.001);
+    });
+    const message = {
+      job: /Current paid admission job changed/,
+      branch: /Main advanced beyond candidate/,
+      expiry: /Expired candidate artifact/,
+      age: /Stale candidate producer/,
+    }[fault];
+    await assert.rejects(f.admit(target, encode(dispatch).toString("utf8")), message);
+    assert.equal(f.requests.filter((path) => path === candidateZip).length, 1);
+    f.archives(0);
+  }
+});
+
+test("paid access returns the same validated target bytes for each backend", async (t) => {
+  for (const backend of ["cloud-js", "linux"] as const) {
+    const f = fixture(t);
+    const target = await reviewedTarget(backend);
+    const reviewed = structuredClone(target);
+    const targetJson = encode(reviewed).toString("utf8");
+    f.onPaidZip(() => {
+      object(target.operator.deployment).origin = "https://changed.fixture.workers.dev";
+    });
+    const observation = await f.bind(targetJson);
+    assert.deepEqual(
+      f.requests.filter((path) => path.endsWith("/zip")),
+      [candidateZip, paidZip],
+    );
+    assert.equal(observation.targetSha256, sha256(encode(reviewed)));
+    assert.equal(observation.proof.accountBindingSha256, accountBindingSha256);
+    assert.equal(observation.proof.slot, "paid-validation");
+    const bound = observation.readCurrentTarget(targetJson);
+    assert.deepEqual(bound, reviewed);
+    object(object(bound.operator).deployment).origin = "https://other.fixture.workers.dev";
+    assert.deepEqual(observation.readCurrentTarget(targetJson), reviewed);
+    assert.throws(
+      () => observation.readCurrentTarget(encode(target).toString("utf8")),
+      /Bound paid target differs/,
+    );
+    const other = await reviewedTarget(backend === "linux" ? "cloud-js" : "linux");
+    assert.throws(
+      () => observation.readCurrentTarget(encode(other).toString("utf8")),
+      /Bound paid target differs/,
+    );
+    f.archives(1);
+  }
+});
+
+test("invalid and non-paid targets make no request; a wrong paid account fails after authentication", async (t) => {
+  const f = fixture(t);
+  const target = await reviewedTarget("cloud-js");
+  const { slot: _slot, ...withoutSlot } = target;
+  for (const bad of [
+    await reviewedTarget("free"),
+    withoutSlot,
+    { ...target, slot: "production" },
+    { ...target, paidAuthorized: false },
+    { ...target, operator: {} },
+  ]) {
+    await assert.rejects(f.bind(encode(bad).toString("utf8")));
+    assert.deepEqual(f.requests, []);
+  }
+  const nonData = structuredClone(target);
+  Object.defineProperty(object(nonData.operator.deployment), "accountId", {
+    value: "synthetic-hidden-field",
+    enumerable: false,
+  });
+  for (const bad of [
+    nonData,
+    ` ${encode(target).toString("utf8")}`,
+    encode(target)
+      .toString("utf8")
+      .replace('"schemaVersion":1,', '"schemaVersion":1,"schemaVersion":1,'),
+    " ".repeat(65_537),
+  ]) {
+    await assert.rejects(
+      f.bind(bad),
+      /Paid target (requires bounded canonical JSON|JSON is not canonical)/,
+    );
+    assert.deepEqual(f.requests, []);
+  }
+  await assert.rejects(
+    f.bind(encode({ ...target, accountBindingSha256: `${"3".repeat(63)}e` }).toString("utf8")),
+    /Paid access account differs from target/,
+  );
+  f.archives(1);
+  assert.deepEqual(f.requests.slice(-2), [attemptPath, runPath]);
+});
+
+test("paid target authentication refuses time rollback or late producer drift", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  const rollback = fixture(t);
+  rollback.onCandidateZip(() => rollback.setClock(-1));
+  await assert.rejects(rollback.bind(target), /clock moved backwards/);
+  assert.ok(rollback.requests.includes(candidateZip));
+  rollback.archives(0);
+
+  const changed = fixture(t);
+  changed.onPaidZip(() => changed.patch(runPath, { run_attempt: 3 }));
+  await assert.rejects(changed.bind(target), /Superseded paid attempt/);
+  changed.archives(1);
+});
+
+test("paid target handoff rechecks each independent validity boundary without I/O", async (t) => {
+  const target = encode(await reviewedTarget("cloud-js")).toString("utf8");
+  for (const reason of [
+    "candidate expiry",
+    "paid expiry",
+    "receipt age",
+    "clock rollback",
+  ] as const) {
+    const f = fixture(t);
+    if (reason === "candidate expiry") f.patch(candidateDetail, { expires_at: restTime(1) });
+    if (reason === "paid expiry") {
+      const metadata = { ...f.metadata, expires_at: restTime(1) };
+      f.patch(paidDetail, metadata);
+      f.routes.set(listPath(1), { total_count: 1, artifacts: [metadata] });
+    }
+    const binding = await f.bind(target);
+    const requests = f.requests.length;
+    binding.readCurrentTarget(target);
+    if (reason === "candidate expiry" || reason === "paid expiry") {
+      f.setClock(1);
+      assert.throws(
+        () => binding.readCurrentTarget(target),
+        reason === "candidate expiry" ? /Expired candidate artifact/ : /Expired paid artifact/,
+      );
+    } else if (reason === "receipt age") {
+      f.setClock(86_360);
+      binding.readCurrentTarget(target);
+      f.setClock(86_360.001);
+      assert.throws(() => binding.readCurrentTarget(target), /Stale\/future proof/);
+    } else {
+      f.setClock(1);
+      binding.readCurrentTarget(target);
+      f.setClock(0);
+      assert.throws(() => binding.readCurrentTarget(target), /clock moved backwards/);
+    }
+    assert.equal(f.requests.length, requests);
+  }
+});
 
 test("reads the actual candidate and one paid ZIP, with optional job attempt omitted and original artifact REST lineage", async (t) => {
   const f = fixture(t);

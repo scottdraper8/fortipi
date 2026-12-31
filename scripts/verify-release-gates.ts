@@ -1093,7 +1093,7 @@ async function verifyProducerAuthority(
   now: number,
   expectedMetadataSha256: string | undefined,
   requireFreshness: boolean,
-): Promise<number> {
+): Promise<{ expiresAt: number; freshThrough: number }> {
   assertProducer(producer);
   const rule = policy[kind];
   assert.equal(producer.workflowPath, `.github/workflows/${rule.workflow}`);
@@ -1115,6 +1115,7 @@ async function verifyProducerAuthority(
   const attempt = object(
     await request(`${base}/actions/runs/${producer.runId}/attempts/${producer.runAttempt}`),
   );
+  let freshThrough = Infinity;
   for (const value of [run, attempt]) {
     assert.equal(value.id, producer.runId);
     assert.equal(value.run_attempt, producer.runAttempt, "Superseded attempt");
@@ -1127,7 +1128,11 @@ async function verifyProducerAuthority(
     assert.equal(value.status, "completed");
     assert.equal(value.conclusion, "success");
     assert.equal(string(value.path).split("@")[0], producer.workflowPath);
-    if (requireFreshness) freshness(string(value.updated_at), rule.hours, now);
+    if (requireFreshness) {
+      const updatedAt = string(value.updated_at);
+      freshness(updatedAt, rule.hours, now);
+      freshThrough = Math.min(freshThrough, Date.parse(updatedAt) + rule.hours * 3600_000);
+    }
   }
   const content = object(
     await request(`${base}/contents/${producer.workflowPath}?ref=${candidate.sourceCommit}`),
@@ -1203,7 +1208,7 @@ async function verifyProducerAuthority(
       "Receipt bytes differ from actual producer archive",
     );
   }
-  return expiresAt;
+  return { expiresAt, freshThrough };
 }
 
 export async function verifyProducer(
@@ -1215,7 +1220,7 @@ export async function verifyProducer(
   now = Date.now(),
   expectedMetadataSha256?: string,
 ): Promise<number> {
-  return verifyProducerAuthority(
+  const { expiresAt } = await verifyProducerAuthority(
     candidate,
     kind,
     producer,
@@ -1223,6 +1228,26 @@ export async function verifyProducer(
     request,
     now,
     expectedMetadataSha256,
+    true,
+  );
+  return expiresAt;
+}
+
+/** Original candidate authority including the earliest verified producer freshness boundary. */
+export async function verifyCandidateProducerTimes(
+  candidate: CandidateManifest,
+  artifact: ArtifactReference,
+  request: GitHubRequest,
+  now: number,
+) {
+  return verifyProducerAuthority(
+    candidate,
+    "candidate",
+    candidate.producer,
+    artifact,
+    request,
+    now,
+    undefined,
     true,
   );
 }
