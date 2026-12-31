@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -125,6 +126,7 @@ import {
   cliArgs,
   type DeploymentIdentity,
   githubRequest,
+  isProtectedArtifactDirectory,
   object,
   type Producer,
   REPOSITORY_ID,
@@ -2568,27 +2570,273 @@ function selectionJournalPaths(directory: string) {
   };
 }
 
-function fileSelectionJournal(
+function selectionCleanupIntentBytes(expected: SelectionOwnership): Buffer {
+  const bytes = Buffer.from(`${canonicalJson(expected)}\n`);
+  assert.ok(bytes.length <= 1_048_576);
+  const snapshot: unknown = JSON.parse(bytes.toString("utf8"));
+  assertSelectionOwnership(snapshot);
+  assertProducer(snapshot.producer);
+  assert.ok(Number.isSafeInteger(snapshot.jobId) && snapshot.jobId > 0);
+  assert.match(string(snapshot.scope), /^[a-z0-9][a-z0-9._-]*$/);
+  const { body } = snapshot;
+  assert.equal(body.mode, "perform");
+  assert.equal(body.setupStage, "phase-f-rollout");
+  assert.equal(body.setupCase, null);
+  assert.equal(body.setupStep, "enter-stage");
+  assert.equal(body.setupFailure, undefined);
+  assert.equal(body.cleanup, undefined);
+  assert.equal(body.phases.length, 2);
+
+  const timestamp = (value: unknown) => {
+    const text = string(value, 24);
+    const time = Date.parse(text);
+    assert.equal(new Date(time).toISOString(), text);
+    return time;
+  };
+  const intentAt = timestamp(body.cleanupIntentAt);
+  assert.ok(body.createdAt <= intentAt && intentAt <= timestamp(snapshot.checkedAt));
+  let previousObservation: number | undefined;
+  for (const phase of body.phases) {
+    rawObject(phase, ["phase", "target", "intentAt", "deployment"]);
+    const { deployment, target } = phase;
+    assertDeployment(deployment);
+    const phaseIntent = timestamp(phase.intentAt);
+    const observedAt = timestamp(deployment.checkedAt);
+    assert.ok(previousObservation === undefined || previousObservation <= phaseIntent);
+    assert.ok(phaseIntent <= observedAt && observedAt <= intentAt);
+    previousObservation = observedAt;
+    const operator = object(target.operator);
+    const declared = object(operator.deployment);
+    const runtime = object(operator.runtime);
+    assert.equal(deployment.runtimeConfigSha256, sha256(canonicalJson(runtime)));
+    assert.equal(deployment.publicConfigurationVersion, Number(runtime.version));
+    assert.equal(deployment.sourceCommit, snapshot.sourceCommit);
+    assert.equal(deployment.candidateSha256, snapshot.candidateSha256);
+    assert.equal(deployment.accountBindingSha256, target.accountBindingSha256);
+    assert.equal(deployment.slot, target.slot ?? "production");
+    assert.equal(deployment.backend, target.backend);
+    assert.equal(deployment.origin, declared.origin);
+    assert.equal(deployment.workerName, declared.name);
+  }
+  const [a, b] = body.phases.map(({ deployment }) => deployment);
+  assert.ok(a && b);
+  assert.notEqual(a.workerVersionId, b.workerVersionId);
+  assert.notEqual(a.deploymentId, b.deploymentId);
+  assert.equal(a.assetManifestSha256, b.assetManifestSha256);
+  assert.deepEqual(body.issuanceDeployment, b);
+
+  assert.equal(body.agentRequestId, stableReleaseAgentRequestId);
+  assert.equal(
+    body.workspaceRequestId,
+    releaseWorkspaceRequestId(snapshot.candidateSha256, "workspace"),
+  );
+  const coordinate = (value: unknown) => {
+    const id = string(value, 128);
+    assert.match(id, /^[A-Za-z0-9_-]+$/);
+    return id;
+  };
+  const requests = new Set<string>();
+  const claimRequest = (value: unknown) => {
+    const id = coordinate(value);
+    assert.ok(!requests.has(id));
+    requests.add(id);
+  };
+  claimRequest(body.agentRequestId);
+  claimRequest(body.workspaceRequestId);
+  const conversations = rawObject(body.conversationRequestIds, [...selectionCases]);
+  for (const id of Object.values(conversations)) claimRequest(id);
+  for (const role of body.roles) {
+    claimRequest(role.mintRequestId);
+    claimRequest(role.revokeRequestId);
+  }
+  for (const row of body.executorRevocations) {
+    rawObject(row, ["target", "requestId"], ["receipt"]);
+    claimRequest(row.requestId);
+  }
+  for (const row of body.exports) claimRequest(row.requestId);
+  for (const stage of body.stages) {
+    coordinate(stage.workspaceId);
+    claimRequest(stage.acquire.requestId);
+    claimRequest(stage.releaseRequestId);
+    for (const renewal of stage.renewals ?? []) claimRequest(renewal.requestId);
+    if (stage.begin) claimRequest(stage.begin.requestId);
+    if (stage.commit) claimRequest(stage.commit.requestId);
+  }
+  for (const admission of body.admissions) {
+    coordinate(admission.conversationId);
+    claimRequest(admission.input.clientRequestId);
+    claimRequest(admission.cancelRequestId);
+  }
+  const jobIds = new Set<string>();
+  const jobAdmissions = new Set<SelectionOwnedAdmission>();
+  for (const job of body.jobs) {
+    rawObject(job, ["conversationId", "jobId", "taskId", "cancelRequestId"]);
+    const jobId = coordinate(job.jobId);
+    const conversationId = coordinate(job.conversationId);
+    const taskId = coordinate(job.taskId);
+    const matches = body.admissions.filter(
+      (row) =>
+        row.turn === "dispatch" &&
+        row.state === "known" &&
+        row.conversationId === conversationId &&
+        row.receipt?.taskId === taskId,
+    );
+    const [admission] = matches;
+    assert.ok(matches.length === 1 && admission);
+    // The job and its admission use the same original task cancellation.
+    assert.equal(job.cancelRequestId, admission.cancelRequestId);
+    assert.ok(!jobIds.has(jobId) && !jobAdmissions.has(admission));
+    jobIds.add(jobId);
+    jobAdmissions.add(admission);
+  }
+
+  return bytes;
+}
+
+async function inspectPrivateSelectionRecord(directory: string, path: string) {
+  const uid = process.getuid?.();
+  assert.ok(uid !== undefined && resolve(directory) === directory);
+  const root = dirname(path);
+  const checkDirectory = async (path: string): Promise<void> => {
+    const parent = dirname(path);
+    if (path !== parent) await checkDirectory(parent);
+    const stat = await fs.lstat(path);
+    assert.ok(isProtectedArtifactDirectory(stat));
+    if (path === directory || path === root)
+      assert.ok(stat.uid === uid && (stat.mode & 0o7077) === 0);
+  };
+  await checkDirectory(root);
+  const stat = await fs.lstat(path);
+  assert.ok(
+    stat.isFile() && stat.nlink === 1 && stat.uid === uid && (stat.mode & 0o7777) === 0o600,
+  );
+  return stat;
+}
+
+async function assertPrivateSelectionOwnershipBytes(directory: string, bytes: Buffer) {
+  assert.ok(bytes.length <= 1_048_576);
+  const { ownership } = selectionJournalPaths(directory);
+  const before = await inspectPrivateSelectionRecord(directory, ownership);
+  assert.ok(bytes.equals(await regularBytes(ownership, bytes.length)));
+  const after = await fs.lstat(ownership);
+  assert.ok(
+    after.dev === before.dev &&
+      after.ino === before.ino &&
+      after.nlink === before.nlink &&
+      after.uid === before.uid &&
+      after.mode === before.mode &&
+      after.size === before.size &&
+      after.mtimeMs === before.mtimeMs &&
+      after.ctimeMs === before.ctimeMs,
+  );
+}
+
+/** Compare the sanitized snapshot from a completed trusted save. Local equality
+ * alone proves neither durability nor writer or archive authority. */
+export async function assertLocalSelectionCleanupIntentReadback(
+  directory: string,
+  expected: SelectionOwnership,
+): Promise<void> {
+  try {
+    await assertPrivateSelectionOwnershipBytes(directory, selectionCleanupIntentBytes(expected));
+  } catch {
+    throw new Error("Local selection cleanup intent readback refused");
+  }
+}
+
+type FileSelectionWriter = {
+  directory: string;
+  persist: SelectionJournal["persist"];
+  intentAttempted: boolean;
+  intentInFlight: boolean;
+  activeSaves: number;
+};
+const fileSelectionWriters = new WeakMap<SelectionJournal, FileSelectionWriter>();
+const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
+
+/** Sync original custody and ownership with the real file writer, then verify exact readback.
+ * This does not grant permission to send or attest the archive or cloud identity. */
+export async function persistFileSelectionCleanupIntent(journal: SelectionJournal): Promise<void> {
+  const writer = fileSelectionWriters.get(journal);
+  const refusal = "File-backed selection cleanup intent refused";
+  if (!writer || writer.intentAttempted || writer.activeSaves !== 0) throw new Error(refusal);
+  writer.intentAttempted = true;
+  writer.intentInFlight = true;
+  try {
+    const { directory } = writer;
+    const previous = Buffer.from(`${canonicalJson(journal.ownership)}\n`);
+    assert.ok(previous.length <= 1_048_576);
+    const expected: unknown = JSON.parse(previous.toString("utf8"));
+    assertSelectionOwnership(expected);
+    assert.equal(expected.body.cleanupIntentAt, undefined);
+    const now = new Date().toISOString();
+    assert.ok(Date.parse(now) >= Date.parse(expected.checkedAt));
+    expected.checkedAt = now;
+    expected.body.cleanupIntentAt = now;
+    const bytes = selectionCleanupIntentBytes(expected);
+    assert.equal(journal.roles.endpoint, expected.body.issuanceDeployment?.origin);
+    sanitizeSelectionIntent.call(journal.roles, expected, journal.tokens);
+    const custody = structuredClone(journal.custody);
+    await inspectPrivateSelectionRecord(directory, selectionJournalPaths(directory).custody);
+    await assertPrivateSelectionOwnershipBytes(directory, previous);
+    assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
+    // Keep the reservation outside the archived ownership and custody subdirectories.
+    await saveJson(resolve(directory, "selection-cleanup-intent-reservation.json"), {
+      schemaVersion: 1,
+      predecessorSha256: sha256(previous),
+      intentSha256: sha256(bytes),
+    });
+    await assertPrivateSelectionOwnershipBytes(directory, previous);
+    assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
+    await writer.persist(expected, custody);
+    await assertPrivateSelectionOwnershipBytes(directory, bytes);
+    assert.ok(previous.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
+    journal.ownership.checkedAt = now;
+    journal.ownership.body.cleanupIntentAt = now;
+  } catch {
+    throw new Error(refusal);
+  } finally {
+    writer.intentInFlight = false;
+  }
+}
+
+export function fileSelectionJournal(
   directory: string,
   owned: SelectionOwnership,
   roles: RoleContext,
   key: string,
 ) {
   const paths = selectionJournalPaths(directory);
-  return new SelectionJournal(
+  const persist: SelectionJournal["persist"] = async (ownership, custody) => {
+    try {
+      await saveJson(paths.custody, selectionCustodyDocument(ownership, custody), false);
+    } catch (error) {
+      throw selectionJournalError("persist-custody", error);
+    }
+    try {
+      await saveJson(paths.ownership, ownership, false);
+    } catch (error) {
+      throw selectionJournalError("persist-ownership", error);
+    }
+  };
+  const writer: FileSelectionWriter = {
+    directory,
+    persist,
+    intentAttempted: false,
+    intentInFlight: false,
+    activeSaves: 0,
+  };
+  const journal = new SelectionJournal(
     owned,
     roles,
     key,
     async (ownership, custody) => {
+      assert.ok(!writer.intentInFlight, "Selection intent write in progress");
+      writer.activeSaves++;
       try {
-        await saveJson(paths.custody, selectionCustodyDocument(ownership, custody), false);
-      } catch (error) {
-        throw selectionJournalError("persist-custody", error);
-      }
-      try {
-        await saveJson(paths.ownership, ownership, false);
-      } catch (error) {
-        throw selectionJournalError("persist-ownership", error);
+        await persist(ownership, custody);
+      } finally {
+        writer.activeSaves--;
       }
     },
     async (error) => {
@@ -2606,6 +2854,8 @@ function fileSelectionJournal(
       );
     },
   );
+  fileSelectionWriters.set(journal, writer);
+  return journal;
 }
 
 function verifySelectionPair(value: unknown, custody: unknown, initialJob: DeviceJobObservation) {

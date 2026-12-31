@@ -1,0 +1,840 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { type TestContext, test } from "node:test";
+import { emptySelectionScope } from "../../../tests/clients/live-selection-tools.ts";
+import { RoleContext } from "../../../tests/clients/roles.ts";
+import {
+  assertLocalSelectionCleanupIntentReadback,
+  assertSelectionOwnership,
+  createSelectionOwnership,
+  fileSelectionJournal,
+  persistFileSelectionCleanupIntent,
+  SelectionJournal,
+  type SelectionOwnership,
+  selectionTarget,
+} from "../../live-selection-evidence.ts";
+import { releaseWorkspaceRequestId } from "../../release-resource-identities.ts";
+import type { TargetDescriptor } from "../../target-descriptor.ts";
+import {
+  canonicalJson,
+  type DeploymentIdentity,
+  object,
+  saveJson,
+  sha256,
+} from "../../verify-release-gates.ts";
+import { candidate } from "./fixtures.ts";
+
+const refusal = { name: "Error", message: "Local selection cleanup intent readback refused" };
+const posix = { skip: process.getuid === undefined && "requires POSIX ownership and modes" };
+const checkedAt = "2026-12-28T12:04:00.000Z";
+const cleanupIntentAt = "2026-12-28T12:03:00.000Z";
+const aIntentAt = "2026-12-28T12:00:00.000Z";
+const aObservedAt = "2026-12-28T12:00:10.000Z";
+const bIntentAt = "2026-12-28T12:00:20.000Z";
+const bObservedAt = "2026-12-28T12:00:30.000Z";
+const createdAt = "2026-12-28T12:01:00.000Z";
+
+async function snapshot() {
+  const operator = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../packages/fortipi-cli/templates/operator-config.example.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  operator.runtime.routing = { kind: "prefer-local", targetIds: [] };
+  const c = candidate();
+  const owned = createSelectionOwnership(
+    {
+      loaded: { candidate: c, hash: sha256("candidate fixture") },
+      target: {
+        schemaVersion: 1,
+        backend: "free",
+        accountBindingSha256: sha256("account fixture"),
+        operator,
+      },
+      job: {
+        producer: {
+          workflowPath: ".github/workflows/deploy.yml",
+          workflowSha256: sha256("workflow fixture"),
+          workflowId: 11,
+          runId: 12,
+          runAttempt: 2,
+        },
+        job: {
+          id: 13,
+          name: "initial-installed-deployment",
+          runnerId: 14,
+          runnerName: "fixture",
+          labels: ["ubuntu-24.04"],
+          startedAt: createdAt,
+          completedAt: null,
+        },
+        checkedAt,
+      },
+    },
+    ["selection-a", "selection-b"],
+  );
+  const { body } = owned;
+  const deployment = (
+    target: TargetDescriptor,
+    phase: "a" | "b" | "f",
+    observedAt: string,
+  ): DeploymentIdentity => {
+    const runtime = object(object(target.operator).runtime);
+    const id = (variant: string) =>
+      `${phase.repeat(8)}-${phase.repeat(4)}-4${phase.repeat(3)}-${variant}${phase.repeat(3)}-${phase.repeat(12)}`;
+    return {
+      schemaVersion: 1,
+      sourceCommit: c.sourceCommit,
+      candidateSha256: owned.candidateSha256,
+      accountBindingSha256: body.reviewedTarget.accountBindingSha256,
+      slot: "production",
+      workerName: operator.deployment.name,
+      origin: operator.deployment.origin,
+      workerVersionId: id("8"),
+      deploymentId: id("9"),
+      versions: [{ versionId: id("8"), percentage: 100 }],
+      configSha256: sha256(`config ${phase}`),
+      runtimeConfigSha256: sha256(canonicalJson(runtime)),
+      assetManifestSha256: c.assetManifestSha256,
+      publicConfigurationVersion: Number(runtime.version),
+      capabilities: { plan: "free", loaders: false, containers: false },
+      backend: "free",
+      imageDigest: null,
+      checkedAt: observedAt,
+    };
+  };
+  const targetA = selectionTarget(body.reviewedTarget, body.executorIds);
+  const targetB = selectionTarget(body.reviewedTarget, body.executorIds.toReversed());
+  const phaseB = deployment(targetB, "b", bObservedAt);
+  owned.checkedAt = checkedAt;
+  body.createdAt = Date.parse(createdAt);
+  body.setupStage = "phase-f-rollout";
+  body.setupCase = null;
+  body.setupStep = "enter-stage";
+  body.cleanupIntentAt = cleanupIntentAt;
+  body.nativeClosure = "running";
+  body.issuanceDeployment = structuredClone(phaseB);
+  body.phases.push(
+    {
+      phase: "a",
+      target: targetA,
+      intentAt: aIntentAt,
+      deployment: deployment(targetA, "a", aObservedAt),
+    },
+    {
+      phase: "b",
+      target: targetB,
+      intentAt: bIntentAt,
+      deployment: phaseB,
+    },
+  );
+  const peer = body.roles.find((row) => row.name === "peer-b");
+  assert.ok(peer);
+  peer.issuance = "known";
+  peer.credential = { credentialId: "fixture-peer-b", generation: 1, grantVersion: 1 };
+  peer.mint = {
+    requestId: peer.mintRequestId,
+    role: "executor",
+    executorId: body.executorIds[1],
+    expiresAt: body.createdAt + 55 * 60_000,
+    grants: [
+      {
+        grantId: "fixture-grant",
+        version: 1,
+        resources: { ...emptySelectionScope(), executorIds: [body.executorIds[1]] },
+      },
+    ],
+  };
+  peer.mintSha256 = sha256(canonicalJson(peer.mint));
+  assertSelectionOwnership(owned);
+  return { owned, deployment, peer };
+}
+
+function addCleanupCoordinates(owned: SelectionOwnership) {
+  const { body } = owned;
+  const agentId = "fixture-agent";
+  const workspaceId = "fixture-workspace";
+  const conversationId = "fixture-preferred-a";
+  const name = "preferred-a";
+  body.agentId = agentId;
+  body.workspaceId = workspaceId;
+  body.conversations[name] = conversationId;
+  const issuedClient = (roleName: string) => {
+    const row = body.roles.find((role) => role.name === roleName);
+    assert.ok(row);
+    row.issuance = "known";
+    row.credential = { credentialId: `fixture-${roleName}`, generation: 1, grantVersion: 1 };
+    row.mint = {
+      requestId: row.mintRequestId,
+      role: "client",
+      expiresAt: body.createdAt + 55 * 60_000,
+      grants: [
+        {
+          grantId: `fixture-grant-${roleName}`,
+          version: 1,
+          resources: {
+            ...emptySelectionScope(),
+            agentIds: [agentId],
+            conversationIds: [conversationId],
+            workspaceIds: [workspaceId],
+          },
+        },
+      ],
+    };
+    row.mintSha256 = sha256(canonicalJson(row.mint));
+    return row.credential;
+  };
+  const client = issuedClient(`${name}-client`);
+  for (const turn of ["inspect", "dispatch"] as const) {
+    const taskId = `task-${turn}`;
+    body.admissions.push({
+      name,
+      turn,
+      conversationId,
+      input: { clientRequestId: randomUUID(), content: "fixture", busyBehavior: "followUp" },
+      cancelRequestId: randomUUID(),
+      clientCredential: client,
+      state: "known",
+      receipt: {
+        taskId,
+        operationId: `admit-${turn}`,
+        messageId: `message-${turn}`,
+        revision: `head-${turn}`,
+        eventSeq: turn === "inspect" ? 1 : 3,
+      },
+      task: { taskId, conversationId, version: 1, status: { state: "completed" } },
+    });
+  }
+  const dispatch = body.admissions[1];
+  assert.ok(dispatch?.receipt);
+  body.jobs.push({
+    jobId: "fixture-job",
+    conversationId,
+    taskId: dispatch.receipt.taskId,
+    cancelRequestId: dispatch.cancelRequestId,
+  });
+  const operationId = randomUUID();
+  const baseRevision = "r1";
+  body.stages.push({
+    owner: "writer",
+    workspaceId,
+    acquire: {
+      requestId: randomUUID(),
+      operationId,
+      bindingVersion: 1,
+      baseRevision,
+      deadline: Date.parse(createdAt) + 120_000,
+    },
+    releaseRequestId: randomUUID(),
+    lease: {
+      ownerKind: "workspace-operation",
+      leaseId: "fixture-lease",
+      operationId,
+      credential: issuedClient("writer"),
+      registrationId: "fixture-registration",
+      leaseVersion: 1,
+      workspaceId,
+      executorId: "fixture-computer",
+      executorGeneration: 1,
+      fence: "1",
+      baseRevision,
+      expiresAt: Date.parse(createdAt) + 60_000,
+    },
+  });
+}
+
+async function fixture(t: TestContext) {
+  const scratch = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-selection-readback-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const directory = resolve(scratch, "journal");
+  await mkdir(directory, { mode: 0o700 });
+  const path = resolve(directory, "ownership/selection-ownership.json");
+  const { owned, deployment, peer } = await snapshot();
+  return { scratch, directory, path, owned, deployment, peer };
+}
+
+const writerRefusal = { message: "File-backed selection cleanup intent refused" };
+
+async function fileWriterFixture(t: TestContext) {
+  const base = await fixture(t);
+  const { directory, owned } = base;
+  addCleanupCoordinates(owned);
+  delete owned.body.cleanupIntentAt;
+  assert.ok(owned.body.issuanceDeployment);
+  const roles = new RoleContext(
+    owned.body.issuanceDeployment.origin,
+    "synthetic-readback-fixture-value-001",
+  );
+  const journal = fileSelectionJournal(directory, owned, roles, "unused-fixture");
+  await journal.save();
+  const custody = resolve(directory, "custody/selection-custody.json");
+  const reservation = resolve(directory, "selection-cleanup-intent-reservation.json");
+  return { ...base, roles, journal, custody, reservation };
+}
+
+test(
+  "only the real file writer can create an intent and read back the synced bytes",
+  posix,
+  async (t) => {
+    const { directory, path, owned, journal, custody, reservation } = await fileWriterFixture(t);
+    const previous = await readFile(path);
+    const before = await lstat(path);
+    const priorCustody = await lstat(custody);
+    let substituted = 0;
+    Object.defineProperty(journal, "persist", {
+      value: async () => {
+        substituted++;
+      },
+    });
+    const actual = persistFileSelectionCleanupIntent(journal);
+    await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
+    await actual;
+    const done = await lstat(path);
+    assert.notEqual(done.ino, before.ino);
+    assert.notEqual((await lstat(custody)).ino, priorCustody.ino);
+    assert.equal(owned.body.cleanupIntentAt, owned.checkedAt);
+    assert.equal(owned.body.setupStage, "phase-f-rollout");
+    assert.equal(substituted, 0);
+    assert.deepEqual(JSON.parse((await readFile(reservation)).toString()), {
+      schemaVersion: 1,
+      predecessorSha256: sha256(previous),
+      intentSha256: sha256(await readFile(path)),
+    });
+    assert.equal((await lstat(reservation)).mode & 0o7777, 0o600);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+    await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
+    assert.equal((await lstat(path)).ino, done.ino);
+  },
+);
+
+test("an in-flight legacy file save cannot become a new durable intent", posix, async (t) => {
+  const { directory, owned, journal } = await fileWriterFixture(t);
+  const saving = journal.save();
+  await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
+  await saving;
+  assert.equal(owned.body.cleanupIntentAt, undefined);
+  await persistFileSelectionCleanupIntent(journal);
+  await assertLocalSelectionCleanupIntentReadback(directory, owned);
+});
+
+test(
+  "the intent writer refuses injected persistence, persisted predecessor drift, and wrong B facts",
+  posix,
+  async (t) => {
+    for (const fault of ["injected", "predecessor", "wrong-b", "wrong-origin"] as const) {
+      const { directory, path, owned, roles, journal, custody, reservation } =
+        await fileWriterFixture(t);
+      let injected = 0;
+      let attempt = journal;
+      if (fault === "injected") {
+        attempt = new SelectionJournal(owned, roles, "unused-fixture", async () => {
+          injected++;
+        });
+      } else if (fault === "predecessor") {
+        await saveJson(path, { ...owned, checkedAt }, false);
+      } else if (fault === "wrong-origin") {
+        const other = new RoleContext(
+          "http://127.0.0.1:1",
+          "synthetic-unrelated-fixture-value-001",
+        );
+        attempt = fileSelectionJournal(directory, owned, other, "unused-fixture");
+      } else {
+        const issuance = owned.body.issuanceDeployment;
+        assert.ok(issuance);
+        owned.body.issuanceDeployment = { ...issuance, workerVersionId: "different-version" };
+        await saveJson(path, owned, false);
+      }
+      const before = await lstat(path);
+      const priorCustody = await lstat(custody);
+      await assert.rejects(persistFileSelectionCleanupIntent(attempt), writerRefusal);
+      assert.equal((await lstat(path)).ino, before.ino);
+      assert.equal((await lstat(custody)).ino, priorCustody.ino);
+      assert.equal(owned.body.cleanupIntentAt, undefined);
+      assert.equal(injected, 0);
+      await assert.rejects(lstat(reservation), { code: "ENOENT" });
+    }
+  },
+);
+
+test("a failed original ownership write after custody sync remains ambiguous and cannot be retried", {
+  skip:
+    (process.getuid === undefined || process.getuid() === 0) && "requires a non-root POSIX user",
+}, async (t) => {
+  const { directory, path, owned, roles, journal, custody, reservation } =
+    await fileWriterFixture(t);
+  const before = await lstat(path);
+  const priorCustody = await lstat(custody);
+  await chmod(dirname(path), 0o500);
+  try {
+    await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
+  } finally {
+    await chmod(dirname(path), 0o700);
+  }
+  const ambiguous = await lstat(custody);
+  assert.notEqual(ambiguous.ino, priorCustody.ino);
+  assert.equal((await lstat(path)).ino, before.ino);
+  assert.equal(owned.body.cleanupIntentAt, undefined);
+  await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
+  const marker = await lstat(reservation);
+  const reopened = fileSelectionJournal(directory, structuredClone(owned), roles, "unused-fixture");
+  await assert.rejects(persistFileSelectionCleanupIntent(reopened), writerRefusal);
+  assert.equal((await lstat(reservation)).ino, marker.ino);
+  assert.equal((await lstat(path)).ino, before.ino);
+  assert.equal((await lstat(custody)).ino, ambiguous.ino);
+});
+
+test(
+  "reads exact saveJson bytes without changing the input, ownership file or journal members",
+  posix,
+  async (t) => {
+    const { directory, path, owned } = await fixture(t);
+    addCleanupCoordinates(owned);
+    assertSelectionOwnership(owned);
+    const expected = structuredClone(owned);
+    await saveJson(path, owned, false);
+    const bytes = await readFile(path);
+    const before = await lstat(path);
+    assert.equal(before.mode & 0o7777, 0o600);
+    assert.equal(before.nlink, 1);
+    assert.equal(await assertLocalSelectionCleanupIntentReadback(directory, expected), undefined);
+    assert.deepEqual(expected, owned);
+    assert.deepEqual(await readFile(path), bytes);
+    const after = await lstat(path);
+    for (const key of ["ino", "mode", "mtimeMs", "ctimeMs"] as const)
+      assert.equal(after[key], before[key]);
+    assert.deepEqual(await readdir(directory), ["ownership"]);
+    assert.deepEqual(await readdir(dirname(path)), ["selection-ownership.json"]);
+  },
+);
+
+test(
+  "generic persistence acknowledgement and exact bytes at another member do not establish readback",
+  posix,
+  async (t) => {
+    const { directory, path, owned } = await fixture(t);
+    const roles = new RoleContext("http://127.0.0.1:1", "synthetic-readback-fixture-value-001");
+    let acknowledgement = 0;
+    const journal = new SelectionJournal(owned, roles, "unused-fixture", async () => {
+      acknowledgement++;
+    });
+    await journal.save();
+    assert.equal(acknowledgement, 1);
+    await saveJson(resolve(directory, "selection-ownership.json"), owned, false);
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+    assert.equal(acknowledgement, 1);
+    await assert.rejects(lstat(path), { code: "ENOENT" });
+    await saveJson(path, owned, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+  },
+);
+
+test(
+  "refuses noncanonical, truncated and oversized ownership bytes after a real save",
+  posix,
+  async (t) => {
+    const { directory, path, owned } = await fixture(t);
+    await saveJson(path, owned, false);
+    const original = await readFile(path);
+    for (const bytes of [
+      Buffer.concat([Buffer.from(" "), original.subarray(0, original.length - 1)]),
+      original.subarray(0, original.length - 2),
+      Buffer.concat([original, Buffer.alloc(1_048_576, 0x20)]),
+    ]) {
+      await writeFile(path, bytes);
+      await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+      assert.deepEqual(await readFile(path), bytes);
+    }
+    await saveJson(path, owned, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+  },
+);
+
+test(
+  "refuses separately saved substitutes for phase B, owner lineage or cleanup coordinates",
+  posix,
+  async (t) => {
+    const { directory, path, owned, deployment } = await fixture(t);
+    const variants = [
+      (other: SelectionOwnership) => {
+        const phaseB = other.body.phases[1];
+        assert.ok(phaseB);
+        phaseB.deployment = deployment(phaseB.target, "f", bObservedAt);
+        other.body.issuanceDeployment = structuredClone(phaseB.deployment);
+      },
+      (other: SelectionOwnership) => {
+        other.producer.runAttempt++;
+      },
+      (other: SelectionOwnership) => {
+        other.jobId++;
+      },
+      (other: SelectionOwnership) => {
+        const credential = other.body.roles.find((role) => role.name === "peer-b")?.credential;
+        assert.ok(credential);
+        credential.generation++;
+      },
+      (other: SelectionOwnership) => {
+        other.body.cleanupIntentAt = "2026-12-28T12:03:01.000Z";
+      },
+      (other: SelectionOwnership) => {
+        const peer = other.body.roles.find((role) => role.name === "peer-b");
+        assert.ok(peer);
+        peer.revokeRequestId = "different-stable-request";
+      },
+    ];
+    await saveJson(path, owned, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+    for (const change of variants) {
+      const other = structuredClone(owned);
+      change(other);
+      // Each substitute is independently admissible as its own exact snapshot.
+      await saveJson(path, other, false);
+      await assertLocalSelectionCleanupIntentReadback(directory, other);
+      await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+    }
+  },
+);
+
+test("holds the original expected snapshot across asynchronous readback", posix, async (t) => {
+  const { directory, path, owned, peer } = await fixture(t);
+  await saveJson(path, owned, false);
+  const inFlight = assertLocalSelectionCleanupIntentReadback(directory, owned);
+  peer.revokeRequestId = "later-request";
+  await inFlight;
+  await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+});
+
+test(
+  "matching bytes cannot admit invalid intent, wrong setup, unfinished A/B or terminal records",
+  posix,
+  async (t) => {
+    const { directory, path, owned, deployment } = await fixture(t);
+    const variants: ((body: SelectionOwnership["body"]) => void)[] = [
+      (body) => {
+        delete body.cleanupIntentAt;
+      },
+      (body) => {
+        body.cleanupIntentAt = cleanupIntentAt.replace(".000Z", "Z");
+      },
+      (body) => {
+        body.cleanupIntentAt = "2026-12-28T12:05:00.000Z";
+      },
+      (body) => {
+        body.setupStage = "cleanup";
+      },
+      (body) => {
+        body.setupStage = "phase-b-rollout";
+      },
+      (body) => {
+        body.phases.pop();
+      },
+      (body) => {
+        const phase = body.phases[1];
+        assert.ok(phase);
+        delete phase.deployment;
+      },
+      (body) => {
+        body.phases.push({
+          phase: "f",
+          target: body.reviewedTarget,
+          intentAt: cleanupIntentAt,
+          deployment: deployment(body.reviewedTarget, "f", cleanupIntentAt),
+        });
+      },
+      (body) => {
+        body.cleanup = {
+          schemaVersion: 1,
+          state: "blocked",
+          roles: [],
+          stages: [],
+          jobs: [],
+          admissions: [],
+          executors: [],
+        };
+      },
+      (body) => {
+        body.setupFailure = {
+          stage: "phase-f-rollout",
+          case: null,
+          step: "enter-stage",
+          category: "local",
+          operationId: null,
+          status: null,
+          code: null,
+          retryable: null,
+          retryAfterMs: null,
+        };
+      },
+      (body) => {
+        const role = body.roles[0];
+        assert.ok(role);
+        role.revokeRequestId = role.mintRequestId;
+      },
+    ];
+    for (const change of variants) {
+      const rejected = structuredClone(owned);
+      change(rejected.body);
+      assertSelectionOwnership(rejected);
+      await saveJson(path, rejected, false);
+      await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, rejected), refusal);
+    }
+  },
+);
+
+function phasesOf(owned: SelectionOwnership) {
+  const [a, b] = owned.body.phases;
+  assert.ok(a?.deployment && b?.deployment);
+  return { a, b, observedA: a.deployment, observedB: b.deployment };
+}
+
+async function assertSavedRefusal(directory: string, path: string, owned: SelectionOwnership) {
+  assertSelectionOwnership(owned);
+  await saveJson(path, owned, false);
+  assert.ok((await readFile(path)).equals(Buffer.from(`${canonicalJson(owned)}\n`)));
+  await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+}
+
+test("matching bytes must bind phase runtime and shared assets", posix, async (t) => {
+  const { directory, path, owned } = await fixture(t);
+  const changes: Record<string, (phases: ReturnType<typeof phasesOf>) => void> = {
+    "A uses the B runtime digest": ({ observedA, observedB }) => {
+      observedA.runtimeConfigSha256 = observedB.runtimeConfigSha256;
+    },
+    "B uses the A runtime digest": ({ observedA, observedB }) => {
+      observedB.runtimeConfigSha256 = observedA.runtimeConfigSha256;
+    },
+    "A reports a different configuration version": ({ observedA }) => {
+      observedA.publicConfigurationVersion++;
+    },
+    "B reports a different configuration version": ({ observedB }) => {
+      observedB.publicConfigurationVersion++;
+    },
+    "B claims a different asset manifest": ({ observedB }) => {
+      observedB.assetManifestSha256 = sha256("other manifest");
+    },
+  };
+  for (const [name, change] of Object.entries(changes))
+    await t.test(name, async () => {
+      const rejected = structuredClone(owned);
+      const phases = phasesOf(rejected);
+      change(phases);
+      rejected.body.issuanceDeployment = structuredClone(phases.observedB);
+      await assertSavedRefusal(directory, path, rejected);
+    });
+});
+
+test("matching bytes must preserve inclusive phase and cleanup chronology", posix, async (t) => {
+  const { directory, path, owned } = await fixture(t);
+  await t.test("recovered original A/B timestamps can precede journal creation", async () => {
+    await saveJson(path, owned, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+  });
+  await t.test("staged intent can equal its original observation", async () => {
+    const accepted = structuredClone(owned);
+    const { a, b, observedA, observedB } = phasesOf(accepted);
+    a.intentAt = observedA.checkedAt;
+    b.intentAt = observedB.checkedAt;
+    await saveJson(path, accepted, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, accepted);
+  });
+  await t.test("adjacent phase and cleanup boundaries can share a timestamp", async () => {
+    const accepted = structuredClone(owned);
+    const { b, observedA, observedB } = phasesOf(accepted);
+    b.intentAt = observedA.checkedAt;
+    observedB.checkedAt = cleanupIntentAt;
+    accepted.body.issuanceDeployment = structuredClone(observedB);
+    accepted.checkedAt = cleanupIntentAt;
+    await saveJson(path, accepted, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, accepted);
+  });
+  const changes: Record<string, (phases: ReturnType<typeof phasesOf>) => void> = {
+    "A is observed before its own intent": ({ a, observedA }) => {
+      [a.intentAt, observedA.checkedAt] = [observedA.checkedAt, a.intentAt];
+    },
+    "B intent precedes A observation": ({ b, observedA }) => {
+      [b.intentAt, observedA.checkedAt] = [observedA.checkedAt, b.intentAt];
+    },
+    "B is observed before its own intent": ({ b, observedB }) => {
+      [b.intentAt, observedB.checkedAt] = [observedB.checkedAt, b.intentAt];
+    },
+    "B observation follows the saved cleanup intent": ({ observedB }) => {
+      observedB.checkedAt = checkedAt;
+    },
+  };
+  for (const [name, change] of Object.entries(changes))
+    await t.test(name, async () => {
+      const rejected = structuredClone(owned);
+      const phases = phasesOf(rejected);
+      change(phases);
+      rejected.body.issuanceDeployment = structuredClone(phases.observedB);
+      await assertSavedRefusal(directory, path, rejected);
+    });
+});
+
+function cleanupCoordinates(owned: SelectionOwnership) {
+  const { body } = owned;
+  const [inspect, dispatch] = body.admissions;
+  const [job] = body.jobs;
+  const [stage] = body.stages;
+  assert.ok(inspect?.receipt && dispatch?.receipt && job && stage);
+  return { body, inspect, dispatch, inspectReceipt: inspect.receipt, job, stage };
+}
+
+test("matching bytes must bind owners and cleanup requests", posix, async (t) => {
+  const { directory, path, owned } = await fixture(t);
+  addCleanupCoordinates(owned);
+  const changes: Record<string, (coordinates: ReturnType<typeof cleanupCoordinates>) => void> = {
+    "agent uses another well-formed request": ({ body }) => {
+      body.agentRequestId = randomUUID();
+    },
+    "workspace uses another candidate's selection request": ({ body }) => {
+      body.workspaceRequestId = releaseWorkspaceRequestId(sha256("another candidate"), "workspace");
+    },
+    "job row carries an unexpected field": ({ job }) => {
+      Object.assign(job, { attempt: 2 });
+    },
+    "job ID is malformed": ({ job }) => {
+      job.jobId = "not a job coordinate";
+    },
+    "job conversation does not own the receipt": ({ job }) => {
+      job.conversationId = "another-conversation";
+    },
+    "job has no admission for its task": ({ job }) => {
+      job.taskId = "another-task";
+    },
+    "job uses an independent cancellation request": ({ job }) => {
+      job.cancelRequestId = randomUUID();
+    },
+    "job points to an inspect receipt": ({ inspect, inspectReceipt, job }) => {
+      job.taskId = inspectReceipt.taskId;
+      job.cancelRequestId = inspect.cancelRequestId;
+    },
+    "job points to a dispatch without a known receipt": ({ dispatch }) => {
+      dispatch.state = "unknown";
+      delete dispatch.receipt;
+      delete dispatch.task;
+    },
+    "job is recorded twice": ({ body, job }) => {
+      body.jobs.push({ ...job });
+    },
+    "two job IDs claim the same dispatch": ({ body, job }) => {
+      body.jobs.push({ ...job, jobId: "another-job" });
+    },
+    "inspect cancellation ID is over the bound": ({ inspect }) => {
+      inspect.cancelRequestId = "x".repeat(129);
+    },
+    "unrelated operation reuses a shared cancel ID": ({ body, dispatch, job }) => {
+      job.cancelRequestId = dispatch.cancelRequestId = body.conversationRequestIds[dispatch.name];
+    },
+    "lease release ID is malformed": ({ stage }) => {
+      stage.releaseRequestId = "not a release coordinate";
+    },
+    "lease release reuses the acquire request": ({ stage }) => {
+      stage.releaseRequestId = stage.acquire.requestId;
+    },
+    "lease release reuses the original task cancellation": ({ stage, job }) => {
+      stage.releaseRequestId = job.cancelRequestId;
+    },
+  };
+  for (const [name, change] of Object.entries(changes))
+    await t.test(name, async () => {
+      const rejected = structuredClone(owned);
+      change(cleanupCoordinates(rejected));
+      await assertSavedRefusal(directory, path, rejected);
+    });
+});
+
+test("refuses an exact valid verify-existing journal", posix, async (t) => {
+  const { directory, path, owned } = await fixture(t);
+  const { body } = owned;
+  body.mode = "verify-existing";
+  body.setupStage = "verify-selection";
+  body.nativeClosure = "not-started";
+  body.phases = [];
+  body.executorRevocations = [];
+  delete body.setupAttempts;
+  body.workspaceRequestId = randomUUID();
+  body.agentId = "fixture-agent";
+  body.workspaceId = "fixture-workspace";
+  body.conversations = Object.fromEntries(
+    Object.keys(body.conversationRequestIds).map((name) => [name, `fixture-${name}`]),
+  );
+  body.roles = body.roles.map(({ name, mintRequestId, revokeRequestId }) => ({
+    name,
+    mintRequestId,
+    revokeRequestId,
+    issuance: "not-attempted",
+  }));
+  assertSelectionOwnership(owned);
+  await saveJson(path, owned, false);
+  await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+});
+
+test(
+  "refuses a non-private file, hard link and symbolic member even with the exact bytes",
+  posix,
+  async (t) => {
+    const { scratch, directory, path, owned } = await fixture(t);
+    await saveJson(path, owned, false);
+    await chmod(path, 0o640);
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+    await chmod(path, 0o600);
+    const alias = resolve(scratch, "alias.json");
+    await link(path, alias);
+    assert.equal((await lstat(path)).nlink, 2);
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+    await rm(path);
+    await symlink(alias, path);
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+    await saveJson(path, owned, false);
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+  },
+);
+
+test(
+  "refuses noncanonical paths, linked root or member directory, and writable ancestry",
+  posix,
+  async (t) => {
+    const { scratch, directory, path, owned } = await fixture(t);
+    await saveJson(path, owned, false);
+    await assert.rejects(
+      assertLocalSelectionCleanupIntentReadback(`${directory}/.`, owned),
+      refusal,
+    );
+    const alias = resolve(scratch, "linked-journal");
+    await symlink(directory, alias);
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(alias, owned), refusal);
+    const sibling = resolve(scratch, "sibling");
+    await mkdir(sibling, { mode: 0o700 });
+    await symlink(dirname(path), resolve(sibling, "ownership"));
+    await assert.rejects(assertLocalSelectionCleanupIntentReadback(sibling, owned), refusal);
+    for (const [parent, mode] of [
+      [scratch, 0o770],
+      [directory, 0o750],
+      [dirname(path), 0o750],
+    ] as const) {
+      await chmod(parent, mode);
+      await assert.rejects(assertLocalSelectionCleanupIntentReadback(directory, owned), refusal);
+      await chmod(parent, 0o700);
+    }
+    await assertLocalSelectionCleanupIntentReadback(directory, owned);
+  },
+);
