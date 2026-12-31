@@ -2914,6 +2914,9 @@ async function runFileSelectionStaleExecutorIntent(
     );
     assert.ok(owned && !duplicate);
     assert.deepEqual(selected, owned.target);
+    assertDistinctSelectionCredentials(body);
+    const peer = selectionPeerRole(body, body.executorRevocations.indexOf(owned));
+    assertOwnedExecutorMint(peer, owned.target);
     const request: OperationRequest<"revokeExecutor"> = {
       operationId: "revokeExecutor",
       path: { id: owned.target.executorId },
@@ -3007,17 +3010,42 @@ type SelectionCleanupCaptureRow = {
   priorReceipt?: unknown;
 };
 
+function selectionPeerRole(body: SelectionOwnership["body"], index: number) {
+  assert.ok(index === 0 || index === 1);
+  const peer = body.roles.find(({ name }) => name === (index === 0 ? "peer-a" : "peer-b"));
+  assert.ok(peer);
+  return peer;
+}
+
+function assertOwnedExecutorMint(role: SelectionOwnedRole, target: NativeTarget) {
+  assert.ok(
+    role.issuance === "known" &&
+      role.mint?.role === "executor" &&
+      role.mint.executorId === target.executorId,
+  );
+  assert.ok(role.mint.grants.length === 1);
+  assert.deepEqual(role.mint.grants[0]?.resources.executorIds, [target.executorId]);
+}
+
+function assertDistinctSelectionCredentials(body: SelectionOwnership["body"]) {
+  const ids = new Set<string>();
+  for (const { credential } of body.roles) {
+    if (!credential) continue;
+    assert.ok(!ids.has(credential.credentialId), "Repeated owned credential ID");
+    ids.add(credential.credentialId);
+  }
+}
+
 function ownedCleanupCaptureRows(
   body: SelectionOwnership["body"],
   stale?: SelectionRevocationRequest,
 ): SelectionCleanupCaptureRow[] {
+  assertDistinctSelectionCredentials(body);
   const rows: SelectionCleanupCaptureRow[] = body.executorRevocations.map((row, index) => {
-    const issued = body.roles.find(({ name }) => name === (index === 0 ? "peer-a" : "peer-b"));
-    assert.ok(issued);
+    const issued = selectionPeerRole(body, index);
     if (issued.issuance === "not-attempted") return { state: "not-issued" };
     if (issued.issuance !== "known") return { state: "unknown" };
-    assert.ok(issued.mint?.role === "executor" && issued.mint.executorId === row.target.executorId);
-    assert.deepEqual(issued.mint.grants[0]?.resources.executorIds, [row.target.executorId]);
+    assertOwnedExecutorMint(issued, row.target);
     const request: SelectionRevocationRequest = {
       operationId: "revokeExecutor",
       path: { id: row.target.executorId },
@@ -3031,13 +3059,10 @@ function ownedCleanupCaptureRows(
       return { state: "unknown" };
     return { state: "ready", request };
   });
-  const credentialIds = new Set<string>();
   for (const row of body.roles) {
     if (row.issuance === "not-attempted") rows.push({ state: "not-issued" });
     else if (row.issuance !== "known" || !row.credential) rows.push({ state: "unknown" });
     else {
-      assert.ok(!credentialIds.has(row.credential.credentialId), "Repeated owned credential ID");
-      credentialIds.add(row.credential.credentialId);
       rows.push({
         state: "ready",
         request: {
@@ -3124,10 +3149,10 @@ export async function captureFileSelectionCleanupRevocations(journal: SelectionJ
       revocationIds.add(body.revocationId);
       assert.ok(!repeated, "Repeated owned revocation receipt identity");
     };
+    if (staleRevocation) claim(staleRevocation.observation);
     let original: { byteLength: number; sha256: string } | undefined;
     const staleRow = rows.find(({ state }) => state === "retained-stale");
     if (staleRow && stale) {
-      claim(stale.observation);
       try {
         const { capturedBytes } = stale;
         assert.ok(capturedBytes);

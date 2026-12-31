@@ -594,6 +594,31 @@ test(
   },
 );
 
+test(
+  "stale executor intent refuses wrong grant or duplicate credential before reserving",
+  posix,
+  async (t) => {
+    for (const fault of ["different-grant", "duplicate-credential"] as const) {
+      const { journal, owned, revocation, marker } = await staleWriterFixture(t);
+      const peer = owned.body.roles.find(({ name }) => name === "peer-b");
+      const writer = owned.body.roles.find(({ name }) => name === "writer");
+      assert.ok(peer?.credential && peer.mint?.role === "executor" && writer?.credential);
+      const [grant] = peer.mint.grants;
+      assert.ok(grant);
+      if (fault === "different-grant") {
+        grant.resources.executorIds = [owned.body.executorIds[0]];
+        peer.mintSha256 = sha256(canonicalJson(peer.mint));
+      } else peer.credential.credentialId = writer.credential.credentialId;
+      await journal.save();
+      await assert.rejects(
+        persistFileSelectionStaleExecutorIntent(journal, revocation.target),
+        staleIntentRefusal,
+      );
+      await assert.rejects(lstat(marker), { code: "ENOENT" });
+    }
+  },
+);
+
 test("stale executor intent binds the private transport origin", posix, async (t) => {
   const { directory, owned, roles, revocation, marker } = await staleWriterFixture(t);
   class MismatchedRoleContext extends RoleContext {
@@ -829,6 +854,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
     "foreign-stale-context",
     "foreign-stale-lineage",
     "unobserved-stale",
+    "mismatched-stale",
   ] as const) {
     const { directory, journal, owned, path, marker, revocation, roles } = await staleWriterFixture(
       t,
@@ -888,7 +914,8 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
         expectedGeneration: otherExecutor.target.generation,
       },
     };
-    const expected = fault === "unobserved-stale" ? credentials : [otherRequest, ...credentials];
+    const noExecutorEvidence = fault === "unobserved-stale" || fault === "mismatched-stale";
+    const expected = noExecutorEvidence ? credentials : [otherRequest, ...credentials];
     const faultRow = credentials[0];
     assert.ok(faultRow);
     const pendingRow = credentials[1];
@@ -969,6 +996,8 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
                 };
               if (row === pendingRow) receipt.revocationId = collision.revocationId;
             }
+            if (fault === "mismatched-stale" && row === faultRow)
+              receipt.revocationId = staleReceipt.revocationId;
             if (fault === "duplicate-revocation") {
               if (row === faultRow)
                 receipt = {
@@ -1019,6 +1048,7 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       body.setupCase = null;
       body.setupStep = "enter-stage";
       if (fault === "foreign-stale-lineage") owned.jobId++;
+      if (fault === "mismatched-stale") revocation.requestId = randomUUID();
       await journal.save();
       if (fault === "foreign-stale-context")
         Object.defineProperty(journal, "roles", {
@@ -1055,9 +1085,10 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       );
       assert.deepEqual(await readFile(path), cleanupBytes);
       assert.deepEqual(await readFile(marker), markerBytes);
+      assert.ok(fault === "unobserved-stale" || staleBytes);
       assert.deepEqual(
         result[1],
-        fault === "missing-stale" || !staleBytes
+        fault === "missing-stale" || noExecutorEvidence || !staleBytes
           ? { index: 1, state: "unknown" }
           : {
               index: 1,
@@ -1067,10 +1098,8 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
       );
       if (staleBytes && fault !== "missing-stale")
         assert.deepEqual(await readFile(stalePath), staleBytes);
-      if (fault === "unobserved-stale") {
-        assert.deepEqual(result[0], { index: 0, state: "unknown" });
-        await assert.rejects(lstat(stalePath), { code: "ENOENT" });
-      }
+      if (noExecutorEvidence) assert.deepEqual(result[0], { index: 0, state: "unknown" });
+      if (!staleBytes) await assert.rejects(lstat(stalePath), { code: "ENOENT" });
       const noIssue = body.roles.findIndex((role) => role.issuance === "not-attempted") + 2;
       assert.ok(noIssue >= 2);
       assert.deepEqual(result[noIssue], { index: noIssue, state: "not-issued" });
@@ -1080,7 +1109,10 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
           (row === faultRow || row === pendingRow);
         if (
           colliding ||
-          (row === faultRow && (fault === "lost-response" || fault === "occupied-storage"))
+          (row === faultRow &&
+            (fault === "lost-response" ||
+              fault === "occupied-storage" ||
+              fault === "mismatched-stale"))
         ) {
           assert.deepEqual(result[row.index], { index: row.index, state: "unknown" });
           await assert.rejects(lstat(capturePath(row.index)), { code: "ENOENT" });
