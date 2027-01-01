@@ -271,6 +271,7 @@ test("actual installed SDK public binary path verifies complete scoped export by
       return;
     }
     assert.equal(request.headers.authorization, `Bearer ${token}`);
+    const bytes = f.bytes();
     if (request.url === "/v1/admin/exports") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -286,8 +287,8 @@ test("actual installed SDK public binary path verifies complete scoped export by
             {
               artifactId: "artifact",
               endpoint: "/v1/admin/artifacts/artifact",
-              size: f.bytes().length,
-              sha256: sha256(f.bytes()),
+              size: bytes.length,
+              sha256: sha256(bytes),
               scope: {
                 kind: "agent",
                 agentId: "agent",
@@ -300,10 +301,6 @@ test("actual installed SDK public binary path verifies complete scoped export by
       return;
     }
     assert.equal(request.url, "/v1/admin/artifacts/artifact");
-    const bytes =
-      fault === "cut"
-        ? Buffer.from(f.bytes().toString().replace('"piEntryThrough":"4"', '"piEntryThrough":"2"'))
-        : f.bytes();
     response.setHeader("content-type", "application/octet-stream");
     response.setHeader("content-length", bytes.length);
     response.setHeader("x-content-sha256", fault === "hash" ? "0".repeat(64) : sha256(bytes));
@@ -328,8 +325,15 @@ test("actual installed SDK public binary path verifies complete scoped export by
       ...selectionExportScope("agent", "conversation"),
       actions: [],
     });
-    for (fault of ["scope", "hash", "cut"])
+    for (fault of ["scope", "hash"])
       await assert.rejects(selectionExport(client, "agent", "conversation", [token]));
+    fault = "";
+    const cut = f.rows[1];
+    assert.ok(cut);
+    cut.piEntryThrough = "2";
+    await assert.rejects(selectionExport(client, "agent", "conversation", [token]), {
+      message: "Selection public tool witness unavailable or inconsistent",
+    });
   } finally {
     await new Promise<void>((accept, reject) =>
       server.close((error) => (error ? reject(error) : accept())),
