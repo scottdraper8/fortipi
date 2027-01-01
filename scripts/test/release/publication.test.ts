@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { glob, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -8,17 +9,21 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { repository } from "../../build-workspaces.ts";
+import { readFinalizationPublicationAssets } from "../../collect-release-assets.ts";
 import { operatorFreeDecision } from "../../operator-free-plan.ts";
 import { pnpmExecutable } from "../../pnpm-executable.ts";
 import {
+  bindPublicationJournal,
   execute,
   type PublicationJournal,
   publicationEnvironment,
   publishPackages,
   verifyProvenance,
+  verifyPublishingLineage,
 } from "../../prepare-release.ts";
 import {
   type ArtifactReference,
+  type CandidateManifest,
   canonicalJson,
   type DeploymentIdentity,
   githubRequest,
@@ -31,6 +36,7 @@ import {
 } from "../../verify-release-gates.ts";
 import {
   candidate,
+  fact,
   fixtureEnvironment,
   fixtureFiles,
   httpFixture,
@@ -1019,9 +1025,12 @@ test("availability lag never resends and later package keeps its own publisher a
   assert.deepEqual(f.launches, [c.packages[0]?.name]);
   for (const pkg of c.packages.filter((_, i) => i !== 1)) f.available.add(pkg.name);
   f.state.accept = true;
-  const reconciled = resolve(directory, "reconciled.json");
-  await publishPackages(f.loaded, { ...f.options(reconciled), priorJournal });
-  const rows = (await journalAt(reconciled)).packages;
+  const reconciled = resolve(directory, "reconciled", "journal.json");
+  const syncedSha256 = await publishPackages(f.loaded, { ...f.options(reconciled), priorJournal });
+  const journalBytes = await readFile(reconciled);
+  assert.equal(sha256(journalBytes), syncedSha256);
+  const saved = await journalAt(reconciled);
+  const rows = saved.packages;
   assert.ok(rows.every((p) => p.state === "available"));
   assert.deepEqual(
     rows.map((p) => p.attemptedBy),
@@ -1035,7 +1044,74 @@ test("availability lag never resends and later package keeps its own publisher a
     f.uploads.map(sha256),
     c.packages.slice(0, 2).map((p) => p.sha256),
   );
-  assert.ok(!(await readFile(reconciled, "utf8")).includes("synthetic-publication-role"));
+  assert.ok(!journalBytes.toString("utf8").includes("synthetic-publication-role"));
+  const verified = c.packages.map((p, index) => ({
+    name: p.name,
+    version: p.version,
+    sha256: p.sha256,
+    runId: index < 2 ? 20 : 9,
+    runAttempt: index === 1 ? 2 : 1,
+    statementSha256: sha256(`statement ${p.name}`),
+    certificateSha256: sha256(`certificate ${p.name}`),
+  }));
+  await bindPublicationJournal(reconciled, f.loaded, syncedSha256, verified);
+  const first = verified[0];
+  assert.ok(first);
+  for (const [changed, refusal] of [
+    [{ ...first, runId: 19 }, /publisher run differs/],
+    [{ ...first, runAttempt: 2 }, /publisher attempt differs/],
+  ] as const)
+    await assert.rejects(
+      bindPublicationJournal(reconciled, f.loaded, syncedSha256, [changed, ...verified.slice(1)]),
+      refusal,
+    );
+  assert.deepEqual(await readFile(reconciled), journalBytes);
+  assert.deepEqual(
+    (await journalAt(reconciled)).packages.slice(2).map((p) => p.attemptedBy),
+    [null, null, null],
+  );
+
+  const other = resolve(directory, "other.json");
+  await writeFile(other, journalBytes, { mode: 0o600 });
+  await assert.rejects(
+    bindPublicationJournal(other, f.loaded, syncedSha256, verified),
+    /journal name/,
+  );
+  const alternate = resolve(directory, "alternate", "journal.json");
+  await mkdir(resolve(directory, "alternate"), { mode: 0o700 });
+  for (const [alter, refusal] of [
+    [
+      (p: PublicationJournal) => {
+        p.packages[0]!.state = "unknown";
+      },
+      /package is not available/,
+    ],
+    [
+      (p: PublicationJournal) => {
+        p.packages.pop();
+      },
+      assert.AssertionError,
+    ],
+    [
+      (p: PublicationJournal) => {
+        p.packages[1] = p.packages[0]!;
+      },
+      /duplicate publication package/,
+    ],
+  ] as const) {
+    const changed = structuredClone(saved);
+    alter(changed);
+    const bytes = Buffer.from(`${canonicalJson(changed)}\n`);
+    await writeFile(alternate, bytes, { mode: 0o600 });
+    await assert.rejects(
+      bindPublicationJournal(alternate, f.loaded, syncedSha256, verified),
+      /changed after sync/,
+    );
+    await assert.rejects(
+      bindPublicationJournal(alternate, f.loaded, sha256(bytes), verified),
+      refusal,
+    );
+  }
 });
 
 test("pinned pnpm consumes structured registry auth from a sterile environment; raw token configuration fails before transport", async () => {
@@ -1104,88 +1180,460 @@ test("pinned pnpm consumes structured registry auth from a sterile environment; 
   }
 });
 
+async function syntheticAudit(c: CandidateManifest, root: string) {
+  // Synthetic certificate tests the post-verifier decoder only, never Sigstore trust or actual npm acceptance.
+  const generated = await execute(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-config",
+      "/dev/null",
+      "-subj",
+      "/CN=synthetic-test",
+      "-addext",
+      "subjectAltName=URI:https://github.com/scottdraper8/fortipi/.github/workflows/release.yml@refs/heads/main",
+      "-keyout",
+      "/dev/null",
+    ],
+    root,
+  );
+  assert.equal(generated.code, 0);
+  const cert = new X509Certificate(generated.stdout);
+  return {
+    verified: c.packages.map((p, index) => ({
+      name: p.name,
+      version: p.version,
+      attestationBundles: [
+        {
+          predicateType: "https://slsa.dev/provenance/v1",
+          bundle: {
+            dsseEnvelope: {
+              payload: Buffer.from(
+                JSON.stringify({
+                  subject: [
+                    {
+                      name: `pkg:npm/${p.name.replace(/^@/, "%40")}@${p.version}`,
+                      digest: {
+                        sha512: Buffer.from(p.integrity.slice(7), "base64").toString("hex"),
+                      },
+                    },
+                  ],
+                  predicate: {
+                    buildDefinition: {
+                      externalParameters: {
+                        workflow: {
+                          repository: "https://github.com/scottdraper8/fortipi",
+                          ref: "refs/heads/main",
+                          path: ".github/workflows/release.yml",
+                        },
+                      },
+                      resolvedDependencies: [{ digest: { gitCommit: c.sourceCommit } }],
+                    },
+                    runDetails: {
+                      metadata: {
+                        invocationId: `https://github.com/scottdraper8/fortipi/actions/runs/${index === 0 ? 8 : 9}/attempts/1`,
+                      },
+                    },
+                  },
+                }),
+              ).toString("base64"),
+            },
+            verificationMaterial: { certificate: { rawBytes: cert.raw.toString("base64") } },
+          },
+        },
+      ],
+    })),
+  };
+}
+
 test("post-npm verified bundle decoding binds every retained subject/source and keeps historical publisher attempts distinct", async () => {
   const root = await temporary("fortipi-provenance-");
   const c = candidate();
   try {
-    // Synthetic certificate tests the post-verifier decoder only, never Sigstore trust or actual npm acceptance.
-    const generated = await execute(
-      "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "1",
-        "-config",
-        "/dev/null",
-        "-subj",
-        "/CN=synthetic-test",
-        "-addext",
-        "subjectAltName=URI:https://github.com/scottdraper8/fortipi/.github/workflows/release.yml@refs/heads/main",
-        "-keyout",
-        resolve(root, "test-key.pem"),
-        "-out",
-        resolve(root, "certificate.pem"),
-      ],
-      root,
-    );
-    assert.equal(generated.code, 0);
-    const { X509Certificate } = await import("node:crypto");
-    const cert = new X509Certificate(await readFile(resolve(root, "certificate.pem")));
-    const audit = {
-      verified: c.packages.map((p, index) => ({
-        name: p.name,
-        version: p.version,
-        attestationBundles: [
-          {
-            predicateType: "https://slsa.dev/provenance/v1",
-            bundle: {
-              dsseEnvelope: {
-                payload: Buffer.from(
-                  JSON.stringify({
-                    subject: [{ name: p.name, digest: { sha256: p.sha256 } }],
-                    predicate: {
-                      buildDefinition: {
-                        externalParameters: {
-                          workflow: {
-                            repository: "https://github.com/scottdraper8/fortipi",
-                            ref: "refs/heads/main",
-                            path: ".github/workflows/release.yml",
-                          },
-                        },
-                        resolvedDependencies: [{ digest: { gitCommit: c.sourceCommit } }],
-                      },
-                      runDetails: {
-                        metadata: {
-                          invocationId: `https://github.com/scottdraper8/fortipi/actions/runs/${index === 0 ? 8 : 9}/attempts/1`,
-                        },
-                      },
-                    },
-                  }),
-                ).toString("base64"),
-              },
-              verificationMaterial: { certificate: { rawBytes: cert.raw.toString("base64") } },
-            },
-          },
-        ],
-      })),
-    };
+    const audit = await syntheticAudit(c, root);
     const observed = verifyProvenance(audit, c);
     assert.deepEqual(
       observed.map((p) => p.runId),
       [8, 9, 9, 9, 9],
     );
+    const original = audit.verified[0];
+    assert.ok(original);
+    assert.deepEqual(verifyProvenance({ verified: [...audit.verified, original] }, c), observed);
+    assert.deepEqual(
+      verifyProvenance(
+        {
+          verified: [
+            {
+              ...original,
+              attestationBundles: [...original.attestationBundles, ...original.attestationBundles],
+            },
+            ...audit.verified.slice(1),
+          ],
+        },
+        c,
+      ),
+      observed,
+    );
+    const alternative = structuredClone(original);
+    const repeatedEnvelope = alternative.attestationBundles[0]?.bundle.dsseEnvelope;
+    assert.ok(repeatedEnvelope);
+    const repeated = JSON.parse(Buffer.from(repeatedEnvelope.payload, "base64").toString("utf8"));
+    repeated.predicate.runDetails.metadata.invocationId =
+      "https://github.com/scottdraper8/fortipi/actions/runs/8/attempts/2";
+    repeatedEnvelope.payload = Buffer.from(JSON.stringify(repeated)).toString("base64");
+    for (const verified of [
+      [...audit.verified, alternative],
+      [alternative, ...audit.verified],
+      [
+        {
+          ...original,
+          attestationBundles: [...original.attestationBundles, ...alternative.attestationBundles],
+        },
+        ...audit.verified.slice(1),
+      ],
+    ])
+      assert.throws(() => verifyProvenance({ verified }, c), /Ambiguous verified provenance/);
     const bad = structuredClone(audit);
     const envelope = bad.verified[0]?.attestationBundles[0]?.bundle.dsseEnvelope;
     assert.ok(envelope);
     const statement = JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8"));
-    statement.subject[0].digest.sha256 = sha256("another archive");
+    statement.subject[0].digest.sha512 = "0".repeat(128);
     envelope.payload = Buffer.from(JSON.stringify(statement)).toString("base64");
     assert.throws(() => verifyProvenance(bad, c), /subject differs/);
+    assert.throws(
+      () => verifyProvenance({ verified: [...audit.verified, ...bad.verified] }, c),
+      /subject differs/,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("finalization uses detached, original publication metadata and the authenticated registry inventory", async (t) => {
+  const root = await temporary("fortipi-finalization-publication-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const c = candidate();
+  const hash = sha256("retained candidate");
+  const identity = { runId: 20, runAttempt: 2 };
+  const now = Date.now();
+  const time = (delta = 0) => new Date(now + delta).toISOString();
+  const bytes = (value: unknown) => Buffer.from(`${canonicalJson(value)}\n`);
+  const audit = await syntheticAudit(c, root);
+  const verified = verifyProvenance(audit, c);
+  const journal: PublicationJournal = {
+    schemaVersion: 1,
+    candidateSha256: hash,
+    sourceCommit: c.sourceCommit,
+    scope: c.scope,
+    packages: c.packages.map((p, i) => ({
+      name: p.name,
+      version: p.version,
+      sha256: p.sha256,
+      state: "available",
+      updatedAt: time(),
+      attemptedBy: i === 0 ? { runId: 8, runAttempt: 1 } : null,
+    })),
+  };
+  const bundleBytes = bytes({ schemaVersion: 1, candidateSha256: hash, packages: audit.verified });
+  const provenance = {
+    schemaVersion: 1,
+    candidateSha256: hash,
+    sourceCommit: c.sourceCommit,
+    publicationRunId: identity.runId,
+    publicationRunAttempt: identity.runAttempt,
+    checkedAt: time(),
+    bundlesSha256: sha256(bundleBytes),
+    journalSha256: sha256(bytes(journal)),
+    verifiedPackages: verified,
+  };
+  const originals = resolve(root, "original");
+  const downloaded = resolve(root, "downloaded");
+  const workJournal = resolve(downloaded, "journal.json");
+  const evidencePath = "registry-evidence/local/result.json";
+  const evidence = bytes({ result: "original" });
+  const alteredEvidence = bytes({ result: "modified" });
+  assert.equal(evidence.length, alteredEvidence.length);
+  const inventory = (result: Buffer) =>
+    bytes({
+      schemaVersion: 1,
+      candidateSha256: hash,
+      files: [fact("local/result.json", result)],
+    });
+  for (const directory of [originals, downloaded]) {
+    await mkdir(resolve(directory, "registry-evidence/local"), { recursive: true, mode: 0o700 });
+    await writeFile(resolve(directory, evidencePath), evidence);
+  }
+  for (const member of ["journal.json", "provenance.json", "verified-bundles.json"])
+    await writeFile(resolve(downloaded, member), bytes({ result: "not from the publisher" }));
+  await writeFile(
+    resolve(downloaded, "registry-evidence-inventory.json"),
+    inventory(alteredEvidence),
+  );
+
+  const artifact = {
+    id: 50,
+    name: `publication-${c.sourceCommit}-${c.scope}-20-2`,
+    workflow_run: { id: 20, head_sha: c.sourceCommit },
+    created_at: time(),
+    expired: false,
+    expires_at: time(120_000),
+  };
+  const publisher = {
+    id: 51,
+    name: "publish",
+    run_id: 20,
+    run_attempt: 2,
+    head_sha: c.sourceCommit,
+    status: "completed",
+    conclusion: "success",
+    started_at: time(-1000),
+    completed_at: time(),
+  };
+  const archive = resolve(root, "publication.zip");
+  async function pack(metadata: unknown = provenance, journalBytes = bytes(journal)) {
+    for (const [name, value] of Object.entries({
+      "journal.json": journalBytes,
+      "provenance.json": bytes(metadata),
+      "verified-bundles.json": bundleBytes,
+      "registry-evidence-inventory.json": inventory(evidence),
+    }))
+      await writeFile(resolve(originals, name), value);
+    await rm(archive, { force: true });
+    assert.equal((await execute("/usr/bin/zip", ["-qr", archive, "."], originals)).code, 0);
+    return readFile(archive);
+  }
+  const originalZip = await pack();
+  const memberReads: string[] = [];
+  let archiveReads = 0;
+  let observedAt = now;
+  async function read({
+    zip = originalZip,
+    job = publisher,
+    path = workJournal,
+    artifactDigest = `sha256:${sha256(zip)}`,
+    expiresAt = artifact.expires_at,
+  } = {}) {
+    memberReads.length = 0;
+    archiveReads = 0;
+    const request = githubRequest(undefined, async (url, init) => {
+      assert.ok(!init?.method || init.method === "GET");
+      switch (String(url)) {
+        case `https://api.github.com${actions}/runs/20/artifacts?per_page=100&page=1`:
+          return Response.json({
+            total_count: 1,
+            artifacts: [{ ...artifact, digest: artifactDigest, expires_at: expiresAt }],
+          });
+        case `https://api.github.com${actions}/runs/20/attempts/2/jobs?per_page=100&page=1`:
+          return Response.json({ total_count: 1, jobs: [job] });
+        case `https://api.github.com${actions}/artifacts/50/zip`:
+          archiveReads++;
+          return new Response(new Uint8Array(zip));
+        default:
+          throw new Error("Unexpected publication fixture request");
+      }
+    });
+    const originalRead = request.openArtifactSelection;
+    assert.ok(originalRead);
+    let previous: Buffer | undefined;
+    request.openArtifactSelection = async (reference, maximum, policy) => {
+      assert.deepEqual(reference, {
+        ...identity,
+        artifactId: 50,
+        artifactName: artifact.name,
+        artifactDigest,
+        candidateSha256: hash,
+      });
+      const selected = await originalRead(reference, maximum, policy);
+      return {
+        ...selected,
+        async read(name) {
+          memberReads.push(name);
+          previous?.fill(0);
+          previous = await selected.read(name);
+          return previous;
+        },
+        async close() {
+          previous?.fill(0);
+          await selected.close();
+        },
+      };
+    };
+    const assets = await readFinalizationPublicationAssets(
+      { candidate: c, hash },
+      path,
+      identity,
+      request,
+      () => observedAt,
+    );
+    return assets;
+  }
+
+  const { metadata, registryEvidence, assertFresh } = await read();
+  assert.equal(archiveReads, 1);
+  observedAt = now + 120_000;
+  assert.throws(assertFresh, /Original publication archive expired/);
+  await assert.rejects(read(), /Original publication archive expired/);
+  assert.equal(archiveReads, 0);
+  observedAt = now;
+  const longerArchive = await read({ expiresAt: time(20 * 60_000) });
+  observedAt = now + 16 * 60_000;
+  assert.throws(longerArchive.assertFresh, /Stale\/future proof/);
+  observedAt = now;
+  await read();
+  assert.deepEqual(memberReads, [
+    "journal.json",
+    "provenance.json",
+    "verified-bundles.json",
+    "registry-evidence-inventory.json",
+  ]);
+  assert.deepEqual(
+    await Promise.all(
+      [...metadata, ...registryEvidence].map(async (asset) => [
+        asset.name,
+        asset.sha256,
+        await asset.bytes(),
+      ]),
+    ),
+    [
+      ["provenance.json", sha256(bytes(provenance)), bytes(provenance)],
+      ["verified-bundles.json", sha256(bundleBytes), bundleBytes],
+      ["journal.json", sha256(bytes(journal)), bytes(journal)],
+      ["registry-evidence__local__result.json", sha256(evidence), evidence],
+    ],
+  );
+  await writeFile(resolve(downloaded, evidencePath), alteredEvidence);
+  const [registryAsset] = registryEvidence;
+  assert.ok(registryAsset);
+  assert.notEqual(
+    sha256(await registryAsset.bytes()),
+    registryAsset.sha256,
+    "Late changes must fail the final asset SHA guard",
+  );
+  await assert.rejects(read(), /Artifact payload differs from retained inventory/);
+  await writeFile(resolve(downloaded, evidencePath), evidence);
+
+  await assert.rejects(
+    read({ path: resolve(downloaded, "other.json") }),
+    /fixed publication journal/,
+  );
+  assert.deepEqual(memberReads, []);
+  for (const invalid of [
+    { run_id: 19 },
+    { run_attempt: 1 },
+    { head_sha: "f".repeat(40) },
+    { conclusion: "failure" },
+    { status: "in_progress" },
+    { started_at: time(1) },
+    { completed_at: time(1000) },
+  ]) {
+    await assert.rejects(read({ job: { ...publisher, ...invalid } }), assert.AssertionError);
+    assert.deepEqual(memberReads, [], "Unqualified job cannot authorize member reads");
+  }
+  await assert.rejects(
+    read({ artifactDigest: `sha256:${sha256("different archive")}` }),
+    /archive digest mismatch/,
+  );
+  for (const [metadata, refusal] of [
+    [{ checkedAt: time(-16 * 60_000) }, /outside the original publisher-to-artifact window/],
+    [{ checkedAt: time(1_000) }, /outside the original publisher-to-artifact window/],
+    [{ candidateSha256: sha256("foreign candidate") }, assert.AssertionError],
+    [{ sourceCommit: "f".repeat(40) }, assert.AssertionError],
+    [{ publicationRunAttempt: 1 }, assert.AssertionError],
+    [{ journalSha256: sha256("different journal") }, /changed after sync/],
+    [{ bundlesSha256: sha256("different bundles") }, /Retained bundle SHA differs/],
+    [{ verifiedPackages: [...verified, verified[0]] }, /Retained provenance records differ/],
+  ] as const) {
+    await assert.rejects(read({ zip: await pack({ ...provenance, ...metadata }) }), refusal);
+  }
+  const [first, , ...rest] = journal.packages;
+  assert.ok(first);
+  for (const [journalBytes, refusal] of [
+    [
+      bytes({
+        ...journal,
+        packages: [
+          { ...first, attemptedBy: { runId: 8, runAttempt: 2 } },
+          ...journal.packages.slice(1),
+        ],
+      }),
+      /publisher attempt differs/,
+    ],
+    [bytes({ ...journal, packages: [first, first, ...rest] }), /duplicate publication package/],
+    [
+      Buffer.concat([bytes(journal), Buffer.alloc(16_384, 32)]),
+      /Directory artifact member byte bound/,
+    ],
+  ] as const) {
+    await assert.rejects(
+      read({
+        zip: await pack({ ...provenance, journalSha256: sha256(journalBytes) }, journalBytes),
+      }),
+      refusal,
+    );
+  }
+});
+
+test("post-audit lineage requires one exact started publisher job", async () => {
+  const c = candidate();
+  const p = c.packages[0];
+  assert.ok(p);
+  const record = {
+    name: p.name,
+    version: p.version,
+    sha256: p.sha256,
+    runId: 8,
+    runAttempt: 1,
+    statementSha256: sha256("fixture statement"),
+    certificateSha256: sha256("fixture certificate"),
+  };
+  const publisher = {
+    id: 80,
+    name: "publish",
+    run_id: 8,
+    run_attempt: 1,
+    head_sha: c.sourceCommit,
+    started_at: "2026-12-25T01:00:00Z",
+    conclusion: "failure",
+  };
+  const attempt = {
+    id: 8,
+    run_attempt: 1,
+    event: "workflow_dispatch",
+    head_sha: c.sourceCommit,
+    head_branch: "main",
+    workflow_id: c.producer.workflowId,
+    path: c.producer.workflowPath,
+    repository: { id: REPOSITORY_ID },
+    head_repository: { id: REPOSITORY_ID },
+    status: "completed",
+  };
+  const check = (jobs: (typeof publisher)[]) =>
+    verifyPublishingLineage(
+      c,
+      record,
+      githubRequest(undefined, async (url) => {
+        const path = new URL(String(url));
+        if (path.pathname === `${actions}/runs/8/attempts/1/jobs`)
+          return Response.json({ total_count: jobs.length, jobs });
+        assert.ok(
+          path.pathname === `${actions}/runs/8` || path.pathname === `${actions}/runs/8/attempts/1`,
+        );
+        return Response.json(attempt);
+      }),
+    );
+  await check([publisher]);
+  await assert.rejects(
+    check([publisher, { ...publisher, id: 81 }]),
+    /ambiguous publisher job history/,
+  );
+  await assert.rejects(check([{ ...publisher, run_attempt: 2 }]), assert.AssertionError);
+  await assert.rejects(check([{ ...publisher, run_id: 9 }]), assert.AssertionError);
+  await assert.rejects(check([{ ...publisher, head_sha: "0".repeat(40) }]), assert.AssertionError);
+  await assert.rejects(check([{ ...publisher, conclusion: "skipped" }]), /lineage unavailable/);
 });

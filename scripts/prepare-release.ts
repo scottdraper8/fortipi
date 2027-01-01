@@ -1814,7 +1814,7 @@ export async function publishPackages(
     transport?: typeof fetch;
     clock?: () => number;
   },
-): Promise<void> {
+): Promise<string> {
   assertCandidate(candidate);
   digest(hash);
   const request = github();
@@ -1862,12 +1862,12 @@ export async function publishPackages(
         attemptedBy: null,
       })),
     };
-    await saveJson(journalPath, journal);
+    let journalSha256 = await saveJson(journalPath, journal);
     const { proofs, command } = await prepare();
     const update = async (row: PublicationJournal["packages"][number], state: PublicationState) => {
       row.state = state;
       row.updatedAt = new Date(clock()).toISOString();
-      await saveJson(journalPath, journal, false);
+      journalSha256 = await saveJson(journalPath, journal, false);
     };
     for (const pkg of packages) {
       const row = journal.packages.find((p) => p.name === pkg.name);
@@ -1929,6 +1929,7 @@ export async function publishPackages(
             : "Upload outcome unknown; reconcile without another upload",
         );
     }
+    return journalSha256;
   } finally {
     await lease.close();
     await rm(`${journalPath}.lock`);
@@ -1943,6 +1944,77 @@ export interface VerifiedPublication {
   statementSha256: string;
   certificateSha256: string;
 }
+
+export const publicationJournalMaximumBytes = 16_384;
+
+export async function bindPublicationJournal(
+  path: string,
+  source: { candidate: CandidateManifest; hash: string },
+  journalSha256: string,
+  verified: readonly VerifiedPublication[],
+): Promise<void> {
+  assert.equal(basename(path), "journal.json", "Expected fixed publication journal name");
+  bindPublicationJournalBytes(
+    await regularBytes(path, publicationJournalMaximumBytes),
+    source,
+    journalSha256,
+    verified,
+  );
+}
+
+export function bindPublicationJournalBytes(
+  bytes: Buffer,
+  source: { candidate: CandidateManifest; hash: string },
+  journalSha256: string,
+  verified: readonly VerifiedPublication[],
+): void {
+  assert.ok(bytes.length <= publicationJournalMaximumBytes, "Publication journal byte bound");
+  assert.equal(sha256(bytes), digest(journalSha256), "Publication journal changed after sync");
+  const journal = object(JSON.parse(bytes.toString("utf8")));
+  assert.ok(
+    bytes.equals(Buffer.from(`${canonicalJson(journal)}\n`)),
+    "Noncanonical publication journal",
+  );
+  const { candidate, hash } = source;
+  assert.equal(journal.schemaVersion, 1);
+  assert.equal(journal.candidateSha256, hash);
+  assert.equal(journal.sourceCommit, candidate.sourceCommit);
+  assert.equal(journal.scope, candidate.scope);
+  assert.ok(
+    Array.isArray(journal.packages) && journal.packages.length === candidate.packages.length,
+  );
+  assert.equal(verified.length, candidate.packages.length);
+  const expectedPackages = new Map(candidate.packages.map((pkg) => [pkg.name, pkg]));
+  const records = new Map(verified.map((record) => [record.name, record]));
+  assert.equal(records.size, verified.length, "Duplicate verified package");
+  for (const raw of journal.packages) {
+    const row = object(raw);
+    const name = string(row.name);
+    const pkg = expectedPackages.get(name);
+    const record = records.get(name);
+    assert.ok(pkg && record, "Missing or duplicate publication package");
+    assert.equal(row.version, pkg.version);
+    assert.equal(row.sha256, pkg.sha256);
+    assert.equal(row.state, "available", "Publication journal package is not available");
+    assert.equal(record.version, pkg.version);
+    assert.equal(record.sha256, pkg.sha256);
+    if (row.attemptedBy !== null) {
+      const attempt = object(row.attemptedBy);
+      assert.equal(
+        integer(attempt.runId),
+        record.runId,
+        "Publication journal publisher run differs",
+      );
+      assert.equal(
+        integer(attempt.runAttempt),
+        record.runAttempt,
+        "Publication journal publisher attempt differs",
+      );
+    }
+    expectedPackages.delete(name);
+  }
+}
+
 export function verifyProvenance(
   value: unknown,
   candidate: CandidateManifest,
@@ -1954,91 +2026,91 @@ export function verifyProvenance(
     const matches: Record<string, unknown>[] = result.verified
       .map(object)
       .filter((r: Record<string, unknown>) => r.name === pkg.name && r.version === pkg.version);
-    assert.ok(matches.length > 0, `Missing verified provenance: ${pkg.name}`);
-    assert.ok(
-      matches.some(
-        (r) =>
-          Array.isArray(r.attestationBundles) &&
-          r.attestationBundles.some((raw: unknown) => {
-            const record = object(raw);
-            if (
-              !["https://slsa.dev/provenance/v1", "https://slsa.dev/provenance/v0.2"].includes(
-                String(record.predicateType),
-              )
-            )
-              return false;
-            const bundle = object(record.bundle);
-            const envelope = object(bundle.dsseEnvelope);
-            const statement = object(
-              JSON.parse(Buffer.from(string(envelope.payload, 200000), "base64").toString("utf8")),
+    let publication: VerifiedPublication | undefined;
+    for (const row of matches) {
+      if (!Array.isArray(row.attestationBundles)) continue;
+      for (const raw of row.attestationBundles) {
+        const record = object(raw);
+        if (
+          !["https://slsa.dev/provenance/v1", "https://slsa.dev/provenance/v0.2"].includes(
+            String(record.predicateType),
+          )
+        )
+          continue;
+        const bundle = object(record.bundle);
+        const envelope = object(bundle.dsseEnvelope);
+        const statementBytes = Buffer.from(string(envelope.payload, 200000), "base64");
+        const statement = object(JSON.parse(statementBytes.toString("utf8")));
+        assert.ok(Array.isArray(statement.subject));
+        assert.ok(
+          statement.subject.some((s) => {
+            const hash = object(object(s).digest);
+            return (
+              hash.sha256 === pkg.sha256 ||
+              hash.sha512 === Buffer.from(pkg.integrity.slice(7), "base64").toString("hex")
             );
-            assert.ok(Array.isArray(statement.subject));
-            assert.ok(
-              statement.subject.some((s) => {
-                const hash = object(object(s).digest);
-                return (
-                  hash.sha256 === pkg.sha256 ||
-                  hash.sha512 === Buffer.from(pkg.integrity.slice(7), "base64").toString("hex")
-                );
-              }),
-              "Provenance subject differs from retained archive",
-            );
-            const predicate = object(statement.predicate);
-            const build = object(predicate.buildDefinition ?? {});
-            const external = object(build.externalParameters ?? {});
-            const workflow = object(external.workflow ?? {});
-            const details = object(predicate.runDetails ?? {});
-            const metadata = object(details.metadata ?? {});
-            const invocation = string(metadata.invocationId);
-            const lineage = invocation.match(
-              /^https:\/\/github\.com\/scottdraper8\/fortipi\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/,
-            );
-            assert.ok(lineage, "Missing exact publishing run attempt");
-            const runId = integer(Number(lineage[1]));
-            const runAttempt = integer(Number(lineage[2]));
-            assert.equal(workflow.repository, `https://github.com/${REPOSITORY}`);
-            assert.equal(workflow.ref, `refs/heads/main`);
-            assert.equal(workflow.path, ".github/workflows/release.yml");
-            assert.ok(
-              Array.isArray(build.resolvedDependencies) &&
-                build.resolvedDependencies.some(
-                  (d) => object(object(d).digest).gitCommit === candidate.sourceCommit,
-                ),
-              "Provenance source SHA mismatch",
-            );
-            // npm/pacote already cryptographically verified these exact bundles and their certificate identity.
-            const material = object(bundle.verificationMaterial);
-            const chain = material.x509CertificateChain
-              ? object(material.x509CertificateChain).certificates
-              : undefined;
-            const certificate = object(
-              material.certificate ?? (Array.isArray(chain) ? chain[0] : undefined),
-            );
-            const parsed = new X509Certificate(
-              Buffer.from(string(certificate.rawBytes, 32768), "base64"),
-            );
-            assert.ok(
-              parsed.subjectAltName
-                ?.split(", ")
-                .includes(
-                  `URI:https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
-                ),
-              "Unexpected provenance certificate workflow identity",
-            );
-            verified.push({
-              name: pkg.name,
-              version: pkg.version,
-              sha256: pkg.sha256,
-              runId,
-              runAttempt,
-              statementSha256: sha256(Buffer.from(string(envelope.payload, 200000), "base64")),
-              certificateSha256: sha256(parsed.raw),
-            });
-            return true;
           }),
-      ),
-      `Missing source-bound verified provenance: ${pkg.name}`,
-    );
+          "Provenance subject differs from retained archive",
+        );
+        const predicate = object(statement.predicate);
+        const build = object(predicate.buildDefinition ?? {});
+        const external = object(build.externalParameters ?? {});
+        const workflow = object(external.workflow ?? {});
+        const details = object(predicate.runDetails ?? {});
+        const metadata = object(details.metadata ?? {});
+        const invocation = string(metadata.invocationId);
+        const lineage = invocation.match(
+          /^https:\/\/github\.com\/scottdraper8\/fortipi\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/,
+        );
+        assert.ok(lineage, "Missing exact publishing run attempt");
+        const runId = integer(Number(lineage[1]));
+        const runAttempt = integer(Number(lineage[2]));
+        assert.equal(workflow.repository, `https://github.com/${REPOSITORY}`);
+        assert.equal(workflow.ref, `refs/heads/main`);
+        assert.equal(workflow.path, ".github/workflows/release.yml");
+        assert.ok(
+          Array.isArray(build.resolvedDependencies) &&
+            build.resolvedDependencies.some(
+              (d) => object(object(d).digest).gitCommit === candidate.sourceCommit,
+            ),
+          "Provenance source SHA mismatch",
+        );
+        // npm/pacote already cryptographically verified these exact bundles and their certificate identity.
+        const material = object(bundle.verificationMaterial);
+        const chain = material.x509CertificateChain
+          ? object(material.x509CertificateChain).certificates
+          : undefined;
+        const certificate = object(
+          material.certificate ?? (Array.isArray(chain) ? chain[0] : undefined),
+        );
+        const parsed = new X509Certificate(
+          Buffer.from(string(certificate.rawBytes, 32768), "base64"),
+        );
+        assert.ok(
+          parsed.subjectAltName
+            ?.split(", ")
+            .includes(
+              `URI:https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
+            ),
+          "Unexpected provenance certificate workflow identity",
+        );
+        const observed = {
+          name: pkg.name,
+          version: pkg.version,
+          sha256: pkg.sha256,
+          runId,
+          runAttempt,
+          statementSha256: sha256(statementBytes),
+          certificateSha256: sha256(parsed.raw),
+        };
+        // npm reports verified bundles per installed location.
+        if (publication)
+          assert.deepEqual(observed, publication, `Ambiguous verified provenance: ${pkg.name}`);
+        else publication = observed;
+      }
+    }
+    assert.ok(publication, `Missing source-bound verified provenance: ${pkg.name}`);
+    verified.push(publication);
   }
   return verified;
 }
@@ -2066,7 +2138,7 @@ function assertPublicationRun(
   assert.equal(object(r.repository).id, REPOSITORY_ID);
   assert.equal(object(r.head_repository).id, REPOSITORY_ID);
 }
-async function verifyPublishingLineage(
+export async function verifyPublishingLineage(
   candidate: CandidateManifest,
   record: VerifiedPublication,
   request: GitHubRequest,
@@ -2084,22 +2156,8 @@ async function verifyPublishingLineage(
     isCurrent || attempt.status === "completed",
     "Prior publishing attempt must be quiescent",
   );
-  let found = false;
-  for (let page = 1; page <= 20; page++) {
-    const data = object(
-      await request(`${base}/attempts/${record.runAttempt}/jobs?per_page=100&page=${page}`),
-    );
-    assert.ok(Array.isArray(data.jobs));
-    const jobs = data.jobs.map(object);
-    const job = jobs.find((j) => j.name === "publish");
-    if (job) {
-      assert.ok(job.started_at && job.conclusion !== "skipped");
-      found = true;
-    }
-    if (page * 100 >= Number(data.total_count)) break;
-    assert.ok(page < 20);
-  }
-  assert.ok(found, "Publishing job lineage unavailable");
+  const job = publisherJob(candidate, record, await publicationJobs(request, record));
+  assert.ok(job.started_at && job.conclusion !== "skipped", "Publishing job lineage unavailable");
 }
 interface CompletedPublisher extends PublisherAttempt {
   startedAt: number;
@@ -2458,6 +2516,7 @@ export async function publishCandidate(
 ): Promise<void> {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_JOB, "publish");
+  assert.equal(basename(journalPath), "journal.json", "Expected fixed publication journal name");
   const loaded = await loadWorkflowCandidate(path);
   const { candidate, hash, directory } = loaded;
   assert.equal(
@@ -2467,7 +2526,7 @@ export async function publishCandidate(
   await privilegedCheckout(candidate);
   let scratch: string | undefined;
   try {
-    await publishPackages(loaded, {
+    const journalSha256 = await publishPackages(loaded, {
       journalPath,
       priorJournal,
       readinessDirectory,
@@ -2583,7 +2642,6 @@ export async function publishCandidate(
       consumer,
       env,
     );
-    await verifyRegistryConsumer(consumer, candidate, directory);
     const audit = object(
       JSON.parse(
         await checked(
@@ -2595,8 +2653,10 @@ export async function publishCandidate(
       ),
     );
     const verified = verifyProvenance(audit, candidate);
-    for (const record of verified)
-      await verifyPublishingLineage(candidate, record, githubRequest(process.env.GITHUB_TOKEN));
+    await bindPublicationJournal(journalPath, loaded, journalSha256, verified);
+    const github = githubRequest(process.env.GITHUB_TOKEN);
+    for (const record of verified) await verifyPublishingLineage(candidate, record, github);
+    await verifyRegistryConsumer(consumer, candidate, directory);
     assert.ok(Array.isArray(audit.verified));
     const bundlesSha256 = await saveJson(resolve(dirname(journalPath), "verified-bundles.json"), {
       schemaVersion: 1,
@@ -2619,6 +2679,7 @@ export async function publishCandidate(
       checkedAt: new Date().toISOString(),
       verifiedPackages: verified,
       bundlesSha256,
+      journalSha256,
       publicationRunId: Number(process.env.GITHUB_RUN_ID),
       publicationRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
     });
