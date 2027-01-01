@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
-import { chmod, chown, lstat, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  chown,
+  lstat,
+  mkdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer, get } from "node:https";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import {
   type FixtureTLS,
@@ -46,7 +56,7 @@ async function run(tool: keyof typeof tools, args: string[]) {
   return (await execute(tools[tool], args, { timeout: 60_000, maxBuffer: 32_768 })).stdout;
 }
 
-async function proveOnlyLoopback() {
+export async function proveOnlyLoopback() {
   const interfaces = JSON.parse(await run("ip", ["-j", "link", "show"]));
   assert.ok(Array.isArray(interfaces));
   assert.deepEqual(
@@ -79,7 +89,7 @@ export async function assertIsolatedSyntheticOrigin(root: string) {
   ]);
 }
 
-async function verifyNamespaceAncestor(pid: string) {
+export async function verifyNamespaceAncestor(pid: string) {
   assert.match(pid, /^[1-9]\d{0,8}$/);
   let current = process.ppid;
   for (let depth = 0; depth < 32 && current > 1; depth++) {
@@ -103,6 +113,33 @@ async function verifyNamespaceAncestor(pid: string) {
     current = Number(parent);
   }
   throw new Error("Synthetic namespace controller not present");
+}
+
+/** Closed child environment for the separate operated Workerd rehearsal. */
+export async function isolatedOriginEnvironment(directory: string, ca: string) {
+  await mkdir(directory, { mode: 0o700 });
+  const folders = {
+    HOME: join(directory, "home"),
+    TMPDIR: join(directory, "tmp"),
+    XDG_CONFIG_HOME: join(directory, "config"),
+    XDG_CACHE_HOME: join(directory, "cache"),
+    XDG_DATA_HOME: join(directory, "data"),
+    XDG_STATE_HOME: join(directory, "state"),
+  };
+  for (const path of Object.values(folders)) await mkdir(path, { mode: 0o700 });
+  const configs = {
+    NPM_CONFIG_USERCONFIG: join(directory, "user.npmrc"),
+    NPM_CONFIG_GLOBALCONFIG: join(directory, "global.npmrc"),
+  };
+  for (const path of Object.values(configs)) await writeFile(path, "", { mode: 0o600, flag: "wx" });
+  return {
+    ...folders,
+    ...configs,
+    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    LANG: "C.UTF-8",
+    LC_ALL: "C",
+    NODE_EXTRA_CA_CERTS: ca,
+  };
 }
 
 async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }) {

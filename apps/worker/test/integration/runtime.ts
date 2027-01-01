@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -7,11 +7,17 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
 import { freeInfrastructurePolicy } from "fortipi-contract";
 import {
   sourceRecoveryPath,
   sourceTestDiagnostic,
 } from "../../../../scripts/source-test-processes.ts";
+import {
+  assertIsolatedSyntheticOrigin,
+  isolatedOriginEnvironment,
+} from "../../../../scripts/test/release/synthetic-workers-origin-linux.ts";
+import { syntheticWorkersHostname } from "../../../../tests/clients/fixture-tls.ts";
 import {
   offlineWranglerEnvironment,
   verifyOfflineWranglerAuth,
@@ -67,7 +73,45 @@ export interface RuntimeOptions {
   sourceLoader?: true;
 }
 /** Real TCP/workerd/SQLite, one immutable config and storage directory across kills. */
-export async function start(options: RuntimeOptions = {}) {
+export function start(options: RuntimeOptions = {}) {
+  return startRuntime(options);
+}
+
+/** Fixed fixture origin only, with no policy, fixture-main, or binary overrides. */
+export async function startIsolatedSyntheticOrigin(root: string) {
+  await assertIsolatedSyntheticOrigin(root);
+  const directory = await mkdtemp(join(root, "workerd-"));
+  const tls = {
+    key: join(root, "leaf.key"),
+    cert: join(root, "leaf.pem"),
+    ca: join(root, "ca.pem"),
+  };
+  return startRuntime({ directory, tls, traffic: "free" }, true);
+}
+
+/** Escalation never signals a numeric group after its supervisor exits. */
+export async function stopOperatedProcess(runtime: OwnedRuntime) {
+  let escalated = false;
+  const timer = setTimeout(() => {
+    const root = runtime.root;
+    if (root.pid && root.exitCode === null && root.signalCode === null) {
+      escalated = true;
+      try {
+        process.kill(-root.pid, "SIGKILL");
+      } catch {
+        // The stop operation still has to confirm close and group absence.
+      }
+    }
+  }, 7_000);
+  try {
+    await runtime.stop("SIGTERM", { closeTimeoutMs: 10_000 });
+    assert.ok(!escalated, "Operated process did not close gracefully");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function startRuntime(options: RuntimeOptions, isolatedOrigin = false) {
   const sourcePath = sourceRecoveryPath();
   const harnessOrdinal = ++runtimeOrdinal;
   if (options.lifecycleAdmissions !== undefined) {
@@ -99,8 +143,10 @@ export async function start(options: RuntimeOptions = {}) {
   const directory =
     options.directory ?? (await mkdtemp(join(tmpdir(), "fortipi-evidence-runtime-")));
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const number = await port();
-  const endpoint = `${options.tls ? "https" : "http"}://127.0.0.1:${number}`;
+  const number = isolatedOrigin ? 443 : await port();
+  const endpoint = isolatedOrigin
+    ? `https://${syntheticWorkersHostname}`
+    : `${options.tls ? "https" : "http"}://127.0.0.1:${number}`;
   const admin = `local-${randomUUID()}-${randomUUID()}`;
   const configPath = join(directory, "wrangler.json");
   const storage = join(directory, "state");
@@ -161,6 +207,11 @@ export async function start(options: RuntimeOptions = {}) {
   const require = createRequire(join(repository, "apps/worker/package.json"));
   const manifestPath = require.resolve("wrangler/package.json");
   const wrangler = options.wranglerBin ?? join(dirname(manifestPath), "bin/wrangler.js");
+  let isolatedEnv: NodeJS.ProcessEnv | undefined;
+  if (isolatedOrigin) {
+    assert.ok(options.tls);
+    isolatedEnv = await isolatedOriginEnvironment(join(directory, "process"), options.tls.ca);
+  }
   const runId = randomUUID();
   const armLaunches = new WeakMap<ProcessArm, number>();
   let child: ChildProcess | undefined;
@@ -187,6 +238,7 @@ export async function start(options: RuntimeOptions = {}) {
         storage,
         "--port",
         String(number),
+        ...(isolatedOrigin ? ["--ip", "127.0.0.1"] : []),
         "--inspector-port",
         // Let workerd select its ephemeral inspector socket when it binds.
         "0",
@@ -206,6 +258,7 @@ export async function start(options: RuntimeOptions = {}) {
         env: {
           ...offlineWranglerEnvironment(directory),
           ...(options.tls ? { NODE_EXTRA_CA_CERTS: options.tls.ca } : {}),
+          ...isolatedEnv,
         },
       },
     );
@@ -302,8 +355,10 @@ export async function start(options: RuntimeOptions = {}) {
           try {
             const response = await fetch(`${endpoint}/health`, {
               signal: AbortSignal.timeout(300),
+              ...(isolatedOrigin ? { redirect: "error" } : {}),
             });
             lastStatus = response.status;
+            if (isolatedOrigin) await response.body?.cancel();
             return response.ok;
           } catch {
             fetchFailures++;
@@ -313,6 +368,21 @@ export async function start(options: RuntimeOptions = {}) {
         Boolean,
         30000,
       );
+      if (isolatedEnv) {
+        const { stdout } = await promisify(execFile)("/usr/bin/ps", ["-eo", "pgid=,comm="], {
+          env: isolatedEnv,
+          timeout: 5_000,
+          maxBuffer: 1_048_576,
+        });
+        assert.ok(
+          !runtime.exited &&
+            stdout.split("\n").some((row) => {
+              const [pgid, name] = row.trim().split(/\s+/);
+              return Number(pgid) === current.pid && name === "workerd";
+            }),
+          "No live Workerd observed in the owned process group",
+        );
+      }
       observe("ready");
     } catch (error) {
       observe("failed");
@@ -346,12 +416,13 @@ export async function start(options: RuntimeOptions = {}) {
     if (!child) return;
     const current = child,
       runtime = owned;
-    assert.ok(current.pid);
     assert.ok(runtime && runtime.root === current);
-    await runtime.stop(abrupt ? "SIGKILL" : "SIGTERM", {
-      requireWorkerd: "Abrupt recovery must kill an actual workerd in the managed process group",
-      closeTimeoutMs: 10000,
-    });
+    if (isolatedOrigin && !abrupt) await stopOperatedProcess(runtime);
+    else
+      await runtime.stop(abrupt ? "SIGKILL" : "SIGTERM", {
+        requireWorkerd: "Abrupt recovery must kill an actual workerd in the managed process group",
+        closeTimeoutMs: 10000,
+      });
     child = undefined;
     owned = undefined;
   }
