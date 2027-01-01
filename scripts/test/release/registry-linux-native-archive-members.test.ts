@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import test from "node:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
+import { Pack, WriteEntry } from "tar";
 import { repository } from "../../build-workspaces.ts";
 import { readRegistryLinuxSharpMembers } from "../../registry-linux-selection.ts";
 import {
@@ -69,6 +74,156 @@ function cached(id: string) {
   const filename = createHash("sha256").update(id).digest("hex");
   return readFile(`${repository}/dist/supply-chain/archives/${filename}.tgz`);
 }
+
+const fixtureVersion = "1.0.0";
+const fixtureBinding = "@img/sharp-linux-x64";
+const fixtureLibvips = "@img/sharp-libvips-linux-x64";
+const fixtureContext = `${fixtureBinding}@${fixtureVersion}`;
+const fixtureOwner = "fortipi-cli";
+const fixtureNativeBody = "synthetic native member";
+const fixturePeers = { codec: { range: "^1.0.0", optional: true } };
+const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+
+async function syntheticPlatform(t: TestContext, duplicate: boolean, gitDir: string) {
+  const root = await mkdtemp(join(tmpdir(), "fortipi-platform-alias-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files: Record<string, string | Uint8Array> = {
+    ".git": `gitdir: ${gitDir}\n`,
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "{}",
+    "patches/review.json": "{}",
+    "tools/unstale/license-policy.json": '{"exceptions":{}}',
+    "apps/worker/container/embedded-freeze.json": "{}",
+    LICENSE: "test fixture",
+  };
+  const names = [
+    "sharp",
+    fixtureBinding,
+    fixtureLibvips,
+    "@esbuild/linux-x64",
+    "@cloudflare/workerd-linux-64",
+  ];
+  const packages: Record<string, unknown> = {};
+  const snapshots: Record<string, unknown> = {};
+  const review: Record<string, unknown> = {};
+  let binding: Buffer | undefined;
+  for (const name of names) {
+    const version = fixtureVersion;
+    const id = `${name}@${version}`;
+    const platform =
+      name === "sharp"
+        ? {}
+        : { os: ["linux"], cpu: ["x64"], libc: name.startsWith("@img/") ? ["glibc"] : [] };
+    const peers =
+      name === fixtureBinding
+        ? {
+            peerDependencies: { codec: "^1.0.0" },
+            peerDependenciesMeta: { codec: { optional: true } },
+          }
+        : {};
+    const manifest = JSON.stringify({ name, version, ...platform, ...peers });
+    const pack = new Pack({ gzip: true });
+    pack.add(new WriteEntry({ path: "package/package.json", mode: 0o644 }, manifest));
+    if (name === fixtureBinding) {
+      for (const path of duplicate
+        ? ["package/lib/fixture.node", "./package/lib/fixture.node"]
+        : ["./package/lib/fixture.node"]) {
+        pack.add(new WriteEntry({ path, mode: 0o644 }, fixtureNativeBody));
+      }
+    }
+    pack.end();
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of pack) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    packages[id] = { ...platform, resolution: { integrity } };
+    snapshots[id] = {
+      optionalDependencies: {
+        ...(name === "sharp" && { [fixtureBinding]: version }),
+        ...((name === "sharp" || name === fixtureBinding) && { [fixtureLibvips]: version }),
+      },
+    };
+    review[id] = {
+      name,
+      version,
+      integrity,
+      archiveSha256: sha256(bytes),
+      manifestSha256: sha256(manifest),
+    };
+    if (name === "sharp") files[`dist/supply-chain/archives/${sha256(id)}.tgz`] = bytes;
+    if (name === fixtureBinding) binding = bytes;
+  }
+  const importers: Record<string, unknown> = {};
+  for (const name of [
+    "fortipi-contract",
+    "fortipi-client",
+    "fortipi-tui",
+    fixtureOwner,
+    "fortipi-executor",
+  ]) {
+    files[`packages/${name}/package.json`] = JSON.stringify({ name });
+    importers[`packages/${name}`] =
+      name === fixtureOwner
+        ? {
+            dependencies: Object.fromEntries(
+              names
+                .filter((name) => !name.startsWith("@img/"))
+                .map((name) => [name, { version: fixtureVersion }]),
+            ),
+          }
+        : {};
+  }
+  files["pnpm-lock.yaml"] = `{}\n---\n${JSON.stringify({ importers, packages, snapshots })}\n`;
+  files["tools/unstale/supply-chain.json"] = JSON.stringify({ packages: review });
+  for (const [path, contents] of Object.entries(files)) {
+    const destination = join(root, path);
+    await mkdir(dirname(destination), { recursive: true });
+    await writeFile(destination, contents);
+  }
+  assert.ok(binding);
+  return { closure: await collectRuntimeClosure(root), bytes: binding };
+}
+
+test("only CLI platform members refuse authenticated identical normalized file aliases", async (t) => {
+  t.mock.method(globalThis, "fetch", () => {
+    throw new Error("Synthetic platform admission uses local fixtures only");
+  });
+  // Borrow the checkout's read-only HEAD lookup; all lock, review and archive inputs are synthetic.
+  const { stdout } = await promisify(execFile)("git", ["rev-parse", "--absolute-git-dir"], {
+    cwd: repository,
+  });
+  const clean = await syntheticPlatform(t, false, stdout.trimEnd());
+  const duplicate = await syntheticPlatform(t, true, stdout.trimEnd());
+  const args = [fixtureOwner, fixtureContext] as const;
+  const normalized = await readRegistryLinuxCliPlatformMembers(clean.closure, ...args, clean.bytes);
+  const expected = {
+    path: "lib/fixture.node",
+    mode: 0o644,
+    size: Buffer.byteLength(fixtureNativeBody),
+    sha256: sha256(fixtureNativeBody),
+  };
+  assert.deepEqual(
+    normalized.files.find(({ path }) => path === expected.path),
+    expected,
+  );
+  await assert.rejects(
+    readRegistryLinuxCliPlatformMembers(clean.closure, ...args, duplicate.bytes),
+    /Reviewed platform archive SHA-256 changed/,
+  );
+  const peers = await readRegistryLinuxCliPlatformPeers(
+    duplicate.closure,
+    ...args,
+    duplicate.bytes,
+  );
+  assert.deepEqual(peers.peerDependencies, fixturePeers);
+  const sharp = await readRegistryLinuxSharpMembers(duplicate.closure, ...args, duplicate.bytes);
+  assert.deepEqual(sharp.nativeFiles, [expected.path]);
+  assert.deepEqual(sharp.files, normalized.files);
+  await assert.rejects(
+    readRegistryLinuxCliPlatformMembers(duplicate.closure, ...args, duplicate.bytes),
+    /Duplicate normalized registry CLI platform archive member: lib\/fixture\.node/,
+  );
+});
 
 test("pinned Linux Sharp and libvips archive bytes yield the exact native member records offline", {
   timeout: 90_000,
