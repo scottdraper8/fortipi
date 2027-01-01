@@ -118,7 +118,7 @@ test("Agent export retains actual immutable Pi payload under exact logical autho
       parsed.messages.map(({ content }) => content),
       ["retained-export-before-cut"],
     );
-    assert.equal(parsed.approvalCount, 0);
+    assert.deepEqual(parsed.approvalDigests, []);
     assert.equal(bytes.length, artifact.size);
     assert.equal(sha(bytes), artifact.sha256);
     assert.equal(response.headers.get("X-Content-SHA256"), artifact.sha256);

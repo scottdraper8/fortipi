@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   type AdmissionReceipt,
   type ConversationProjection,
+  canonicalJson,
   type DurableEvent,
   type ExecutionIdentity,
   type Job,
@@ -38,7 +40,7 @@ type Turn = {
     | "messages"
     | "tasks"
     | "jobs"
-    | "approvalCount"
+    | "approvalDigests"
     | "calls"
   >;
 };
@@ -109,7 +111,7 @@ function checkExport(
     const matched = transcript.tasks.filter((row) => field(row, "taskId") === task.taskId);
     assert.deepEqual(matched, [task]);
   }
-  assert.equal(transcript.approvalCount, job ? 1 : 0);
+  assert.equal(transcript.approvalDigests.length, job ? 1 : 0);
   assert.deepEqual(transcript.jobs, job ? [job] : []);
 }
 
@@ -127,6 +129,7 @@ function checkPiCuts(inspect: Turn["transcript"], dispatch: Turn["transcript"], 
   assert.ok(inspect.piEntryThrough < sequence(execution.entryId));
   assert.ok(execution.entryId < sequence(execution.resultEntryId));
   assert.ok(execution.resultEntryId <= dispatch.piEntryThrough);
+  return execution.arguments;
 }
 
 function checkUserAdmission(event: DurableEvent, turn: Turn) {
@@ -184,7 +187,7 @@ function committedComputerJob(job: Job, agentId: string, conversationId: string,
   const { execution, preparedResult } = job;
   const { receipt } = job.evidence;
   assert.ok(execution?.target.kind === "executor" && execution.lease.ownerKind === "job");
-  assert.ok(preparedResult?.state === "succeeded");
+  assert.ok(preparedResult?.state === "succeeded" && preparedResult.uploadId);
   assert.equal(receipt.providerKind, "computer");
   assert.equal(receipt.jobId, job.jobId);
   assert.equal(receipt.workspaceId, job.workspaceId);
@@ -206,27 +209,18 @@ function committedComputerJob(job: Job, agentId: string, conversationId: string,
 
 type CompletedJob = ReturnType<typeof committedComputerJob>;
 
-function checkCommitFact(
-  event: DurableEvent,
-  terminal: CompletedJob | undefined,
-  admittedAt: number,
+function observeJob(
+  terminal: CompletedJob,
+  turn: Turn,
+  dispatchArguments: Record<string, unknown>,
 ) {
-  const owner = field(event.payload, "jobId");
-  if (owner === undefined) {
-    assert.equal(event.jobId, undefined);
-    return;
-  }
-  assert.ok(terminal && owner === terminal.job.jobId && admittedAt < event.eventSeq);
-  if (event.taskId !== undefined) assert.equal(event.taskId, terminal.job.taskId);
-  if (event.jobId !== undefined) assert.equal(event.jobId, owner);
-  assert.deepEqual(event.payload, terminal.receipt);
-}
-
-function observeJob(terminal: CompletedJob, admittedAt: number) {
   const { job, execution, preparedResult, receipt } = terminal;
   let approval: { id: string; operation: unknown } | undefined;
+  let humanWait = false;
   let approved = false;
+  let workspaceFact = false;
   let committedSeq: number | undefined;
+  let previousState: string | undefined;
   let jobVersion = 0;
   let nextStage = 0;
   let leased = false;
@@ -251,12 +245,19 @@ function observeJob(terminal: CompletedJob, admittedAt: number) {
       assert.equal(field(operation, "workspaceId"), job.workspaceId);
       assert.equal(field(operation, "baseRevision"), job.baseRevision);
       assert.deepEqual(field(operation, "target"), execution.target);
+      assert.equal(dispatchArguments.tool, "shell");
+      for (const key of ["tool", "arguments", "capabilities", "workspaceId", "baseRevision"])
+        assert.deepEqual(field(operation, key), dispatchArguments[key]);
+      if (Object.hasOwn(dispatchArguments, "target"))
+        assert.deepEqual(dispatchArguments.target, execution.target);
       approval = { id, operation };
     } else {
       assert.equal(expectedState(), "authorized");
       assert.deepEqual({ id, operation }, approval);
       assert.equal(field(event.payload, "version"), 2);
       assert.equal(field(event.payload, "state"), "approved");
+      const digest = createHash("sha256").update(canonicalJson(event.payload)).digest("hex");
+      assert.deepEqual(turn.transcript.approvalDigests, [digest]);
       approved = true;
     }
   }
@@ -271,21 +272,27 @@ function observeJob(terminal: CompletedJob, admittedAt: number) {
     assert.equal(field(event.payload, "operationDigest"), job.operationDigest);
     assert.equal(sequence(field(event.payload, "version")), ++jobVersion);
     const state = field(event.payload, "state");
+    assert.ok(typeof state === "string" && state !== previousState);
     const stage = expectedState();
     if (state === stage) {
       assert.ok(stage !== undefined);
       nextStage++;
     } else {
       assert.ok(
-        (stage === "leased" && state === "waiting_for_executor") ||
+        (stage === "leased" &&
+          previousState === "authorized" &&
+          state === "waiting_for_executor") ||
           (stage === "result_pending_commit" &&
-            (state === "dispatch_attempted" ||
-              state === "waiting_for_local_policy" ||
-              state === "running")),
+            ((previousState === "dispatch_attempted" && state === "waiting_for_local_policy") ||
+              (previousState === "waiting_for_local_policy" && state === "dispatch_attempted") ||
+              ((previousState === "dispatch_attempted" ||
+                previousState === "waiting_for_local_policy") &&
+                state === "running"))),
       );
     }
-    if (state === "awaiting_approval") assert.ok(approval);
+    if (state === "awaiting_approval") assert.ok(approval && humanWait);
     if (state !== "created" && state !== "awaiting_approval") assert.ok(approved);
+    previousState = state;
     leased ||= state === "leased";
     resultPrepared ||= state === "result_pending_commit";
     assert.deepEqual(field(event.payload, "execution"), leased ? execution : undefined);
@@ -300,8 +307,21 @@ function observeJob(terminal: CompletedJob, admittedAt: number) {
   }
 
   return {
+    recordHumanWait(event: DurableEvent) {
+      assert.ok(approval && !humanWait && expectedState() === "awaiting_approval");
+      assert.equal(event.jobId, job.jobId);
+      assert.equal(event.taskId, job.taskId);
+      humanWait = true;
+    },
+    recordCommit(event: DurableEvent, owner: unknown) {
+      assert.ok(resultPrepared && !workspaceFact && owner === job.jobId);
+      if (event.taskId !== undefined) assert.equal(event.taskId, job.taskId);
+      if (event.jobId !== undefined) assert.equal(event.jobId, owner);
+      assert.deepEqual(event.payload, receipt);
+      workspaceFact = true;
+    },
     record(event: DurableEvent) {
-      assert.ok(admittedAt < event.eventSeq);
+      assert.ok(turn.receipt.eventSeq < event.eventSeq);
       assert.equal(event.jobId, job.jobId);
       assert.equal(event.taskId, job.taskId);
       if (event.type === "approval.requested" || event.type === "approval.resolved")
@@ -341,10 +361,10 @@ export function readSelectionCaseClosureWindow(input: SelectionCaseClosureWindow
     assert.equal(task.conversationId, conversationId);
   }
   const completedJob = job && committedComputerJob(job, agentId, conversationId, dispatch);
-  const jobWindow = completedJob && observeJob(completedJob, dispatch.receipt.eventSeq);
   checkExport(inspect, agentId, conversationId, [inspect]);
   checkExport(dispatch, agentId, conversationId, [inspect, dispatch], job);
-  checkPiCuts(inspect.transcript, dispatch.transcript, positive);
+  const args = checkPiCuts(inspect.transcript, dispatch.transcript, positive);
+  const jobWindow = completedJob && observeJob(completedJob, dispatch, args);
 
   const deploymentId = events[0]?.deploymentId;
   assert.ok(deploymentId);
@@ -375,10 +395,22 @@ export function readSelectionCaseClosureWindow(input: SelectionCaseClosureWindow
     if (event.type.startsWith("task.")) {
       assert.ok(task);
       observeTask(task, event);
+      if (
+        event.type === "task.waiting" &&
+        field(field(event.payload, "status"), "reason") === "human-approval"
+      ) {
+        assert.ok(jobWindow);
+        jobWindow.recordHumanWait(event);
+      }
     }
-    if (event.type === "workspace.revision.committed")
-      checkCommitFact(event, completedJob, dispatch.receipt.eventSeq);
-    else if (event.type.startsWith("approval.") || event.type.startsWith("job.")) {
+    if (event.type === "workspace.revision.committed") {
+      const owner = field(event.payload, "jobId");
+      if (owner === undefined) assert.equal(event.jobId, undefined);
+      else {
+        assert.ok(jobWindow);
+        jobWindow.recordCommit(event, owner);
+      }
+    } else if (event.type.startsWith("approval.") || event.type.startsWith("job.")) {
       assert.ok(jobWindow);
       jobWindow.record(event);
     } else {

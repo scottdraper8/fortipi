@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import { protocol } from "../../packages/fortipi-client/test/fixtures/wire.ts";
+import { canonicalJson } from "../../packages/fortipi-contract/dist/index.js";
 import { sha256 } from "../../scripts/verify-release-gates.ts";
 import {
   parseSelectionExport,
@@ -233,10 +234,14 @@ test("an original export counts only scoped approval rows without projecting the
   const f = fixture();
   const parse = () => parseSelectionExport(f.bytes(), "agent", "conversation", []);
   const baseline = parse();
-  assert.equal(baseline.approvalCount, 0);
+  assert.deepEqual(baseline.approvalDigests, []);
   assert.deepEqual(baseline.jobs, []);
-  f.rows.push(exportedApproval());
-  assert.deepEqual(parse(), { ...baseline, approvalCount: 1 });
+  const row = exportedApproval();
+  f.rows.push(row);
+  assert.deepEqual(parse(), {
+    ...baseline,
+    approvalDigests: [sha256(canonicalJson(row.approval))],
+  });
   for (const foreign of [
     exportedApproval("foreign"),
     exportedApproval("conversation", "foreign"),
@@ -317,10 +322,14 @@ test("actual installed SDK public binary path verifies complete scoped export by
     });
     const first = await selectionExport(client, "agent", "conversation", [token]);
     assert.equal(first.transcript.calls.length, 2);
-    assert.equal(first.transcript.approvalCount, 0);
-    f.rows.push(exportedApproval());
+    assert.deepEqual(first.transcript.approvalDigests, []);
+    const approval = exportedApproval();
+    f.rows.push(approval);
     const second = await selectionExport(client, "agent", "conversation", [token]);
-    assert.deepEqual(second.transcript, { ...first.transcript, approvalCount: 1 });
+    assert.deepEqual(second.transcript, {
+      ...first.transcript,
+      approvalDigests: [sha256(canonicalJson(approval.approval))],
+    });
     assert.deepEqual(observedScope, {
       ...selectionExportScope("agent", "conversation"),
       actions: [],

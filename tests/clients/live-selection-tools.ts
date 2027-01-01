@@ -142,7 +142,9 @@ export interface SelectionTranscript {
   tasks: unknown[];
 }
 
-type ParsedSelectionTranscript = SelectionTranscript & { readonly approvalCount: number };
+type ParsedSelectionTranscript = SelectionTranscript & {
+  readonly approvalDigests: readonly string[];
+};
 
 /** Entire raw export remains in memory. Only selected bounded immutable facts
  * escape. No parser/provider error text or arbitrary transcript is retained. */
@@ -201,7 +203,7 @@ export function parseSelectionExport(
       jobs: unknown[] = [],
       tasks: unknown[] = [];
     let previous = 0;
-    let approvalCount = 0;
+    const approvalDigests: string[] = [];
     for (const row of rows) {
       requireValue(
         ["conversation", "message", "entry", "task", "job", "approval"].includes(String(row.type)),
@@ -228,7 +230,10 @@ export function parseSelectionExport(
         );
         if (row.type === "job") jobs.push(selected);
         if (row.type === "task") tasks.push(selected);
-        if (row.type === "approval") approvalCount++;
+        if (row.type === "approval") {
+          requireValue(approvalDigests.length < 100);
+          approvalDigests.push(sha256(canonicalJson(selected)));
+        }
       } else if (row.type === "entry") {
         const entry = row.entry as Record<string, unknown>,
           id = integer(entry.id);
@@ -290,7 +295,7 @@ export function parseSelectionExport(
       calls,
       jobs,
       tasks,
-      approvalCount,
+      approvalDigests,
     };
   } catch {
     throw new Error(failure);

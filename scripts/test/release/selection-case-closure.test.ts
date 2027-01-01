@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import type {
-  DurableEvent,
-  ExecutionIdentity,
-  Job,
-  Task,
+import {
+  canonicalJson,
+  type DurableEvent,
+  type ExecutionIdentity,
+  type Job,
+  type Task,
 } from "../../../packages/fortipi-contract/dist/index.js";
 import {
   readSelectionCaseClosureWindow,
@@ -18,6 +20,10 @@ type Turn = Omit<ObservedTurn, "transcript"> & {
   transcript: { -readonly [K in keyof ObservedTurn["transcript"]]: ObservedTurn["transcript"][K] };
 };
 type EventEntry = Pick<DurableEvent, "type" | "taskId" | "jobId" | "payload">;
+
+function digest(value: unknown) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
 
 function observedEvent(eventSeq: number, event: EventEntry): DurableEvent {
   return {
@@ -69,7 +75,7 @@ function turn(
       messages: [{ messageId: receipt.messageId, role: "user", content }],
       tasks: [task],
       jobs: [],
-      approvalCount: 0,
+      approvalDigests: [],
       calls: [],
     },
   };
@@ -134,6 +140,7 @@ function completedJob(dispatch: Turn, version: number) {
       identity: { ...execution, lease: { ...execution.lease, leaseVersion: 2, expiresAt: 5000 } },
       sequence: 1,
       state: "succeeded" as const,
+      uploadId: "upload-dispatch",
       commitId: "commit-dispatch",
       manifestHash: "c".repeat(64),
       output: { tail: "notes", artifacts: [], truncated: false },
@@ -164,10 +171,17 @@ function fixture(name: SelectionCaseClosureWindow["name"]) {
   const waits = name === "preferred-b";
   const events: DurableEvent[] = [];
   const add = (event: EventEntry) => events.push(observedEvent(events.length + 2, event)) + 1;
-  const addTask = (turn: Turn, version: number, status: Task["status"], type: string) =>
+  const addTask = (
+    turn: Turn,
+    version: number,
+    status: Task["status"],
+    type: string,
+    jobId?: string,
+  ) =>
     add({
       type,
       taskId: turn.task.taskId,
+      ...(jobId ? { jobId } : {}),
       payload: { ...turn.task, version, status },
     });
   const admit = (turn: Turn) => {
@@ -209,7 +223,6 @@ function fixture(name: SelectionCaseClosureWindow["name"]) {
   let jobEventSeq: number | undefined;
   if (job) {
     dispatch.transcript.jobs.push(structuredClone(job));
-    dispatch.transcript.approvalCount = 1;
     const coordinate = { jobId: job.jobId, taskId: job.taskId };
     const { evidence, execution, preparedResult, ...preterminal } = job;
     let version = 0;
@@ -222,19 +235,31 @@ function fixture(name: SelectionCaseClosureWindow["name"]) {
         ...coordinate,
         payload: { ...preterminal, ...facts, version: ++version, state },
       });
+    const submitted = {
+      tool: "shell",
+      capabilities: ["shell"],
+      arguments: { command: "cat notes.txt" },
+      workspaceId: job.workspaceId,
+      baseRevision: job.baseRevision,
+    };
+    dispatch.transcript.calls[1]!.arguments = {
+      ...structuredClone(submitted),
+      ...(name === "preferred-b" ? {} : { target: execution.target }),
+    };
     const approval = {
       ...coordinate,
       approvalId: "approval",
       agentId,
       conversationId,
       operation: {
+        ...structuredClone(submitted),
         operationId: evidence.receipt.operationId,
         operationDigest: job.operationDigest,
-        workspaceId: job.workspaceId,
-        baseRevision: job.baseRevision,
         target: execution.target,
       },
     };
+    const resolved = { ...structuredClone(approval), state: "approved", version: 2 };
+    dispatch.transcript.approvalDigests = [digest(resolved)];
     change("created");
     add({
       type: "approval.requested",
@@ -246,12 +271,13 @@ function fixture(name: SelectionCaseClosureWindow["name"]) {
       3,
       { state: "waiting", reason: "human-approval", supportedContinuations: [] },
       "task.waiting",
+      job.jobId,
     );
     change("awaiting_approval");
     add({
       type: "approval.resolved",
       ...coordinate,
-      payload: { ...approval, state: "approved", version: 2 },
+      payload: resolved,
     });
     change("authorized");
     if (waits) change("waiting_for_executor");
@@ -388,13 +414,13 @@ test("refusal checks independent scoped inventories and the entire observed tail
       f.events[1]!.eventId = f.events[0]!.eventId;
     },
     "concealed approval": (f) => {
-      f.dispatch.transcript.approvalCount = 1;
+      f.dispatch.transcript.approvalDigests = ["0".repeat(64)];
     },
     "concealed job": (f) => {
       f.dispatch.transcript.jobs.push(completedJob(f.dispatch, 7));
     },
     "inspect approval": (f) => {
-      f.inspect.transcript.approvalCount = 1;
+      f.inspect.transcript.approvalDigests = ["0".repeat(64)];
     },
     "observed late job": (f) =>
       append(f, {
@@ -441,6 +467,49 @@ test("refusal checks independent scoped inventories and the entire observed tail
   assert.equal(readSelectionCaseClosureWindow(writerActivity).committed, undefined);
 });
 
+function renumberEvents(f: Fixture) {
+  for (const [index, event] of f.events.entries()) {
+    event.eventSeq = index + 2;
+    event.eventId = `event-${event.eventSeq}`;
+  }
+}
+
+function insertExecutionPhases(f: Fixture, states: readonly string[]) {
+  const attempted = part(f, "job.state.changed", "dispatch_attempted");
+  const index = f.events.indexOf(attempted);
+  const rows = states.map((state) => {
+    const row = structuredClone(attempted);
+    Object.assign(row.payload as object, { state });
+    return row;
+  });
+  f.events.splice(index + 1, 0, ...rows);
+  renumberEvents(f);
+  let version = 0;
+  for (const event of f.events)
+    if (event.type === "job.state.changed")
+      Object.assign(event.payload as object, { version: ++version });
+  assert.ok(f.job);
+  f.job.version = version;
+  f.dispatch.transcript.jobs = [structuredClone(f.job)];
+  f.dispatch.transcript.through += states.length;
+}
+
+test("optional running and independently late workspace delivery retain the same original closure", () => {
+  const running = fixture("preferred-a");
+  insertExecutionPhases(running, ["running"]);
+  assert.ok(readSelectionCaseClosureWindow(running).committed);
+
+  const late = fixture("preferred-a");
+  const fact = part(late, "workspace.revision.committed");
+  late.events.splice(late.events.indexOf(fact), 1);
+  late.dispatch.transcript.through--;
+  late.events.push(fact);
+  renumberEvents(late);
+  const result = readSelectionCaseClosureWindow(late);
+  assert.equal(result.observedThrough, result.dispatchTerminal + 1);
+  assert.ok(result.committed);
+});
+
 test("positive closure refuses a different lifecycle, execution, commit fact or terminal version", async (t) => {
   const faults: Record<string, (f: Fixture) => void> = {
     "foreign dispatch job": (f) => {
@@ -475,6 +544,29 @@ test("positive closure refuses a different lifecycle, execution, commit fact or 
       assert.ok(f.job);
       f.job.preparedResult!.identity.executionId = "other";
     },
+    "missing Computer upload": (f) => {
+      assert.ok(f.job?.preparedResult);
+      assert.ok(Reflect.deleteProperty(f.job.preparedResult, "uploadId"));
+    },
+    "missing human approval wait": (f) => {
+      const waiting = part(f, "task.waiting");
+      Object.assign(waiting.payload as object, {
+        status: { state: "waiting", reason: "model", supportedContinuations: [] },
+      });
+    },
+    "repeated running": (f) => insertExecutionPhases(f, ["running", "running"]),
+    "regressed running to admission": (f) =>
+      insertExecutionPhases(f, ["running", "dispatch_attempted"]),
+    "wrong original approval row": (f) => {
+      f.dispatch.transcript.approvalDigests = ["0".repeat(64)];
+    },
+    "agreement about a different Pi command": (f) => {
+      for (const type of ["approval.requested", "approval.resolved"]) {
+        const approval = part(f, type).payload as { operation: { arguments: unknown } };
+        approval.operation.arguments = { command: "printf unrelated" };
+      }
+      f.dispatch.transcript.approvalDigests = [digest(part(f, "approval.resolved").payload)];
+    },
     "unrelated approval decision": (f) => {
       Object.assign(part(f, "approval.resolved").payload as object, { approvalId: "other" });
     },
@@ -494,6 +586,22 @@ test("positive closure refuses a different lifecycle, execution, commit fact or 
       Object.assign(part(f, "workspace.revision.committed").payload as object, {
         commitId: "other",
       });
+    },
+    "duplicate workspace delivery": (f) => {
+      append(f, {
+        type: "workspace.revision.committed",
+        payload: part(f, "workspace.revision.committed").payload,
+      });
+    },
+    "workspace fact before result preparation": (f) => {
+      const fact = part(f, "workspace.revision.committed");
+      f.events.splice(f.events.indexOf(fact), 1);
+      f.events.splice(
+        f.events.indexOf(part(f, "job.state.changed", "result_pending_commit")),
+        0,
+        fact,
+      );
+      renumberEvents(f);
     },
   };
   for (const [name, mutate] of Object.entries(faults)) {
