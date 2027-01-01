@@ -222,6 +222,31 @@ test("raw exported cached attempt distinguishes a valid refusal from coercion, m
     assert.throws(() => rawNativeDispatch({ ...fixture().dispatch, arguments: { command } }));
 });
 
+function exportedApproval(conversationId = "conversation", agentId = "agent") {
+  return {
+    type: "approval",
+    approval: { approvalId: "synthetic-approval", conversationId, agentId },
+  };
+}
+
+test("an original export counts only scoped approval rows without projecting their payloads", () => {
+  const f = fixture();
+  const parse = () => parseSelectionExport(f.bytes(), "agent", "conversation", []);
+  const baseline = parse();
+  assert.equal(baseline.approvalCount, 0);
+  assert.deepEqual(baseline.jobs, []);
+  f.rows.push(exportedApproval());
+  assert.deepEqual(parse(), { ...baseline, approvalCount: 1 });
+  for (const foreign of [
+    exportedApproval("foreign"),
+    exportedApproval("conversation", "foreign"),
+  ]) {
+    f.rows.push(foreign);
+    assert.throws(parse);
+    f.rows.pop();
+  }
+});
+
 test("actual installed SDK public binary path verifies complete scoped export bytes, hash and cut", async () => {
   let fault = "",
     observedScope: unknown;
@@ -283,6 +308,10 @@ test("actual installed SDK public binary path verifies complete scoped export by
     });
     const first = await selectionExport(client, "agent", "conversation", [token]);
     assert.equal(first.transcript.calls.length, 2);
+    assert.equal(first.transcript.approvalCount, 0);
+    f.rows.push(exportedApproval());
+    const second = await selectionExport(client, "agent", "conversation", [token]);
+    assert.deepEqual(second.transcript, { ...first.transcript, approvalCount: 1 });
     assert.deepEqual(observedScope, {
       ...selectionExportScope("agent", "conversation"),
       actions: [],

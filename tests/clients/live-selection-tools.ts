@@ -141,6 +141,9 @@ export interface SelectionTranscript {
   jobs: unknown[];
   tasks: unknown[];
 }
+
+type ParsedSelectionTranscript = SelectionTranscript & { readonly approvalCount: number };
+
 /** Entire raw export remains in memory. Only selected bounded immutable facts
  * escape. No parser/provider error text or arbitrary transcript is retained. */
 export function parseSelectionExport(
@@ -148,7 +151,7 @@ export function parseSelectionExport(
   agentId: string,
   conversationId: string,
   secrets: readonly string[],
-): SelectionTranscript {
+): ParsedSelectionTranscript {
   try {
     requireValue(bytes.byteLength > 0 && bytes.byteLength <= 1048576);
     const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
@@ -195,6 +198,7 @@ export function parseSelectionExport(
       jobs: unknown[] = [],
       tasks: unknown[] = [];
     let previous = 0;
+    let approvalCount = 0;
     for (const row of rows) {
       requireValue(
         ["conversation", "message", "entry", "task", "job", "approval"].includes(String(row.type)),
@@ -221,6 +225,7 @@ export function parseSelectionExport(
         );
         if (row.type === "job") jobs.push(selected);
         if (row.type === "task") tasks.push(selected);
+        if (row.type === "approval") approvalCount++;
       } else if (row.type === "entry") {
         const entry = row.entry as Record<string, unknown>,
           id = integer(entry.id);
@@ -273,7 +278,17 @@ export function parseSelectionExport(
       }
     }
     requireValue(pending.size === 0 && calls.length <= 4 && messages.length <= 2);
-    return { agentId, conversationId, through, piEntryThrough, messages, calls, jobs, tasks };
+    return {
+      agentId,
+      conversationId,
+      through,
+      piEntryThrough,
+      messages,
+      calls,
+      jobs,
+      tasks,
+      approvalCount,
+    };
   } catch {
     throw new Error(failure);
   }
