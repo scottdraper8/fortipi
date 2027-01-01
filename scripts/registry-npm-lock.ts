@@ -37,6 +37,29 @@ interface NpmCommand {
 
 type CacheArchive = Pick<ReviewedNpmArchive, "locator" | "sha256" | "integrity">;
 
+function cacheIdentity({ locator, sha256, integrity }: CacheArchive): CacheArchive {
+  return { locator, sha256, integrity };
+}
+
+export type RegistryNpmAddress =
+  | Readonly<{ kind: "external"; path: string; archive: ReviewedNpmArchive }>
+  | Readonly<{
+      kind: "bundled";
+      path: string;
+      name: string;
+      version: string;
+      ownerAddress: string;
+      bundlePath: string;
+    }>;
+
+export interface RegistryNpmInspection {
+  readonly directory: string;
+  readonly lockSha256: string;
+  readonly addresses: readonly RegistryNpmAddress[];
+  // Only admitted external addresses are readable. A bundle belongs to its recorded owner.
+  readArchive(externalAddress: string): Promise<Uint8Array>;
+}
+
 // The caller must establish OS-enforced scopes, including denying npmrc and checkout access.
 // Use authenticated pinned Node/npm with exact cwd/argv/env and no shell. Reap children and close
 // their transports before any port settles, including on failure. No production runner is supplied.
@@ -128,7 +151,8 @@ function review(input: NpmLockInput) {
         !locators.has(archive.locator),
       "npm_reviewed_archive_invalid",
     );
-    archives.set(identity(archive), { ...archive });
+    const { name, version } = archive;
+    archives.set(identity(archive), { name, version, ...cacheIdentity(archive) });
     locators.add(archive.locator);
   }
   const bundles = new Map<string, string>();
@@ -183,7 +207,7 @@ function reviewedSelection(lock: Buffer, reviewed: ReturnType<typeof review>) {
   );
 
   const external = new Map<string, ReviewedNpmArchive>();
-  const bundled: { path: string; version: string }[] = [];
+  const bundled: { path: string; name: string; version: string }[] = [];
   for (const [path, value] of Object.entries(packages)) {
     if (path === "") continue;
     const name = address(path).at(-1);
@@ -201,7 +225,7 @@ function reviewedSelection(lock: Buffer, reviewed: ReturnType<typeof review>) {
         !Object.hasOwn(row, "resolved") && !Object.hasOwn(row, "integrity"),
         "npm_lock_bundle_invalid",
       );
-      bundled.push({ path, version: row.version });
+      bundled.push({ path, name, version: row.version });
     } else {
       requireFact(!Object.hasOwn(row, "inBundle"), "npm_lock_entry_invalid");
       const archive = reviewed.archives.get(identity({ name, version: row.version }));
@@ -214,21 +238,28 @@ function reviewedSelection(lock: Buffer, reviewed: ReturnType<typeof review>) {
   for (const [name, expected] of reviewed.roots) {
     requireFact(external.get(modules + name)?.version === expected, "npm_lock_roots_changed");
   }
+  const addresses: RegistryNpmAddress[] = [...external].map(([path, archive]) =>
+    Object.freeze({ kind: "external", path, archive: Object.freeze({ ...archive }) }),
+  );
   for (const row of bundled) {
-    let parent = row.path;
-    while (parent.includes(`/${modules}`)) {
-      parent = parent.slice(0, parent.lastIndexOf(`/${modules}`));
-      if (external.has(parent)) break;
+    let ownerAddress = row.path;
+    while (ownerAddress.includes(`/${modules}`)) {
+      ownerAddress = ownerAddress.slice(0, ownerAddress.lastIndexOf(`/${modules}`));
+      if (external.has(ownerAddress)) break;
     }
-    const owner = external.get(parent);
+    const owner = external.get(ownerAddress);
+    const bundlePath = row.path.slice(ownerAddress.length + 1);
     requireFact(
-      owner &&
-        reviewed.bundles.get(`${identity(owner)}:${row.path.slice(parent.length + 1)}`) ===
-          row.version,
+      owner && reviewed.bundles.get(`${identity(owner)}:${bundlePath}`) === row.version,
       "npm_lock_bundle_unreviewed",
     );
+    addresses.push(Object.freeze({ kind: "bundled", ...row, ownerAddress, bundlePath }));
   }
-  return new Set(external.values());
+  return {
+    external,
+    archives: [...new Set(external.values())].map(cacheIdentity),
+    addresses: Object.freeze(addresses),
+  };
 }
 
 async function confined<T>(operation: () => Promise<T>, code: string): Promise<T> {
@@ -435,6 +466,27 @@ async function discoverLock(
   return lock;
 }
 
+async function verifiedCacheArchive(
+  cache: PrivateDirectory,
+  archive: CacheArchive,
+  offline: NpmOfflineReifyScope,
+  checkScope?: () => void,
+) {
+  await cache.check();
+  checkScope?.();
+  const stored = await confined(
+    () => offline.readCachedArchive(cache.path, cacheIdentity(archive), maxArchiveBytes),
+    "npm_cache_read_failed",
+  );
+  checkScope?.();
+  assertArchiveByteBound(stored, "cache");
+  const bytes = new Uint8Array(stored);
+  verifyArchiveDigests(bytes, archive, "cache");
+  await cache.check();
+  checkScope?.();
+  return bytes;
+}
+
 async function admitCache(
   cache: PrivateDirectory,
   stage: PrivateDirectory,
@@ -458,29 +510,84 @@ async function admitCache(
     await stage.check();
     await rm(join(stage.path, String(index)));
   }
-  for (const archive of archives) {
-    await cache.check();
-    const stored = await confined(
-      () => offline.readCachedArchive(cache.path, { ...archive }, maxArchiveBytes),
-      "npm_cache_read_failed",
-    );
-    assertArchiveByteBound(stored, "cache");
-    verifyArchiveDigests(stored, archive, "cache");
-  }
+  for (const archive of archives) await verifiedCacheArchive(cache, archive, offline);
   await cache.check();
+}
+
+async function inspectTree<T>(
+  project: PrivateDirectory,
+  cache: PrivateDirectory,
+  lock: Buffer,
+  selection: ReturnType<typeof reviewedSelection>,
+  offline: NpmOfflineReifyScope,
+  checkInputs: () => Promise<void>,
+  inspect: (tree: RegistryNpmInspection) => Promise<T>,
+) {
+  let inspectionOpen = true;
+  let failed = false;
+  let reading: Promise<Uint8Array> | undefined;
+  const checkOpen = () => requireFact(inspectionOpen, "npm_inspection_closed");
+  const readArchive = (externalAddress: string) => {
+    checkOpen();
+    requireFact(!failed && !reading, "npm_inspection_archive_unavailable");
+    const archive = selection.external.get(externalAddress);
+    requireFact(archive, "npm_inspection_address_unreviewed");
+    const pending = (async () => {
+      try {
+        await checkInputs();
+        const bytes = await verifiedCacheArchive(cache, archive, offline, checkOpen);
+        await checkInputs();
+        checkOpen();
+        return bytes;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        reading = undefined;
+      }
+    })();
+    reading = pending;
+    // A callback may fail before awaiting its read; the controller still drains it.
+    void pending.catch(() => {});
+    return pending;
+  };
+  try {
+    const result = await inspect(
+      Object.freeze({
+        directory: project.path,
+        lockSha256: createHash("sha256").update(lock).digest("hex"),
+        addresses: selection.addresses,
+        readArchive,
+      }),
+    );
+    inspectionOpen = false;
+    await reading;
+    requireFact(!failed, "npm_inspection_archive_unavailable");
+    await checkInputs();
+    await cache.check();
+    return result;
+  } finally {
+    inspectionOpen = false;
+    await reading?.catch(() => {});
+  }
 }
 
 async function reify<T>(
   project: PrivateDirectory,
   cache: PrivateDirectory,
   stage: PrivateDirectory,
-  input: { lock: Buffer; manifest: Buffer; archives: readonly CacheArchive[]; command: NpmCommand },
+  input: {
+    lock: Buffer;
+    manifest: Buffer;
+    selection: ReturnType<typeof reviewedSelection>;
+    command: NpmCommand;
+  },
   offline: NpmOfflineReifyScope,
-  inspect: (tree: { readonly directory: string; readonly lockSha256: string }) => Promise<T>,
+  inspect: (tree: RegistryNpmInspection) => Promise<T>,
 ): Promise<T> {
-  const { lock, manifest, archives, command } = input;
+  const { lock, manifest, selection, command } = input;
   await writeFile(join(project.path, lockName), lock, exclusiveFile);
-  await withRegularFile(project, lockName, maxLockBytes, "npm_lock_file_invalid", (readLock) =>
+  return withRegularFile(project, lockName, maxLockBytes, "npm_lock_file_invalid", (readLock) =>
     withRegularFile(
       project,
       manifestName,
@@ -495,17 +602,14 @@ async function reify<T>(
           );
         }
         await checkInputs();
-        await admitCache(cache, stage, archives, offline);
+        await admitCache(cache, stage, selection.archives, offline);
         await checkInputs();
         await confined(() => offline.runOfflineCi(command), "npm_offline_ci_failed");
         await checkInputs();
+        return inspectTree(project, cache, lock, selection, offline, checkInputs, inspect);
       },
     ),
   );
-  return await inspect({
-    directory: project.path,
-    lockSha256: createHash("sha256").update(lock).digest("hex"),
-  });
 }
 
 // The caller supplies a stable trusted scratch parent and verified ports. No concurrent writers
@@ -517,7 +621,7 @@ export async function withRegistryNpmTree<T>(
   input: NpmLockInput,
   discovery: NpmLockDiscoveryScope,
   offline: NpmOfflineReifyScope,
-  inspect: (tree: { readonly directory: string; readonly lockSha256: string }) => Promise<T>,
+  inspect: (tree: RegistryNpmInspection) => Promise<T>,
 ): Promise<T> {
   const reviewed = review(input);
   requireFact(
@@ -540,13 +644,11 @@ export async function withRegistryNpmTree<T>(
         JSON.stringify({ private: true, dependencies: Object.fromEntries(reviewed.roots) }),
       );
       const lock = await discoverLock(root, reviewed.registry, manifest, discovery);
-      const archives = [...reviewedSelection(lock, reviewed)].map(
-        ({ locator, sha256, integrity }) => ({ locator, sha256, integrity }),
-      );
+      const selection = reviewedSelection(lock, reviewed);
       const stageDir = join(root.path, "stage");
       await mkdir(stageDir, { mode: privateDirectoryMode });
       return await withPinnedDirectory(stageDir, root, async (stage) => {
-        for (const [index, archive] of archives.entries()) {
+        for (const [index, archive] of selection.archives.entries()) {
           const incoming = await confined(
             () => discovery.readArchive(archive.locator, maxArchiveBytes),
             "npm_archive_read_failed",
@@ -566,7 +668,7 @@ export async function withRegistryNpmTree<T>(
                 project,
                 cache,
                 stage,
-                { lock, manifest, archives, command: second.command },
+                { lock, manifest, selection, command: second.command },
                 offline,
                 inspect,
               ),
