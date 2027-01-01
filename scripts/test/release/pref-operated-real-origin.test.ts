@@ -10,6 +10,7 @@ import {
   probeArguments,
   procParent,
   revokeOnce,
+  verifyProbeChain,
 } from "./pref-operated-real-origin-linux.ts";
 
 const entry = new URL("./pref-operated-real-origin-linux.ts", import.meta.url);
@@ -96,13 +97,49 @@ test("proc status ancestry rejects mismatched or missing namespace coordinates",
   assert.throws(() => procParent("Pid:\t501\nPPid:\t500\n", 501));
 });
 
-test("Linux launcher wiring nests the foreground hard deadline and a fresh proc view", () => {
+test("probe ancestry requires the same Tini and watchdog chain in both proc views", async () => {
+  const status = (name: string, pid: number, parent: number, nestedPid?: number) =>
+    `Name:\t${name}\nPid:\t${pid}\nPPid:\t${parent}\nNSpid:\t${pid}${nestedPid === undefined ? "" : `\t${nestedPid}`}\n`;
+  const snapshot = {
+    "inner/3": status("node", 3, 2),
+    "inner/2": status("timeout", 2, 1),
+    "inner/1": status("tini", 1, 0),
+    "outer/505": status("node", 505, 504, 3),
+    "outer/504": status("timeout", 504, 503, 2),
+    "outer/503": status("tini", 503, 502, 1),
+    "outer/502": status("unshare", 502, 501),
+    "outer/501": status("node", 501, 500),
+  };
+  const coords = { probe: 3, watchdog: 2, outerProbe: 505, namespaceParent: 501 };
+  const check = (rows: Record<string, string>, ids = coords) =>
+    verifyProbeChain(ids, async (view, pid) => {
+      const row = rows[`${view}/${pid}`];
+      assert.ok(row);
+      return row;
+    });
+  assert.equal(await check(snapshot), 500);
+  await assert.rejects(check(snapshot, { ...coords, watchdog: 1 }), { code: "ERR_ASSERTION" });
+  for (const [key, wrongRow] of [
+    ["inner/1", status("timeout", 1, 0)],
+    ["inner/2", status("timeout", 2, 0)],
+    ["outer/505", status("node", 505, 503, 3)],
+    ["outer/504", status("timeout", 504, 503, 4)],
+    ["outer/503", status("tini", 503, 502, 2)],
+    ["outer/502", status("unshare", 502, 500)],
+  ] as const) {
+    await assert.rejects(check({ ...snapshot, [key]: wrongRow }), { code: "ERR_ASSERTION" }, key);
+  }
+});
+
+test("Linux launcher keeps Tini at PID 1 above the hard watchdog and privilege drop", () => {
   // Static wiring check only; no privilege, Linux command, or process teardown is exercised.
   assert.deepEqual(probeArguments(["inert"]), [
     "--pid",
     "--fork",
     "--kill-child",
     "--mount-proc",
+    "/usr/bin/tini",
+    "--",
     "/usr/bin/timeout",
     "--foreground",
     "--signal=KILL",

@@ -42,6 +42,7 @@ const stages = [
   "admission",
   "namespace",
   "fixture",
+  "reap-control",
   "workerd",
   "tls",
   "sdk",
@@ -53,6 +54,9 @@ type Stage = (typeof stages)[number];
 let stage: Stage = "admission";
 const refusal = "Operated Workers HTTPS fixture refused: ";
 const probeTimeoutSeconds = 180;
+// The dedicated Ubuntu runner must supply /usr/bin/tini from its `tini` package
+// (upstream krallin/tini). The fixture does not install it or substitute another init.
+const namespaceInit = "/usr/bin/tini";
 const outerProcFd = 3;
 const outerProc = `/proc/self/fd/${outerProcFd}`;
 
@@ -112,6 +116,7 @@ const receipt = Object.freeze({
   outcome: "pass",
   componentOnly: true,
   distinctNetworkAndMountNamespaces: true,
+  adoptedChildReapedWhileProbeLive: true,
   defaultHttpsPort: true,
   actualOwnedWorkerd: true,
   untrustedCaRefused: true,
@@ -522,44 +527,63 @@ async function verifyAncestor(view: string, parent: number, controller: string) 
   throw new Error("Operated namespace controller not present");
 }
 
-async function verifyProbeAncestor(controller: string, namespaceParent: string, status: string) {
-  assert.match(namespaceParent, /^[1-9]\d{0,8}$/);
-  assert.equal(procParent(status, process.pid), 1);
-  assert.equal(process.ppid, 1);
-  assert.equal(procParent(await readFile("/proc/1/status", "utf8"), 1), 0);
+export async function verifyProbeChain(
+  coords: { probe: number; watchdog: number; outerProbe: number; namespaceParent: number },
+  statusAt: (view: "inner" | "outer", pid: number) => Promise<string>,
+) {
+  const { probe, watchdog, outerProbe, namespaceParent } = coords;
+  async function parentOf(
+    view: "inner" | "outer",
+    pid: number,
+    pids = [pid],
+    name?: "timeout" | "tini" | "unshare",
+  ) {
+    assert.ok(Number.isSafeInteger(pid) && pid >= (view === "outer" ? 2 : 1));
+    const status = await statusAt(view, pid);
+    if (name) assert.equal(/^Name:[ \t]+([^\n]+)$/m.exec(status)?.[1], name);
+    return procParent(status, pid, pids);
+  }
 
-  // The inherited directory FD retains the outer proc mount. Its NSpid entries
-  // join the two views; outer PIDs are used only for read-only ancestry checks.
-  const probe = Number(await readlink(`${outerProc}/self`));
-  assert.ok(Number.isSafeInteger(probe) && probe > 1);
-  const init = procParent(await readFile(`${outerProc}/self/status`, "utf8"), probe, [
-    probe,
-    process.pid,
-  ]);
-  assert.ok(init > 1);
-  const launcher = procParent(await readFile(`${outerProc}/${init}/status`, "utf8"), init, [
-    init,
-    1,
-  ]);
-  assert.ok(launcher > 1);
-  const parent = Number(namespaceParent);
-  assert.equal(
-    procParent(await readFile(`${outerProc}/${launcher}/status`, "utf8"), launcher),
-    parent,
+  assert.ok(probe > 1 && watchdog > 1 && probe !== watchdog);
+  assert.equal(await parentOf("inner", probe), watchdog);
+  assert.equal(await parentOf("inner", watchdog, [watchdog], "timeout"), 1);
+  assert.equal(await parentOf("inner", 1, [1], "tini"), 0);
+
+  const outerWatchdog = await parentOf("outer", outerProbe, [outerProbe, probe]);
+  const init = await parentOf("outer", outerWatchdog, [outerWatchdog, watchdog], "timeout");
+  const launcher = await parentOf("outer", init, [init, 1], "tini");
+  assert.ok(new Set([outerProbe, outerWatchdog, init, launcher, namespaceParent]).size === 5);
+  assert.equal(await parentOf("outer", launcher, [launcher], "unshare"), namespaceParent);
+  return parentOf("outer", namespaceParent);
+}
+
+async function verifyProbeAncestor(controller: string, namespaceParent: string) {
+  assert.match(namespaceParent, /^[1-9]\d{0,8}$/);
+  // The inherited FD retains the outer proc mount. NSpid joins the two
+  // views; outer PIDs are used only for read-only ancestry checks.
+  const ancestor = await verifyProbeChain(
+    {
+      probe: process.pid,
+      watchdog: process.ppid,
+      outerProbe: Number(await readlink(`${outerProc}/self`)),
+      namespaceParent: Number(namespaceParent),
+    },
+    (view, pid) => readFile(`${view === "inner" ? "/proc" : outerProc}/${pid}/status`, "utf8"),
   );
-  const ancestor = procParent(await readFile(`${outerProc}/${parent}/status`, "utf8"), parent);
   return verifyAncestor(outerProc, ancestor, controller);
 }
 
 export function probeArguments(args: readonly string[]) {
-  // timeout is PID 1; it kills and waits for its direct probe, then exit of
-  // PID 1 makes the kernel kill/reap detached descendants before unshare can join.
-  // Mount a proc view local to that PID namespace for the Workerd group check.
+  // Tini reaps adopted children while timeout supervises the probe. When
+  // timeout exits, Tini exits and the kernel tears down the PID namespace.
+  // Keep setpriv below PID 1: changing its IDs clears unshare's parent-death signal.
   return [
     "--pid",
     "--fork",
     "--kill-child",
     "--mount-proc",
+    namespaceInit,
+    "--",
     "/usr/bin/timeout",
     "--foreground",
     "--signal=KILL",
@@ -567,6 +591,64 @@ export function probeArguments(args: readonly string[]) {
     "/usr/bin/setpriv",
     ...args,
   ];
+}
+
+const reapControlChild = `
+  import { existsSync } from "node:fs";
+  import { writeFile } from "node:fs/promises";
+  import { setTimeout as delay } from "node:timers/promises";
+  const signal = AbortSignal.timeout(10_000);
+  while (!existsSync("release")) await delay(25, undefined, { signal });
+  signal.throwIfAborted();
+  await writeFile("exiting", "exiting", { flag: "wx", mode: 0o600 });
+`;
+const reapControlLauncher = `
+  import { spawn } from "node:child_process";
+  import { once } from "node:events";
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", process.argv[1]], {
+    detached: true, stdio: "ignore",
+  });
+  await once(child, "spawn");
+  process.stdout.write(String(child.pid));
+  child.unref();
+`;
+
+async function proveAdoptedChild(root: string) {
+  const cwd = join(root, "reap-control");
+  await mkdir(cwd, { mode: 0o700 });
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    // Joining the launcher leaves its detached, gated child for PID 1 to adopt.
+    const { stdout } = await run(
+      process.execPath,
+      ["--input-type=module", "--eval", reapControlLauncher, reapControlChild],
+      { cwd, env: {}, signal, killSignal: "SIGKILL", maxBuffer: 1_024 },
+    );
+    assert.match(stdout, /^[1-9]\d{0,8}$/);
+    const pid = Number(stdout);
+    assert.ok(pid > 1 && pid !== process.pid && pid !== process.ppid);
+    const path = `/proc/${pid}`;
+    const status = await readFile(`${path}/status`, "utf8");
+    assert.equal(procParent(status, pid), 1);
+    assert.match(status, /^State:[ \t]+[RSD][ \t]+/m);
+
+    // Only release the owned child through its private file gate, never by PID.
+    await writeFile(join(cwd, "release"), "", { flag: "wx", mode: 0o600 });
+    while (true) {
+      signal.throwIfAborted();
+      try {
+        await lstat(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        break;
+      }
+      await delay(25, undefined, { signal });
+    }
+    assert.equal(await readFile(join(cwd, "exiting"), "utf8"), "exiting");
+    signal.throwIfAborted();
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 }
 
 async function runProbe(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
@@ -656,6 +738,10 @@ async function inNamespace(controller: string) {
   const parent = procParent(await readFile("/proc/self/status", "utf8"), process.pid);
   assert.equal(parent, process.ppid);
   const owner = await verifyAncestor("/proc", parent, controller);
+  const init = await lstat(namespaceInit);
+  assert.ok(
+    init.isFile() && init.uid === 0 && (init.mode & 0o6022) === 0 && (init.mode & 0o100) !== 0,
+  );
   await proveOnlyLoopback();
   const command = (bin: string, args: string[]) =>
     run(bin, args, { timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 32_768 });
@@ -733,7 +819,7 @@ async function main() {
     assert.ok(mode === "probe" && namespaceParent && root);
     stage = "namespace";
     const status = await readFile("/proc/self/status", "utf8");
-    const owner = await verifyProbeAncestor(controller, namespaceParent, status);
+    const owner = await verifyProbeAncestor(controller, namespaceParent);
     closeSync(outerProcFd);
     assert.equal(process.getuid?.(), owner.uid);
     assert.equal(process.geteuid?.(), owner.uid);
@@ -745,6 +831,8 @@ async function main() {
     const stat = await lstat(root);
     assert.ok(stat.isDirectory() && stat.uid === owner.uid && (stat.mode & 0o7777) === 0o700);
     await assertOperatedOrigin(root);
+    stage = "reap-control";
+    await proveAdoptedChild(root);
     const stop = new AbortController();
     const abort = () => stop.abort();
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(140_000)]);
