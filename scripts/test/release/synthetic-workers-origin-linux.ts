@@ -33,7 +33,7 @@ const stages = [
 ] as const;
 let stage: (typeof stages)[number] = "controller";
 const captureRefusal =
-  /Synthetic capture case capture-(?:success|ambiguous|occupied|wrong|unsaved): (?:invalid-request|requests-[0-9])/;
+  /Synthetic capture case capture-(?:success|ambiguous|occupied|wrong|unsaved): (?:invalid-request|requests-[0-9])|Synthetic capture assertion at line [1-9][0-9]{0,4}/;
 let control: string | undefined;
 
 function childControl(error: unknown, field: "stdout" | "stderr") {
@@ -144,7 +144,14 @@ async function proveCapture(tls: FixtureTLS, owner: { uid: number; gid: number }
       },
     },
   ).catch((error: unknown) => {
-    control = captureRefusal.exec(childControl(error, "stdout") ?? "")?.[0];
+    const output = childControl(error, "stdout") ?? "";
+    const line =
+      /at exerciseOwnedCleanupCapture \(file:\/\/[^\n]*selection-cleanup-intent-readback\.test\.ts:([1-9][0-9]{0,4}):[0-9]+\)/.exec(
+        output,
+      )?.[1];
+    control =
+      captureRefusal.exec(output)?.[0] ??
+      (line ? `Synthetic capture assertion at line ${line}` : undefined);
     throw new Error("Synthetic capture did not complete");
   });
   assert.match(capture.stdout, new RegExp(`^ok 1 - ${captureTest}$`, "m"));
@@ -245,7 +252,7 @@ async function proveInNamespace(controller: string) {
     await rm(tls.directory, { recursive: true, force: true });
   }
   process.stdout.write(
-    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, ownedStaleCaptureControls: 5 })}\n`,
+    `${JSON.stringify({ schemaVersion: 1, outcome: "pass", componentOnly: true, distinctNetworkAndMountNamespaces: true, loopbackOnly: true, defaultHttpsPort: true, fixtureHostnameAndTlsVerified: true, untrustedCaRefusedBeforeHttp: true, requests: 1, ownedStaleCaptureControls: 5, ownedCleanupCaptureControls: 12, exactOriginalArchiveProjectionVerified: true })}\n`,
   );
 }
 
@@ -262,7 +269,10 @@ async function main() {
   assert.equal(process.argv.length, 2);
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.GITHUB_REPOSITORY, "scottdraper8/fortipi");
-  assert.equal(process.env.GITHUB_REF, "refs/heads/ci/fortipi-origin-proof-owned-stale");
+  assert.equal(
+    process.env.GITHUB_REF,
+    "refs/heads/ci/fortipi-origin-proof-owned-revocation-archive-rev5",
+  );
   assert.equal(process.env.GITHUB_JOB, "synthetic-origin");
   assert.equal(`${await realpath(process.cwd())}/`, repo);
   for (const key of [
@@ -302,6 +312,8 @@ async function main() {
   assert.equal(value.outcome, "pass");
   assert.equal(value.requests, 1);
   assert.equal(value.ownedStaleCaptureControls, 5);
+  assert.equal(value.ownedCleanupCaptureControls, 12);
+  assert.equal(value.exactOriginalArchiveProjectionVerified, true);
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
