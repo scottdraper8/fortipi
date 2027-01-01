@@ -348,6 +348,7 @@ async function readReviewedPlatformArchive(
       manifestSha256: source.manifestSha256,
       platform: source.platform,
     },
+    integrity: source.integrity,
     manifest,
     records,
   };
@@ -421,8 +422,7 @@ function platformPeerDeclarations(
   return Object.fromEntries(peers);
 }
 
-/** Verified declared ranges and optionality, not resolved peers. Missing bytes are rejected. */
-export async function readRegistryLinuxCliPlatformPeers(
+async function readReviewedLinuxCliPlatformArchive(
   closure: RuntimeClosure,
   sourceName: string,
   contextKey: string,
@@ -430,15 +430,54 @@ export async function readRegistryLinuxCliPlatformPeers(
 ) {
   assertTrustedRuntimeClosure(closure);
   assertRegistryLinuxCliPlatformContext(closure, sourceName, contextKey);
-  const { identity, manifest } = await readReviewedPlatformArchive(
+  const { identity, integrity, manifest, records } = await readReviewedPlatformArchive(
     closure,
     sourceName,
     contextKey,
     bytes,
   );
-  const result = { ...identity, peerDependencies: platformPeerDeclarations(manifest) } as const;
-  freeze(result);
-  return result;
+  return {
+    facts: { ...identity, peerDependencies: platformPeerDeclarations(manifest) } as const,
+    integrity,
+    records,
+  };
+}
+
+/** Verified declared ranges and optionality, not resolved peers. Missing bytes are rejected. */
+export async function readRegistryLinuxCliPlatformPeers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  const { facts } = await readReviewedLinuxCliPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  freeze(facts);
+  return facts;
+}
+
+/** Original archive file records and declared peers, not installed bytes or modes. */
+export async function readRegistryLinuxCliPlatformMembers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  const { facts, integrity, records } = await readReviewedLinuxCliPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  const platform: Readonly<typeof facts.platform> = structuredClone(facts.platform);
+  const files: readonly Readonly<RuntimeFileRecord>[] = records;
+  const inventory = { ...facts, integrity, platform, files } as const;
+  freeze(inventory);
+  return inventory;
 }
 
 async function applyReviewedPatch(
