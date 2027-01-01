@@ -336,8 +336,12 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
 
   await t.test("repeated addresses share one archive admission but retain exact rows", async () => {
     const { discovery, offline, cacheReads, cachedBacking } = fixture();
-    await withRegistryNpmTree(input, discovery, offline, async (tree) => {
+    const callerInput = { ...input, roots: { ...input.roots } };
+    await withRegistryNpmTree(callerInput, discovery, offline, async (tree) => {
       assert.equal(cacheReads(), 1);
+      callerInput.roots["fixture-root"] = "2.0.0";
+      assert.deepEqual(tree.roots, input.roots);
+      assert.ok(Object.isFrozen(tree.roots));
       assert.deepEqual(tree.addresses, [
         { kind: "external", path: rootPath, archive: fact },
         { kind: "external", path: repeatedPath, archive: fact },
@@ -639,7 +643,11 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
       | "replace-project"
       | "changed-stage"
       | "symlink-stage";
-    function ports(fault?: Fault, probeScopes = false) {
+    function ports(
+      fault?: Fault,
+      probeScopes = false,
+      expectedRoots: RegistryNpmInspection["roots"] = input.roots,
+    ) {
       const observations: {
         archives: string[];
         seeds: number;
@@ -682,7 +690,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
           const manifest = await observe(join(cwd, "package.json"));
           assert.deepEqual(JSON.parse(manifest.toString("utf8")), {
             private: true,
-            dependencies: { [root.name]: root.version },
+            dependencies: expectedRoots,
           });
           await absent(join(cwd, "node_modules"));
           if (fault === "replace-project") {
@@ -943,6 +951,35 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
         assert.deepEqual(await readdir(scratchParent), []);
       },
     );
+
+    await t.test("hoisting does not turn a transitive lock row into an admitted root", async () => {
+      async function inspect(roots: RegistryNpmInspection["roots"]) {
+        const { discovery, offline, observations } = ports(undefined, false, roots);
+        const inspection = await withRegistryNpmTree(
+          { ...input, roots },
+          discovery,
+          offline,
+          async (tree) => {
+            assert.deepEqual(tree.roots, roots);
+            assert.ok(Object.isFrozen(tree.roots));
+            assert.equal(
+              tree.lockSha256,
+              createHash("sha256").update(observations.lock).digest("hex"),
+            );
+            return tree;
+          },
+        );
+        assert.deepEqual(await readdir(scratchParent), []);
+        return inspection;
+      }
+      const single = await inspect(input.roots);
+      const explicit = await inspect({ ...input.roots, [leaf.name]: leaf.version });
+      assert.deepEqual(single.addresses, explicit.addresses);
+      assert.ok(single.addresses.some(({ path }) => path === `node_modules/${leaf.name}`));
+      assert.notEqual(single.lockSha256, explicit.lockSha256);
+      assert.equal(Object.hasOwn(single.roots, leaf.name), false);
+      assert.equal(explicit.roots[leaf.name], leaf.version);
+    });
 
     for (const [fault, message, locator] of [
       ["empty", "npm_cache_read_failed", owner.locator],

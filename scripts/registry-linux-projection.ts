@@ -40,6 +40,12 @@ const maxEdges = 32_768;
 const maxContextLength = 4096;
 const sharpBinding = "@img/sharp-linux-x64";
 const sharpLibvips = "@img/sharp-libvips-linux-x64";
+const cliPlatformNames = [
+  "@esbuild/linux-x64",
+  "@cloudflare/workerd-linux-64",
+  sharpBinding,
+  sharpLibvips,
+];
 
 type ArchiveIdentity = Readonly<
   Pick<
@@ -282,4 +288,40 @@ export function projectRegistryLinuxSelection(
       .filter((key) => getNode(key).archive.name === "sharp")
       .map((key) => sharpAnchors(key, getNode, retained)),
   };
+}
+
+/** Checks membership in the exact CLI platform slice, without authenticating the source. */
+export function assertRegistryLinuxCliPlatformContext(
+  source: SelectionSource,
+  sourceName: string,
+  contextKey: string,
+): void {
+  assert.equal(sourceName, "fortipi-cli", "Expected the registry Linux CLI source owner");
+  const selection = projectRegistryLinuxSelection(source, sourceName);
+  const platforms = new Map(source.archives.map(({ id, platform }) => [id, platform]));
+  const remaining = new Set(cliPlatformNames);
+  const selected = new Map<string, string>();
+  for (const [key, { id, name }] of Object.entries(selection.retainedContexts)) {
+    const platform = platforms.get(id);
+    if (!platform) continue;
+    assert.ok(
+      remaining.delete(name) &&
+        platform.os.includes(profile.os) &&
+        platform.cpu.includes(profile.cpu),
+      `Unexpected retained CLI platform context: ${key}`,
+    );
+    selected.set(name, key);
+  }
+  assert.equal(remaining.size, 0, "Missing retained CLI platform contexts");
+  const [sharp] = selection.sharp;
+  assert.ok(
+    selection.sharp.length === 1 &&
+      sharp?.binding === selected.get(sharpBinding) &&
+      sharp?.libvips === selected.get(sharpLibvips),
+    "Expected exact retained CLI Sharp platform anchors",
+  );
+  assert.ok(
+    [...selected.values()].includes(contextKey),
+    "Expected a retained Linux CLI platform archive context",
+  );
 }

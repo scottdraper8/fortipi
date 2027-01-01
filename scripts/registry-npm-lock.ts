@@ -55,6 +55,8 @@ export type RegistryNpmAddress =
 export interface RegistryNpmInspection {
   readonly directory: string;
   readonly lockSha256: string;
+  /** Exact dependencies of the admitted lock's root row, independent of hoisting. */
+  readonly roots: Readonly<Record<string, string>>;
   readonly addresses: readonly RegistryNpmAddress[];
   // Only admitted external addresses are readable. A bundle belongs to its recorded owner.
   readArchive(externalAddress: string): Promise<Uint8Array>;
@@ -258,6 +260,7 @@ function reviewedSelection(lock: Buffer, reviewed: ReturnType<typeof review>) {
   return {
     external,
     archives: [...new Set(external.values())].map(cacheIdentity),
+    roots: Object.freeze({ ...dependencies }) as Readonly<Record<string, string>>,
     addresses: Object.freeze(addresses),
   };
 }
@@ -556,6 +559,7 @@ async function inspectTree<T>(
       Object.freeze({
         directory: project.path,
         lockSha256: createHash("sha256").update(lock).digest("hex"),
+        roots: selection.roots,
         addresses: selection.addresses,
         readArchive,
       }),

@@ -21,7 +21,10 @@ import { parseAllDocuments } from "yaml";
 import { archive } from "../tools/unstale/review-supply-chain.ts";
 import { type DependencyPatch, dependencyPatches } from "./dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
-import { projectRegistryLinuxSelection } from "./registry-linux-projection.ts";
+import {
+  assertRegistryLinuxCliPlatformContext,
+  projectRegistryLinuxSelection,
+} from "./registry-linux-projection.ts";
 
 /** Source data, not authorization to read an unverified candidate archive. */
 export interface RuntimeFileRecord {
@@ -273,10 +276,9 @@ async function reviewedFiles(raw: Buffer): Promise<{
 }
 
 function reviewedManifest(
-  { bytes }: Awaited<ReturnType<typeof reviewedFiles>>,
+  manifestBytes: Buffer | undefined,
   fact: Pick<RuntimeArchiveSource, "name" | "version" | "manifestSha256">,
 ) {
-  const manifestBytes = bytes.get("package.json");
   assert.ok(manifestBytes);
   assert.equal(hash(manifestBytes), fact.manifestSha256);
   const manifest = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
@@ -291,21 +293,13 @@ function nativeFilePaths(files: readonly RuntimeFileRecord[]) {
     .map(({ path }) => path);
 }
 
-/** A selected glibc archive inventory, not installed bytes or host admission. */
-export async function readRegistryLinuxSharpMembers(
+// Both callers must authenticate the closure and check the full context before parsing.
+async function readReviewedPlatformArchive(
   closure: RuntimeClosure,
   sourceName: string,
   contextKey: string,
   bytes: Uint8Array,
 ) {
-  assertTrustedRuntimeClosure(closure);
-  const selection = projectRegistryLinuxSelection(closure, sourceName);
-  assert.ok(
-    selection.sharp.some(
-      ({ binding, libvips }) => contextKey === binding || contextKey === libvips,
-    ),
-    "Expected a retained Linux Sharp archive context",
-  );
   const context = closure.contexts.find(({ key }) => key === contextKey);
   assert.ok(context, "Unknown reviewed runtime platform context");
   const source = closure.archives.find(({ id }) => id === context.archiveId);
@@ -324,10 +318,15 @@ export async function readRegistryLinuxSharpMembers(
     source.integrity,
     "Reviewed platform archive SRI changed",
   );
-  const files = await reviewedFiles(raw);
-  const manifest = reviewedManifest(files, source);
+  const { records, bytes: files } = await reviewedFiles(raw);
+  const manifestBytes = files.get("package.json");
+  assert.ok(
+    manifestBytes && manifestBytes.length <= 1024 * 1024,
+    "Invalid platform manifest length",
+  );
+  const manifest = reviewedManifest(manifestBytes, source);
   for (const axis of ["os", "cpu", "libc"] as const) {
-    const declared = manifest[axis] ?? [];
+    const declared = Object.hasOwn(manifest, axis) ? manifest[axis] : [];
     assert.ok(Array.isArray(declared) && declared.every((item) => typeof item === "string"));
     assert.deepEqual(
       [...declared].sort(),
@@ -335,23 +334,109 @@ export async function readRegistryLinuxSharpMembers(
       "Reviewed platform selectors changed",
     );
   }
-  const nativeFiles = nativeFilePaths(files.records);
-  assert.ok(nativeFiles.length > 0, "Reviewed platform archive has no native members");
-  const inventory = {
-    sourceCommit: closure.sourceCommit,
-    lockSha256: closure.inputs.lockSha256,
-    reviewSha256: closure.inputs.reviewSha256,
-    sourceName,
-    context: contextKey,
-    archiveId: source.id,
-    archiveSha256: source.archiveSha256,
-    manifestSha256: source.manifestSha256,
-    platform: source.platform,
-    files: files.records,
-    nativeFiles,
+  return {
+    identity: {
+      sourceCommit: closure.sourceCommit,
+      lockSha256: closure.inputs.lockSha256,
+      reviewSha256: closure.inputs.reviewSha256,
+      sourceName,
+      context: contextKey,
+      archiveId: source.id,
+      archiveSha256: source.archiveSha256,
+      manifestSha256: source.manifestSha256,
+      platform: source.platform,
+    },
+    manifest,
+    records,
   };
+}
+
+/** A selected glibc archive inventory, not installed bytes or host admission. */
+export async function readRegistryLinuxSharpMembers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  assertTrustedRuntimeClosure(closure);
+  const selection = projectRegistryLinuxSelection(closure, sourceName);
+  assert.ok(
+    selection.sharp.some(
+      ({ binding, libvips }) => contextKey === binding || contextKey === libvips,
+    ),
+    "Expected a retained Linux Sharp archive context",
+  );
+  const { identity, records } = await readReviewedPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  const nativeFiles = nativeFilePaths(records);
+  assert.ok(nativeFiles.length > 0, "Reviewed platform archive has no native members");
+  const inventory = { ...identity, files: records, nativeFiles };
   freeze(inventory);
   return inventory;
+}
+
+function platformPeerRecord(value: unknown): Record<string, unknown> {
+  assert.ok(
+    value && typeof value === "object" && !Array.isArray(value),
+    "Invalid platform peer map",
+  );
+  return value as Record<string, unknown>;
+}
+
+function platformPeerDeclarations(
+  manifest: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, Readonly<{ range: string; optional: boolean }>>> {
+  function rows(field: "peerDependencies" | "peerDependenciesMeta") {
+    if (!Object.hasOwn(manifest, field)) return [];
+    const entries = Object.entries(platformPeerRecord(manifest[field]));
+    assert.ok(entries.length <= 512, "Platform peer map bound exceeded");
+    return entries;
+  }
+  const peers = new Map<string, { range: string; optional: boolean }>();
+  for (const [name, range] of rows("peerDependencies")) {
+    assert.ok(
+      name.length <= 214 &&
+        /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name) &&
+        typeof range === "string" &&
+        range.length <= 4096 &&
+        range.trim().length > 0,
+      "Invalid platform peer declaration",
+    );
+    peers.set(name, { range, optional: false });
+  }
+  for (const [name, value] of rows("peerDependenciesMeta")) {
+    const peer = peers.get(name);
+    assert.ok(peer, "Platform peer metadata lacks a declaration");
+    const meta = platformPeerRecord(value);
+    if (!Object.hasOwn(meta, "optional")) continue;
+    assert.equal(typeof meta.optional, "boolean", "Invalid platform peer optionality");
+    peer.optional = meta.optional === true;
+  }
+  return Object.fromEntries(peers);
+}
+
+/** Verified declared ranges and optionality, not resolved peers. Missing bytes are rejected. */
+export async function readRegistryLinuxCliPlatformPeers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  assertTrustedRuntimeClosure(closure);
+  assertRegistryLinuxCliPlatformContext(closure, sourceName, contextKey);
+  const { identity, manifest } = await readReviewedPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  const result = { ...identity, peerDependencies: platformPeerDeclarations(manifest) } as const;
+  freeze(result);
+  return result;
 }
 
 async function applyReviewedPatch(
@@ -515,7 +600,7 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     const files = await reviewedFiles(raw).catch((cause: unknown) => {
       throw new Error(`Runtime source archive rejected: ${id}`, { cause });
     });
-    const manifest = reviewedManifest(files, fact);
+    const manifest = reviewedManifest(files.bytes.get("package.json"), fact);
     const patch = patches[id] ?? null;
     if (patch) await applyReviewedPatch(patch, root, files);
     const nativeFiles = nativeFilePaths(files.records);
