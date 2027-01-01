@@ -1426,7 +1426,12 @@ export class SelectionJournal {
     const { mintSha256, custodySha256 } = row;
     await this.save();
     this.issued.set(name, issued);
-    if (issued.role === "executor" || fileSelectionWriters.get(this)?.originalCases) {
+    const writer = fileSelectionWriters.get(this);
+    if (
+      issued.role === "executor" ||
+      writer?.originalCases ||
+      (writer && name === "writer" && issued.role === "client")
+    ) {
       let mints = originalSelectionMints.get(this);
       if (!mints) {
         mints = new Map();
@@ -2847,6 +2852,7 @@ type OriginalSelectionCases = {
   context: Exclude<SelectionDispatchContext, "historical">;
   logical: string;
   lineageSha256: string;
+  genesis?: Readonly<SelectionWorkspaceLedger["revisions"][number]>;
   // Canonical JSON in original case order; no live SDK or transcript objects.
   witnesses: string[];
 };
@@ -4053,7 +4059,10 @@ export async function readFileSelectionOriginalSettlement(journal: SelectionJour
     const writerCapture = writer?.writerSettlement;
     const stale = writer?.staleRevocation;
     const retainedRevocations = writer?.retainedCleanupRevocations;
-    assert.ok(writer && native && writerCapture && stale && retainedRevocations);
+    const originalCases = writer?.originalCases;
+    assert.ok(
+      writer && native && writerCapture && stale && retainedRevocations && originalCases?.genesis,
+    );
     const { intent, checkMemory } = observeFileSelectionCleanupIntent(journal);
     assert.ok(native.intent === intent && writerCapture.intent === intent);
     const revocations = await readFileSelectionRevocationArchiveMembers(journal);
@@ -4064,6 +4073,7 @@ export async function readFileSelectionOriginalSettlement(journal: SelectionJour
     assert.equal(writer.writerSettlement, writerCapture);
     assert.equal(writer.staleRevocation, stale);
     assert.equal(writer.retainedCleanupRevocations, retainedRevocations);
+    assert.equal(writer.originalCases, originalCases);
     assert.equal(revocations.ownershipSha256, selection.ownershipSha256);
     assert.equal(revocations.intentSha256, selection.intentSha256);
     assert.deepEqual(revocations.lineage, selection.lineage);
@@ -4075,6 +4085,7 @@ export async function readFileSelectionOriginalSettlement(journal: SelectionJour
       assert.ok(originalSelectionExecutorMint(journal, selectionPeerRole(body, index).name));
 
     const writerFacts = writerCapture.observations;
+    assert.deepEqual(writerFacts.retention.revisions[0], originalCases.genesis);
     const nativeRows = native.observations.peers.flatMap(({ drain }) => drain.executions);
     const committed = new Map<string, JobCommitted>();
     for (const row of nativeRows) {
@@ -5171,7 +5182,7 @@ export async function operateSelection(input: {
     assert.equal(initialManifest.revision, binding.revision);
     assert.equal(initialManifest.manifestHash, binding.manifestHash);
     await assertFreshSelectionWorkspace(binding, initialManifest.manifest);
-    retainedRevisions.push({
+    const genesis = Object.freeze({
       version: 1,
       label: "create",
       revision: binding.revision,
@@ -5181,7 +5192,8 @@ export async function operateSelection(input: {
       commitId: null,
       commitDigest: null,
       receiptSha256: null,
-    });
+    } satisfies SelectionWorkspaceLedger["revisions"][number]);
+    retainedRevisions.push(genesis);
     await setSetupStage("create-conversations");
     for (const name of selectionCases) {
       const conversation = await createConversationWithRetry(
@@ -5269,7 +5281,14 @@ export async function operateSelection(input: {
     await setSetupStage("exercise-routing");
     const dispatchContext = recovery ? "recovery" : staged ? "staged" : "historical";
     if (!resumedCustody && dispatchContext !== "historical")
-      beginOriginalSelectionCases(journal, roles, dispatchContext, issuance.deployment, logical);
+      beginOriginalSelectionCases(
+        journal,
+        roles,
+        dispatchContext,
+        issuance.deployment,
+        logical,
+        genesis,
+      );
     async function perform(name: SelectionCase, configuration: Configuration) {
       const proof = await runCase({
         journal,
@@ -7983,6 +8002,7 @@ function beginOriginalSelectionCases(
   context: OriginalSelectionCases["context"],
   deployment: DeploymentIdentity,
   logical: string,
+  genesis?: OriginalSelectionCases["genesis"],
 ) {
   const writer = fileSelectionWriters.get(journal);
   if (
@@ -8009,6 +8029,7 @@ function beginOriginalSelectionCases(
       context,
       logical,
       lineageSha256: selectionCaseLineageSha256(journal.ownership),
+      ...(genesis ? { genesis: Object.freeze({ ...genesis }) } : {}),
       witnesses: [],
     };
   } catch {
