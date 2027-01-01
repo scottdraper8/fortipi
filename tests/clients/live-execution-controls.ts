@@ -27,6 +27,7 @@ import {
 } from "../../scripts/verify-release-gates.ts";
 import type { Installed } from "../distribution/install.ts";
 import type { ScenarioEvidence } from "./evidence.ts";
+import { type NativeFixtureTrust, selectionNativeChildEnvironment } from "./fixture-tls.ts";
 import { deviceCanonicalBytes, deviceEventPrefix, deviceReadRequests } from "./live-device.ts";
 import { runOrdinaryTools } from "./live-ordinary-tools.ts";
 import type { RecoveryWorkspaceCanary } from "./platform-recovery.ts";
@@ -90,6 +91,7 @@ export async function openSelectionNativePeer(
     workspace: RecoveryWorkspaceCanary;
   },
   retainClose?: (peer: object, close: NativeSelectionClose) => void,
+  fixtureTrust?: NativeFixtureTrust,
 ) {
   assert.equal(process.platform, "linux");
   const { installed, roles, role } = input;
@@ -151,11 +153,11 @@ export async function openSelectionNativePeer(
     policy: { version: 1, trustedHost: false, requireConfinement: false, rules: [] },
     limits: {},
   };
-  const environment = {
-    PATH: process.env.PATH,
-    LANG: "C.UTF-8",
-    XDG_STATE_HOME: resolve(directory, "xdg-state"),
-  };
+  const environment = selectionNativeChildEnvironment(directory, launch.origin);
+  const childEnvironment = () =>
+    fixtureTrust === undefined
+      ? environment
+      : selectionNativeChildEnvironment(directory, launch.origin, fixtureTrust);
   let daemon: ReturnType<typeof spawn> | undefined, exit: Promise<number | null> | undefined;
   let teardown: Promise<unknown> | undefined;
   let legacyTeardownClaimed = false;
@@ -164,7 +166,7 @@ export async function openSelectionNativePeer(
   async function command(args: string[]) {
     const child = spawn(process.execPath, [bin!, ...args, "--profile", profilePath], {
       cwd: directory,
-      env: environment,
+      env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "",
@@ -341,7 +343,7 @@ export async function openSelectionNativePeer(
     await command(["policy", "--trusted-host", "--accept-daemon-user-files-and-network"]);
     daemon = spawn(process.execPath, [bin, "start", "--profile", profilePath], {
       cwd: directory,
-      env: environment,
+      env: childEnvironment(),
       stdio: "ignore",
     });
     exit = new Promise((accept, reject) => {
