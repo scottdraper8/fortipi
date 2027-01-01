@@ -326,18 +326,29 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       },
       async runOfflineCi() {},
     };
-    return { discovery, offline, cacheReads: () => cacheReads };
+    return {
+      discovery,
+      offline,
+      cacheReads: () => cacheReads,
+      cachedBacking: () => cached?.buffer,
+    };
   }
 
   await t.test("repeated addresses share one archive admission but retain exact rows", async () => {
-    const { discovery, offline, cacheReads } = fixture();
+    const { discovery, offline, cacheReads, cachedBacking } = fixture();
     await withRegistryNpmTree(input, discovery, offline, async (tree) => {
       assert.equal(cacheReads(), 1);
       assert.deepEqual(tree.addresses, [
         { kind: "external", path: rootPath, archive: fact },
         { kind: "external", path: repeatedPath, archive: fact },
       ]);
-      assert.deepEqual(Buffer.from(await tree.readArchive(repeatedPath)), bytes);
+      const retained = await tree.readArchive(repeatedPath);
+      assert.deepEqual(Buffer.from(retained), bytes);
+      assert.equal(retained.byteOffset, 0);
+      assert.equal(retained.buffer.byteLength, bytes.byteLength);
+      assert.notEqual(retained.buffer, cachedBacking());
+      retained.fill(0);
+      assert.deepEqual(Buffer.from(await tree.readArchive(rootPath)), bytes);
     });
     assert.deepEqual(await readdir(scratchParent), []);
   });
@@ -380,12 +391,32 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
   );
 
   await t.test(
-    "an outstanding read remains scoped until drained despite callback failure",
+    "no cache port can start after the callback closes during initial pin checks",
+    async () => {
+      const { discovery, offline, cacheReads } = fixture();
+      let pending: Promise<Uint8Array> | undefined;
+      await assert.rejects(
+        withRegistryNpmTree(input, discovery, offline, async (tree) => {
+          pending = tree.readArchive(rootPath);
+          return "not admitted";
+        }),
+        { message: "npm_inspection_closed" },
+      );
+      assert.ok(pending);
+      await assert.rejects(pending, { message: "npm_inspection_closed" });
+      assert.equal(cacheReads(), 1);
+      assert.deepEqual(await readdir(scratchParent), []);
+    },
+  );
+
+  await t.test(
+    "an outstanding read is drained but cannot deliver after callback failure",
     async () => {
       const { discovery, offline } = fixture();
       const openedRead = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
       const callbackExited = Promise.withResolvers<RegistryNpmInspection>();
+      let lateRead: Promise<Uint8Array> | undefined;
       const readCachedArchive = offline.readCachedArchive;
       let reified = false;
       offline.runOfflineCi = async () => {
@@ -401,6 +432,7 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       const run = withRegistryNpmTree(input, discovery, offline, async (tree) => {
         try {
           const pending = tree.readArchive(rootPath);
+          lateRead = pending;
           assert.throws(() => tree.readArchive(repeatedPath), {
             message: "npm_inspection_archive_unavailable",
           });
@@ -426,6 +458,8 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
         releaseRead.resolve();
         await result;
       }
+      assert.ok(lateRead);
+      await assert.rejects(lateRead, { message: "npm_inspection_closed" });
       assert.deepEqual(await readdir(scratchParent), []);
     },
   );

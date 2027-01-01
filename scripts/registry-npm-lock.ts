@@ -470,16 +470,20 @@ async function verifiedCacheArchive(
   cache: PrivateDirectory,
   archive: CacheArchive,
   offline: NpmOfflineReifyScope,
+  checkScope?: () => void,
 ) {
   await cache.check();
+  checkScope?.();
   const stored = await confined(
     () => offline.readCachedArchive(cache.path, cacheIdentity(archive), maxArchiveBytes),
     "npm_cache_read_failed",
   );
+  checkScope?.();
   assertArchiveByteBound(stored, "cache");
-  const bytes = Buffer.from(stored);
+  const bytes = new Uint8Array(stored);
   verifyArchiveDigests(bytes, archive, "cache");
   await cache.check();
+  checkScope?.();
   return bytes;
 }
 
@@ -522,16 +526,18 @@ async function inspectTree<T>(
   let inspectionOpen = true;
   let failed = false;
   let reading: Promise<Uint8Array> | undefined;
+  const checkOpen = () => requireFact(inspectionOpen, "npm_inspection_closed");
   const readArchive = (externalAddress: string) => {
-    requireFact(inspectionOpen, "npm_inspection_closed");
+    checkOpen();
     requireFact(!failed && !reading, "npm_inspection_archive_unavailable");
     const archive = selection.external.get(externalAddress);
     requireFact(archive, "npm_inspection_address_unreviewed");
     const pending = (async () => {
       try {
         await checkInputs();
-        const bytes = await verifiedCacheArchive(cache, archive, offline);
+        const bytes = await verifiedCacheArchive(cache, archive, offline, checkOpen);
         await checkInputs();
+        checkOpen();
         return bytes;
       } catch (error) {
         failed = true;
