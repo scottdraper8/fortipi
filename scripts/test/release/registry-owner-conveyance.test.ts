@@ -146,6 +146,7 @@ function fixture({
   nestedEdge,
   contradictNested = false,
   patched = false,
+  manifestPatch,
   shadowed,
 }: {
   sdk?: { owner?: string; address?: string; context?: string; digest?: string; local?: string };
@@ -153,18 +154,47 @@ function fixture({
   nestedEdge?: "required" | "optional";
   contradictNested?: boolean;
   patched?: boolean;
+  manifestPatch?: "reviewed" | "wrong-origin" | "wrong-emitted";
   shadowed?: "other-owner" | "external-subtree";
 } = {}) {
   const transitive = placement === "transitive";
   const bridge = archive("bridge", "1.0.0", [], { dependencies: { "z-widget": "1.0.0" } });
+  const helperFields = {
+    bin: "./run.js",
+    ...(transitive ? { dependencies: { bridge: "1.0.0" } } : {}),
+  };
+  const helperFiles = [file("run.js", patched ? "patched helper" : "upstream helper")];
+  const rawHelper = archive("helper", "1.0.0", helperFiles, helperFields);
+  const emitted = manifestPatch
+    ? archive("helper", "1.0.0", helperFiles, {
+        ...helperFields,
+        description: "transformed manifest",
+      })
+    : rawHelper;
+  const reviewedPatch = manifestPatch
+    ? {
+        ...fixturePatch,
+        sha256: hash("synthetic manifest-only patch"),
+        files: {
+          "package.json": {
+            originalSha256:
+              manifestPatch === "wrong-origin"
+                ? hash("different raw manifest")
+                : rawHelper.manifestSha256,
+            patchedSha256:
+              manifestPatch === "wrong-emitted"
+                ? hash("different emitted manifest")
+                : emitted.manifestSha256,
+          },
+        },
+      }
+    : patched
+      ? structuredClone(fixturePatch)
+      : null;
   const helper = {
-    ...archive(
-      "helper",
-      "1.0.0",
-      [file("run.js", patched ? "patched helper" : "upstream helper")],
-      { bin: "./run.js", ...(transitive ? { dependencies: { bridge: "1.0.0" } } : {}) },
-    ),
-    patch: patched ? structuredClone(fixturePatch) : null,
+    ...emitted,
+    manifestSha256: rawHelper.manifestSha256,
+    patch: reviewedPatch,
   };
   const widget = archive("z-widget", "1.0.0", [file("Z-entry.js", "widget fixture", 0o711)]);
   const externalA = native("native-a");
@@ -211,7 +241,7 @@ function fixture({
       rootLicenseSha256: hash("root license"),
       embeddedFreezeSha256: hash("freeze"),
       packageManifests: {},
-      patches: patched ? { [helper.id]: fixturePatch.sha256 } : {},
+      patches: reviewedPatch ? { [helper.id]: reviewedPatch.sha256 } : {},
     },
     owners: names.map((sourceName) => ({
       sourceName,
@@ -278,9 +308,9 @@ function fixture({
   const helperBundle = component(helper, [{ path: "node_modules/helper", context: helper.id }], {
     "run.js": 0o755,
   });
-  if (patched) {
-    helperBundle.patch = structuredClone(fixturePatch);
-    helperBundle.changeStatus = patchedStatus;
+  if (reviewedPatch) {
+    helperBundle.patch = structuredClone(reviewedPatch);
+    helperBundle.changeStatus = `Modified by FortiPi: Fixture transformation; patches/helper.patch; SHA256 ${reviewedPatch.sha256}; source ${reviewedPatch.source}`;
   }
   const widgetAddresses = [{ path: "node_modules/z-widget", context: widgetStable }];
   if (!hoisted && !shadowed)
@@ -652,6 +682,18 @@ test("matches archive identity, exact member bytes and candidate modes independe
   const member = f.cli.components[0]!.files[1]!;
   member.sha256 = bin.sha256;
   assert.throws(() => f.verify(), /Reviewed conveyance member differs/);
+});
+
+test("binds raw manifest identity and the exact reviewed emitted member independently", () => {
+  fixture({ manifestPatch: "reviewed" }).verify();
+  assert.throws(
+    () => fixture({ manifestPatch: "wrong-origin" }).verify(),
+    /Conveyed manifest patch origin differs/,
+  );
+  assert.throws(
+    () => fixture({ manifestPatch: "wrong-emitted" }).verify(),
+    /Conveyed manifest identity differs/,
+  );
 });
 
 test("binds patch records and producer change status independently for patched and unmodified archives", () => {

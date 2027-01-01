@@ -243,7 +243,18 @@ function compareOwner(
       packMembers.delete(filePath);
       files.push(file);
       if (local === "package.json") {
-        assert.equal(sha256, archive.manifestSha256, "Conveyed manifest identity differs");
+        const patch = archive.patch?.files[local];
+        if (patch)
+          assert.equal(
+            patch.originalSha256,
+            archive.manifestSha256,
+            "Conveyed manifest patch origin differs",
+          );
+        assert.equal(
+          sha256,
+          patch?.patchedSha256 ?? archive.manifestSha256,
+          "Conveyed manifest identity differs",
+        );
         manifests.add(address.path);
       }
       if (!runtimePathIsConveyable(filePath)) {
