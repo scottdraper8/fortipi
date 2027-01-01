@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import {
   emptySelectionScope,
   selectionExportScope,
 } from "../../../tests/clients/live-selection-tools.ts";
 import { deviceTargetIdentitySha256 } from "../../device-phase-artifacts.ts";
-import { createSelectionOwnership, selectionTarget } from "../../live-selection-evidence.ts";
-import {
-  encodeSelectionSettlementEnvelope,
-  type SelectionSettlementEnvelope,
-  type SelectionSettlementIdentity,
-  verifySelectionSettlementEnvelope,
+import type { SelectionCaseProof, SelectionJournal } from "../../live-selection-evidence.ts";
+import * as selectionEvidence from "../../live-selection-evidence.ts";
+import { childEnvironment } from "../../prepare-release.ts";
+import type {
+  SelectionSettlementEnvelope,
+  SelectionSettlementIdentity,
+  SelectionSettlementWriterMember,
 } from "../../selection-settlement-envelope.ts";
 import type { TargetDescriptor } from "../../target-descriptor.ts";
 import {
@@ -23,6 +26,7 @@ import {
 } from "../../verify-release-gates.ts";
 import { candidate, fact } from "./fixtures.ts";
 
+const { createSelectionOwnership, selectionTarget } = selectionEvidence;
 const caseOrder = [
   "preferred-a",
   "preferred-b",
@@ -49,7 +53,7 @@ function present<T>(value: T | undefined): T {
 
 // Synthetic index fixtures. No original capture, Writer receipt validation, native execution,
 // ciphertext authentication, or authenticated producer is exercised by these tests.
-async function fixture({
+async function settlementFixture({
   mode = "staged",
   staleIndex = 0,
   retainedReceiptIndices = [staleIndex],
@@ -387,6 +391,14 @@ async function fixture({
     identity: structuredClone(identity),
     files: [...members].map(([name, bytes]) => fact(name, bytes)),
   });
+  return { members, identity, envelope, workspaceId: body.workspaceId };
+}
+
+async function fixture(options?: Parameters<typeof settlementFixture>[0]) {
+  const { verifySelectionSettlementEnvelope } = await import(
+    "../../selection-settlement-envelope.ts"
+  );
+  const { members, identity, envelope } = await settlementFixture(options);
   const verify = (bytes = encode(envelope()), expected = identity, digest = sha256(bytes)) =>
     verifySelectionSettlementEnvelope(
       bytes,
@@ -411,6 +423,9 @@ for (const mode of ["staged", "recovery"] as const) {
 }
 
 test("encoding fixes synthetic member order and detaches the payload without granting authority", async () => {
+  const { encodeSelectionSettlementEnvelope, verifySelectionSettlementEnvelope } = await import(
+    "../../selection-settlement-envelope.ts"
+  );
   const { members, identity, envelope } = await fixture();
   const reversed = new Map([...members].reverse());
   const encoded = encodeSelectionSettlementEnvelope(identity, reversed);
@@ -431,6 +446,185 @@ test("encoding fixes synthetic member order and detaches the payload without gra
     () => encodeSelectionSettlementEnvelope(identity, reversed),
     /Member digest|Ownership|Invalid|Reservation/,
   );
+});
+
+type WriterStage = SelectionSettlementWriterMember["stages"][number];
+
+function writerStage(workspaceId: string, index: number): WriterStage {
+  const checkedAt = `2026-12-28T12:02:${index}0.000Z`;
+  const lease = {
+    ownerKind: "workspace-operation" as const,
+    operationId: `writer-operation-${index}`,
+    baseRevision: `base-${index}`,
+    credential: { credentialId: "fixture-writer", generation: 1, grantVersion: 1 },
+    workspaceId,
+    registrationId: "writer-registration",
+    executorId: workspaceId,
+    executorGeneration: 1,
+    leaseId: `writer-lease-${index}`,
+    leaseVersion: 1,
+    fence: String(index + 1),
+    expiresAt: Date.parse(checkedAt) + 1_000,
+  };
+  const receipt = {
+    workspaceId,
+    operationId: lease.operationId,
+    baseRevision: lease.baseRevision,
+    commitId: `writer-commit-${index}`,
+    commitDigest: sha256(`writer commit ${index}`),
+    revision: `writer-revision-${index}`,
+    manifestHash: sha256(`writer manifest ${index}`),
+    sourceFactId: `writer-fact-${index}`,
+    committedAt: Date.parse(checkedAt) - 1_000,
+    providerKind: "computer" as const,
+    storeRef: { stageId: `writer-stage-${index}` },
+  };
+  return {
+    release: {
+      checkedAt,
+      request: {
+        operationId: "releaseWorkspaceLease",
+        path: { workspaceId, leaseId: lease.leaseId },
+        query: {},
+        body: { requestId: `writer-release-${index}`, lease, reason: "completed" },
+      },
+      response: { leaseId: lease.leaseId, released: true },
+    },
+    readback: {
+      startedAt: `2026-12-28T12:04:${index}0.000Z`,
+      checkedAt: `2026-12-28T12:04:${index}1.000Z`,
+      request: {
+        operationId: "getCommitReceipt",
+        path: { workspaceId, commitId: receipt.commitId },
+        query: { commitDigest: receipt.commitDigest },
+      },
+      response: receipt,
+    },
+  };
+}
+
+const controlledPayload = "--controlled-settlement-payload";
+const payloadTest =
+  "adapter projects synthetic original observations and binds ordered full proofs";
+
+test(payloadTest, async (t) => {
+  if (!process.argv.includes(controlledPayload)) {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--experimental-test-module-mocks",
+        "--test-reporter=tap",
+        `--test-name-pattern=^${payloadTest}$`,
+        import.meta.filename,
+        controlledPayload,
+      ],
+      { env: childEnvironment(), timeout: 20_000, maxBuffer: 32_768 },
+    );
+    assert.ok(stdout.split("\n").includes(`ok 1 - ${payloadTest}`), stdout);
+    return;
+  }
+
+  type Original = Awaited<ReturnType<typeof selectionEvidence.readFileSelectionOriginalSettlement>>;
+  const { members, identity, envelope, workspaceId } = await settlementFixture();
+  const member = (path: string) => Uint8Array.from(present(members.get(path)));
+  const parseMember = <T>(path: string): T => JSON.parse(present(members.get(path)).toString());
+  const { mode, phaseA, phaseB, ownershipSha256, intentSha256, ...coordinates } = identity;
+  const lineage = { ...coordinates, deployment: phaseB };
+  const bindings = { lineage, ownershipSha256, intentSha256 };
+  const stages = [0, 1].map((index) => writerStage(present(workspaceId), index));
+  const portableWriter = { ...parseMember<Omit<Original["writer"], "stages">>(writerPath), stages };
+  members.set(writerPath, encode(portableWriter));
+  const revocations = [...members]
+    .filter(([name]) => name.startsWith("revocations/"))
+    .map(([name, bytes]) => ({ name, bytes: Uint8Array.from(bytes), sha256: sha256(bytes) }));
+  const original = {
+    phaseA,
+    selection: {
+      ...bindings,
+      context: mode,
+      logical: phaseB.deploymentId,
+      cases: caseOrder.map((name) => {
+        const path = witnessPath(name);
+        const bytes = member(path);
+        const { proofSha256 } = parseMember<{ proofSha256: string }>(path);
+        return { name, bytes, proofSha256, sha256: sha256(bytes) };
+      }),
+    },
+    documents: {
+      ownership: member(ownerPath),
+      custody: member(custodyPath),
+      intent: member(intentPath),
+    },
+    ...parseMember<Pick<Original, "jobs" | "peers">>(nativePath),
+    writer: {
+      ...portableWriter,
+      stages: stages.map(({ release, readback }, index) => ({
+        release: { ...release, checkedTick: 10 + index },
+        readback: {
+          ...readback,
+          startedTick: 20 + index * 2,
+          checkedTick: 21 + index * 2,
+          request: { ...readback.request, body: undefined },
+        },
+      })),
+    },
+    revocations: {
+      ...bindings,
+      rows: revocations
+        .slice(1)
+        .map(({ name }, index) => ({ index, state: "complete" as const, member: name })),
+      members: revocations,
+    },
+  } satisfies Original;
+  const proofs = caseOrder.map((name) => parseMember<SelectionCaseProof>(proofPath(name)));
+  const before = structuredClone({ original, proofs });
+  // The substituted reader uses only the journal's identity, not any live journal state.
+  const journal = Object.freeze({}) as SelectionJournal;
+  const readOriginal = t.mock.fn(async (input: SelectionJournal) => {
+    assert.equal(input, journal);
+    return original;
+  });
+  t.mock.module(new URL("../../live-selection-evidence.ts", import.meta.url), {
+    exports: { ...selectionEvidence, readFileSelectionOriginalSettlement: readOriginal },
+  });
+  const { readFileSelectionSettlementPayload } = await import(
+    "../../selection-settlement-envelope.ts"
+  );
+
+  const expectedEnvelope = encode(envelope());
+  const payload = await readFileSelectionSettlementPayload(journal, proofs);
+  assert.equal(readOriginal.mock.callCount(), 1);
+  function assertPayload() {
+    assert.deepEqual([...payload.members.keys()], [...members.keys()]);
+    for (const [name, bytes] of members)
+      assert.ok(bytes.equals(present(payload.members.get(name))), `Payload bytes differ: ${name}`);
+    assert.ok(expectedEnvelope.equals(payload.bytes), "Envelope bytes differ");
+    assert.equal(payload.envelopeSha256, sha256(expectedEnvelope));
+  }
+  assertPayload();
+
+  const changed = structuredClone(proofs);
+  const [first, second, ...remaining] = proofs;
+  assert.ok(first && second);
+  present(changed[0]).prompts[0] = "Altered full proof content";
+  const refusal = { message: "File-backed selection settlement payload refused" };
+  await assert.rejects(readFileSelectionSettlementPayload(journal, changed), refusal);
+  await assert.rejects(
+    readFileSelectionSettlementPayload(journal, [second, first, ...remaining]),
+    refusal,
+  );
+  assert.deepEqual(
+    { original, proofs },
+    before,
+    "The adapter must not change the supplied originals",
+  );
+
+  for (const bytes of Object.values(original.documents)) bytes.fill(0);
+  for (const { bytes } of [...original.selection.cases, ...original.revocations.members])
+    bytes.fill(0);
+  present(original.writer.stages[0]).release.response.released = false;
+  first.prompts[0] = "Changed after assembly";
+  assertPayload();
 });
 
 test("requires the independent digest, origin, producer attempt, job and mode", async () => {
