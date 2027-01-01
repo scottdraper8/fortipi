@@ -20,11 +20,12 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type NpmLockDiscoveryScope,
   type NpmOfflineReifyScope,
   type RegistryNpmInspection,
+  type RegistryNpmPreflight,
   type ReviewedNpmArchive,
   withRegistryNpmTree,
 } from "../../registry-npm-lock.ts";
@@ -281,14 +282,28 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
   const fact = reviewed("fixture-root", "1.0.0", `${registry}root.tgz`, bytes);
   const rootPath = "node_modules/fixture-root";
   const repeatedPath = `${rootPath}/${rootPath}`;
+  const bundlePath = "node_modules/fixture-bundle";
+  const bundledAddress = `${rootPath}/${bundlePath}`;
   const input = {
     checkout,
     scratchParent,
     registry,
     roots: { "fixture-root": "1.0.0" },
     archives: [fact],
-    bundles: [],
+    bundles: [{ owner: fact, path: bundlePath, version: "2.0.0" }],
   };
+  const addresses = [
+    { kind: "external", path: rootPath, archive: fact },
+    { kind: "external", path: repeatedPath, archive: fact },
+    {
+      kind: "bundled",
+      path: bundledAddress,
+      name: "fixture-bundle",
+      version: "2.0.0",
+      ownerAddress: rootPath,
+      bundlePath,
+    },
+  ];
   const { version, locator: resolved, integrity } = fact;
   const lock = JSON.stringify({
     lockfileVersion: 3,
@@ -296,6 +311,7 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       "": { dependencies: input.roots },
       [rootPath]: { version, resolved, integrity, ignoredMetadata: "not admitted" },
       [repeatedPath]: { version, resolved, integrity },
+      [bundledAddress]: { version: "2.0.0", inBundle: true },
     },
   });
 
@@ -303,6 +319,7 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
     let discoverReads = 0;
     let cacheReads = 0;
     let cached: Uint8Array | undefined;
+    let cacheDirectory: string | undefined;
     const discovery: NpmLockDiscoveryScope = {
       async runLockOnly({ cwd }) {
         await writeFile(join(cwd, "package-lock.json"), lock);
@@ -314,9 +331,10 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       },
     };
     const offline: NpmOfflineReifyScope = {
-      async seedVerifiedArchive(_cache, archive) {
+      async seedVerifiedArchive(cache, archive) {
         assert.equal(archive.locator, resolved);
         cached = Buffer.from(archive.bytes);
+        cacheDirectory = cache;
       },
       async readCachedArchive(_cache, archive) {
         assert.equal(archive.locator, resolved);
@@ -331,7 +349,142 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       offline,
       cacheReads: () => cacheReads,
       cachedBacking: () => cached?.buffer,
+      cacheDirectory: () => {
+        assert.ok(cacheDirectory);
+        return cacheDirectory;
+      },
     };
+  }
+
+  await t.test("preflight sees only the admitted selection and closes before ci", async () => {
+    const { discovery, offline, cacheReads, cacheDirectory } = fixture();
+    const events: string[] = [];
+    let preflightView: RegistryNpmPreflight | undefined;
+    offline.runOfflineCi = async ({ cwd }) => {
+      assert.deepEqual(events, ["preflight"]);
+      assert.ok(preflightView);
+      const { readArchive } = preflightView;
+      assert.throws(() => readArchive(rootPath), { message: "npm_inspection_closed" });
+      assert.equal(cwd, join(dirname(cacheDirectory()), "project"));
+      await absent(join(cwd, "node_modules"));
+      events.push("ci");
+    };
+    const result = await withRegistryNpmTree(
+      input,
+      discovery,
+      offline,
+      async ({ directory, ...view }) => {
+        events.push("inspection");
+        assert.ok(preflightView);
+        const { readArchive, ...admitted } = preflightView;
+        assert.throws(() => readArchive(rootPath), { message: "npm_inspection_closed" });
+        assert.notEqual(view.readArchive, readArchive);
+        assert.deepEqual(view, { ...admitted, readArchive: view.readArchive });
+        assert.deepEqual(Buffer.from(await view.readArchive(rootPath)), bytes);
+        assert.equal(await readFile(join(directory, "package-lock.json"), "utf8"), lock);
+        return view.readArchive;
+      },
+      async (view) => {
+        assert.equal(cacheReads(), 1);
+        assert.deepEqual(view, {
+          lockSha256: createHash("sha256").update(lock).digest("hex"),
+          roots: input.roots,
+          addresses,
+          readArchive: view.readArchive,
+        });
+        assert.equal("directory" in view, false);
+        assert.ok(Object.isFrozen(view) && Object.isFrozen(view.roots));
+        assert.ok(Object.isFrozen(view.addresses) && view.addresses.every(Object.isFrozen));
+        assert.ok(
+          view.addresses.every((row) => row.kind === "bundled" || Object.isFrozen(row.archive)),
+        );
+        assert.throws(() => view.readArchive(bundledAddress), {
+          message: "npm_inspection_address_unreviewed",
+        });
+        const first = await view.readArchive(repeatedPath);
+        assert.deepEqual(Buffer.from(first), bytes);
+        assert.equal(first.buffer.byteLength, bytes.length);
+        first.fill(0);
+        preflightView = view;
+        events.push("preflight");
+      },
+    );
+    assert.deepEqual(events, ["preflight", "ci", "inspection"]);
+    assert.equal(cacheReads(), 3);
+    assert.throws(() => result(rootPath), { message: "npm_inspection_closed" });
+    assert.deepEqual(await readdir(scratchParent), []);
+  });
+
+  for (const [failure, message, expected] of [
+    ["cache admission", "npm_cache_sha256_mismatch", []],
+    ["preflight", "fixture preflight rejected", ["preflight"]],
+    ["ci", "npm_offline_ci_failed", ["preflight", "ci"]],
+  ] as const) {
+    await t.test(`${failure} failure stops at its own boundary`, async () => {
+      const { discovery, offline } = fixture();
+      const events: string[] = [];
+      const rejection = new Error("fixture preflight rejected");
+      if (failure === "cache admission")
+        offline.readCachedArchive = async () => Buffer.from("wrong bytes");
+      offline.runOfflineCi = async () => {
+        events.push("ci");
+        throw new Error("fixture ci failed");
+      };
+      await assert.rejects(
+        withRegistryNpmTree(
+          input,
+          discovery,
+          offline,
+          async () => {
+            events.push("inspection");
+          },
+          async () => {
+            events.push("preflight");
+            if (failure === "preflight") throw rejection;
+          },
+        ),
+        failure === "preflight" ? (error: unknown) => error === rejection : { message },
+      );
+      assert.deepEqual(events, expected);
+      assert.deepEqual(await readdir(scratchParent), []);
+    });
+  }
+
+  for (const [disturbance, message] of [
+    ["lock rewrite", "npm_lock_changed"],
+    ["cache replacement", "npm_phase_directory_invalid"],
+    ["caught archive failure", "npm_inspection_archive_unavailable"],
+  ] as const) {
+    await t.test(`preflight does not admit a ${disturbance}`, async () => {
+      const { discovery, offline, cacheDirectory, cacheReads } = fixture();
+      const readCachedArchive = offline.readCachedArchive;
+      offline.readCachedArchive = async (...args) =>
+        disturbance === "caught archive failure" && cacheReads() === 1
+          ? Buffer.from("wrong bytes")
+          : readCachedArchive(...args);
+      offline.runOfflineCi = async () => assert.fail("disturbed preflight reached ci");
+      await assert.rejects(
+        withRegistryNpmTree(
+          input,
+          discovery,
+          offline,
+          async () => assert.fail("disturbed preflight reached inspection"),
+          async ({ readArchive }) => {
+            const cache = cacheDirectory();
+            if (disturbance === "lock rewrite") {
+              await writeFile(join(dirname(cache), "project", "package-lock.json"), lock);
+            } else if (disturbance === "cache replacement") {
+              await rename(cache, `${cache}-original`);
+              await mkdir(cache, { mode: 0o700 });
+            } else {
+              await assert.rejects(readArchive(rootPath), { message: "npm_cache_sha256_mismatch" });
+            }
+          },
+        ),
+        { message },
+      );
+      assert.deepEqual(await readdir(scratchParent), []);
+    });
   }
 
   await t.test("repeated addresses share one archive admission but retain exact rows", async () => {
@@ -342,10 +495,7 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
       callerInput.roots["fixture-root"] = "2.0.0";
       assert.deepEqual(tree.roots, input.roots);
       assert.ok(Object.isFrozen(tree.roots));
-      assert.deepEqual(tree.addresses, [
-        { kind: "external", path: rootPath, archive: fact },
-        { kind: "external", path: repeatedPath, archive: fact },
-      ]);
+      assert.deepEqual(tree.addresses, addresses);
       const retained = await tree.readArchive(repeatedPath);
       assert.deepEqual(Buffer.from(retained), bytes);
       assert.equal(retained.byteOffset, 0);
@@ -413,60 +563,78 @@ test("inspection retains admitted addresses and drains bounded cache reads befor
     },
   );
 
-  await t.test(
-    "an outstanding read is drained but cannot deliver after callback failure",
-    async () => {
-      const { discovery, offline } = fixture();
+  for (const [phase, finish] of [
+    ["preflight", "return"],
+    ["preflight", "reject"],
+    ["inspection", "reject"],
+  ] as const) {
+    await t.test(`${phase} must drain an outstanding read on ${finish}`, async () => {
+      const { discovery, offline, cacheReads, cacheDirectory } = fixture();
       const openedRead = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
-      const callbackExited = Promise.withResolvers<RegistryNpmInspection>();
+      const callbackExited = Promise.withResolvers<RegistryNpmPreflight>();
       let lateRead: Promise<Uint8Array> | undefined;
       const readCachedArchive = offline.readCachedArchive;
-      let reified = false;
+      let ciRuns = 0;
       offline.runOfflineCi = async () => {
-        reified = true;
+        ciRuns++;
       };
       offline.readCachedArchive = async (...args) => {
-        if (reified) {
+        if (cacheReads() > 0) {
           openedRead.resolve();
           await releaseRead.promise;
         }
         return readCachedArchive(...args);
       };
-      const run = withRegistryNpmTree(input, discovery, offline, async (tree) => {
+      async function leaveReadPending(view: RegistryNpmPreflight) {
         try {
-          const pending = tree.readArchive(rootPath);
+          const pending = view.readArchive(rootPath);
           lateRead = pending;
-          assert.throws(() => tree.readArchive(repeatedPath), {
+          assert.throws(() => view.readArchive(repeatedPath), {
             message: "npm_inspection_archive_unavailable",
           });
           await Promise.race([
             openedRead.promise,
             pending.then(() => assert.fail("fixture read bypassed latch")),
           ]);
-          throw new Error("fixture inspector stopped");
+          if (finish === "reject") throw new Error("fixture inspector stopped");
         } finally {
-          callbackExited.resolve(tree);
+          callbackExited.resolve(view);
         }
+      }
+      const run = withRegistryNpmTree(
+        input,
+        discovery,
+        offline,
+        phase === "inspection"
+          ? leaveReadPending
+          : async () => assert.fail("interrupted preflight reached inspection"),
+        phase === "preflight" ? leaveReadPending : undefined,
+      );
+      const result = assert.rejects(run, {
+        message: finish === "reject" ? "fixture inspector stopped" : "npm_inspection_closed",
       });
-      const result = assert.rejects(run, { message: "fixture inspector stopped" });
       try {
-        const tree = await Promise.race([
+        const view = await Promise.race([
           callbackExited.promise,
           result.then(() => assert.fail("fixture callback did not run")),
         ]);
-        await setImmediate();
-        assert.throws(() => tree.readArchive(rootPath), { message: "npm_inspection_closed" });
-        assert.deepEqual(await readFile(join(tree.directory, "package-lock.json"), "utf8"), lock);
+        // Keep the port blocked while checking that the invocation cannot settle early.
+        const blocked = Symbol();
+        assert.equal(await Promise.race([result, delay(100, blocked)]), blocked);
+        assert.throws(() => view.readArchive(rootPath), { message: "npm_inspection_closed" });
+        const project = join(dirname(cacheDirectory()), "project");
+        assert.equal(await readFile(join(project, "package-lock.json"), "utf8"), lock);
       } finally {
         releaseRead.resolve();
         await result;
       }
       assert.ok(lateRead);
       await assert.rejects(lateRead, { message: "npm_inspection_closed" });
+      assert.equal(ciRuns, phase === "preflight" ? 0 : 1);
       assert.deepEqual(await readdir(scratchParent), []);
-    },
-  );
+    });
+  }
 });
 
 test("stock npm discovery and ci under distinct physical registry scopes", {

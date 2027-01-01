@@ -52,14 +52,18 @@ export type RegistryNpmAddress =
       bundlePath: string;
     }>;
 
-export interface RegistryNpmInspection {
-  readonly directory: string;
+/** The verified lock selection, without access to the installation directory. */
+export interface RegistryNpmPreflight {
   readonly lockSha256: string;
   /** Exact dependencies of the admitted lock's root row, independent of hoisting. */
   readonly roots: Readonly<Record<string, string>>;
   readonly addresses: readonly RegistryNpmAddress[];
   // Only admitted external addresses are readable. A bundle belongs to its recorded owner.
-  readArchive(externalAddress: string): Promise<Uint8Array>;
+  readonly readArchive: (externalAddress: string) => Promise<Uint8Array>;
+}
+
+export interface RegistryNpmInspection extends RegistryNpmPreflight {
+  readonly directory: string;
 }
 
 // The caller must establish OS-enforced scopes, including denying npmrc and checkout access.
@@ -517,14 +521,13 @@ async function admitCache(
   await cache.check();
 }
 
-async function inspectTree<T>(
-  project: PrivateDirectory,
+async function inspectSelection<T>(
   cache: PrivateDirectory,
-  lock: Buffer,
+  lockSha256: string,
   selection: ReturnType<typeof reviewedSelection>,
   offline: NpmOfflineReifyScope,
   checkInputs: () => Promise<void>,
-  inspect: (tree: RegistryNpmInspection) => Promise<T>,
+  inspect: (view: RegistryNpmPreflight) => Promise<T>,
 ) {
   let inspectionOpen = true;
   let failed = false;
@@ -557,8 +560,7 @@ async function inspectTree<T>(
   try {
     const result = await inspect(
       Object.freeze({
-        directory: project.path,
-        lockSha256: createHash("sha256").update(lock).digest("hex"),
+        lockSha256,
         roots: selection.roots,
         addresses: selection.addresses,
         readArchive,
@@ -588,6 +590,7 @@ async function reify<T>(
   },
   offline: NpmOfflineReifyScope,
   inspect: (tree: RegistryNpmInspection) => Promise<T>,
+  preflight?: (view: RegistryNpmPreflight) => Promise<void>,
 ): Promise<T> {
   const { lock, manifest, selection, command } = input;
   await writeFile(join(project.path, lockName), lock, exclusiveFile);
@@ -608,9 +611,15 @@ async function reify<T>(
         await checkInputs();
         await admitCache(cache, stage, selection.archives, offline);
         await checkInputs();
+        const lockSha256 = createHash("sha256").update(lock).digest("hex");
+        if (preflight) {
+          await inspectSelection(cache, lockSha256, selection, offline, checkInputs, preflight);
+        }
         await confined(() => offline.runOfflineCi(command), "npm_offline_ci_failed");
         await checkInputs();
-        return inspectTree(project, cache, lock, selection, offline, checkInputs, inspect);
+        return inspectSelection(cache, lockSha256, selection, offline, checkInputs, (view) =>
+          inspect(Object.freeze({ ...view, directory: project.path })),
+        );
       },
     ),
   );
@@ -619,13 +628,15 @@ async function reify<T>(
 // The caller supplies a stable trusted scratch parent and verified ports. No concurrent writers
 // or directory replacements are allowed during controller reads, between cache admission and ci,
 // or during inspection. Node path-based opens are not directory-relative; pinning and no-follow
-// checks supplement that exclusion, not a sandbox. Inspection is passive and scoped to the callback.
+// checks supplement that exclusion, not a sandbox. Both callbacks are passive and their archive
+// readers are scoped independently. Preflight can reject the verified selection before npm ci.
 // This checks selections and archive inputs, not edges, omissions, installed inventory or provenance.
 export async function withRegistryNpmTree<T>(
   input: NpmLockInput,
   discovery: NpmLockDiscoveryScope,
   offline: NpmOfflineReifyScope,
   inspect: (tree: RegistryNpmInspection) => Promise<T>,
+  preflight?: (view: RegistryNpmPreflight) => Promise<void>,
 ): Promise<T> {
   const reviewed = review(input);
   requireFact(
@@ -675,6 +686,7 @@ export async function withRegistryNpmTree<T>(
                 { lock, manifest, selection, command: second.command },
                 offline,
                 inspect,
+                preflight,
               ),
             ),
           ),
