@@ -1,10 +1,75 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { Approvals } from "../../../../packages/fortipi-executor/dist/index.js";
+import { FortiPiClient } from "../../../../packages/fortipi-client/dist/node.js";
+import { canonicalJson } from "../../../../packages/fortipi-contract/dist/index.js";
+import { Approvals, hash } from "../../../../packages/fortipi-executor/dist/index.js";
+import {
+  selectionExport,
+  selectionExportScope,
+} from "../../../../tests/clients/live-selection-tools.ts";
 import type * as D from "../../src/boundary/dto.js";
-import { pause } from "../agent/harness.ts";
+import { eventually, pause } from "../agent/harness.ts";
 import { nativeService } from "./native-service.ts";
+
+async function assertOriginalPublicFacts(n: Awaited<ReturnType<typeof nativeService>>, job: D.Job) {
+  assert.ok(job.state === "completed" && job.evidence.kind === "committed");
+  assert.equal(job.evidence.receipt.providerKind, "computer");
+  assert.ok(job.preparedResult?.uploadId);
+  const committed = n.f.ledger.get(n.job.jobId)?.committed;
+  assert.ok(committed);
+  assert.deepEqual(committed.evidence, job.evidence);
+  assert.deepEqual(committed.identity, job.execution);
+  assert.equal(committed.terminalVersion, job.version);
+
+  const { agentId } = n.agent;
+  const { conversationId } = n.conversation;
+  await eventually(
+    () => n.h.api<D.Task>(`/v1/tasks/${n.sent.body.taskId}`, undefined, "GET", n.actor.token),
+    (task) => task.status === 200 && task.body.status.state === "completed",
+  );
+  const issued = await n.h.api<D.CredentialReceipt>("/v1/admin/credentials", {
+    requestId: crypto.randomUUID(),
+    role: "admin",
+    grants: [
+      {
+        grantId: crypto.randomUUID(),
+        version: 1,
+        resources: selectionExportScope(agentId, conversationId),
+      },
+    ],
+  });
+  assert.equal(issued.status, 201);
+  assert.equal(issued.body.state, "issued");
+  const { token } = issued.body;
+  const client = new FortiPiClient({
+    endpoint: n.f.profile.origin,
+    allowLoopbackHttp: true,
+    credentials: async () => token,
+  });
+  const { transcript } = await selectionExport(client, agentId, conversationId, [
+    token,
+    n.actor.token,
+  ]);
+  assert.deepEqual(transcript.jobs, [job]);
+  const replay = await n.h.api<D.ReplayPage>(
+    `/v1/conversations/${conversationId}/events?after=0&through=${transcript.through}&limit=100`,
+  );
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.hasMore, false);
+  assert.equal(replay.body.nextAfter, transcript.through);
+  const approved = replay.body.events.filter(
+    ({ type, jobId }) => type === "approval.resolved" && jobId === job.jobId,
+  );
+  assert.equal(approved.length, 1);
+  const [approval] = approved;
+  assert.ok(approval);
+  assert.equal(approval.taskId, job.taskId);
+  assert.deepEqual(transcript.approvalDigests, [hash(canonicalJson(approval.payload))]);
+  const terminal = replay.body.events.find(({ eventSeq }) => eventSeq === committed.eventSeq);
+  assert.ok(terminal && terminal.type === "job.state.changed" && terminal.jobId === job.jobId);
+  assert.deepEqual(terminal.payload, job);
+}
 
 test("actual file-bearing Computer snapshot reaches native stage, Workspace CAS and persisted terminal confirmation", {
   timeout: 65000,
@@ -84,6 +149,7 @@ test("actual file-bearing Computer snapshot reaches native stage, Workspace CAS 
     );
     for (let i = 0; i < 200 && !n.f.ledger.get(n.job.jobId)?.committed; i++) await pause(25);
     assert.ok(n.f.ledger.get(n.job.jobId)?.committed);
+    await assertOriginalPublicFacts(n, job);
     assert.equal((await readFile(n.marker, "utf8")).match(/start/g)?.length, 1);
   } finally {
     await n.close();

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import { protocol } from "../../packages/fortipi-client/test/fixtures/wire.ts";
-import { canonicalJson } from "../../packages/fortipi-contract/dist/index.js";
+import { type Approval, canonicalJson } from "../../packages/fortipi-contract/dist/index.js";
 import { sha256 } from "../../scripts/verify-release-gates.ts";
 import {
   parseSelectionExport,
@@ -224,10 +224,32 @@ test("raw exported cached attempt distinguishes a valid refusal from coercion, m
 });
 
 function exportedApproval(conversationId = "conversation", agentId = "agent") {
-  return {
-    type: "approval",
-    approval: { approvalId: "synthetic-approval", conversationId, agentId },
+  const approval: Approval = {
+    approvalId: "synthetic-approval",
+    jobId: "synthetic-job",
+    agentId,
+    conversationId,
+    requestingPrincipalId: "synthetic-client",
+    operation: {
+      operationId: "synthetic-operation",
+      operationDigest: "a".repeat(64),
+      tool: "shell",
+      arguments: { command: "cat notes.txt" },
+      workspaceId: "workspace",
+      baseRevision: "r0",
+      target: a,
+      trust: "host",
+      capabilities: ["shell"],
+      policyVersion: 1,
+      grantVersion: 1,
+      expiresAt: 1200,
+    },
+    version: 2,
+    state: "approved",
+    decidedBy: "synthetic-approver",
+    decidedAt: 1000,
   };
+  return { type: "approval", approval };
 }
 
 test("an original export counts only scoped approval rows without projecting their payloads", () => {
@@ -238,10 +260,18 @@ test("an original export counts only scoped approval rows without projecting the
   assert.deepEqual(baseline.jobs, []);
   const row = exportedApproval();
   f.rows.push(row);
-  assert.deepEqual(parse(), {
+  const original = parse();
+  assert.deepEqual(original, {
     ...baseline,
     approvalDigests: [sha256(canonicalJson(row.approval))],
   });
+  row.approval.operation.arguments = { command: "cat alternate.txt" };
+  const changed = parse();
+  assert.deepEqual(changed, {
+    ...baseline,
+    approvalDigests: [sha256(canonicalJson(row.approval))],
+  });
+  assert.notDeepEqual(changed.approvalDigests, original.approvalDigests);
   for (const foreign of [
     exportedApproval("foreign"),
     exportedApproval("conversation", "foreign"),

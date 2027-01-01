@@ -545,8 +545,16 @@ test("positive closure refuses a different lifecycle, execution, commit fact or 
       f.job.preparedResult!.identity.executionId = "other";
     },
     "missing Computer upload": (f) => {
-      assert.ok(f.job?.preparedResult);
-      assert.ok(Reflect.deleteProperty(f.job.preparedResult, "uploadId"));
+      const jobs = [
+        f.job,
+        ...f.dispatch.transcript.jobs,
+        part(f, "job.state.changed", "result_pending_commit").payload,
+        part(f, "job.state.changed", "completed").payload,
+      ] as Job[];
+      for (const job of jobs) {
+        assert.ok(job.preparedResult);
+        assert.ok(Reflect.deleteProperty(job.preparedResult, "uploadId"));
+      }
     },
     "missing human approval wait": (f) => {
       const waiting = part(f, "task.waiting");
