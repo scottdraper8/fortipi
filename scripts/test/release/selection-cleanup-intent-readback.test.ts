@@ -27,6 +27,7 @@ import { RoleContext } from "../../../tests/clients/roles.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
   assertSelectionCaseIntervention,
+  assertSelectionNativeTerminal,
   assertSelectionOwnership,
   captureFileSelectionCleanupRevocations,
   captureFileSelectionNativeSettlement,
@@ -39,6 +40,7 @@ import {
   persistFileSelectionStaleExecutorIntent,
   readFileSelectionCaseIntent,
   readFileSelectionNativeSettlement,
+  readFileSelectionOriginalSettlement,
   readFileSelectionRevocationArchiveMembers,
   readFileSelectionWriterReleases,
   readFileSelectionWriterSettlement,
@@ -873,6 +875,67 @@ async function nativeSettlementFixture(
     roles,
   };
 }
+
+test(
+  "native terminal evidence must agree with the public case event and version",
+  posix,
+  async (t) => {
+    const f = await nativeSettlementFixture(t);
+    const execution = f.observations.executions[0];
+    const committed = f.observations.peers[0]?.drain.executions[0]?.committed;
+    const admitted = f.owned.body.admissions.find(
+      ({ name, turn }) => name === "preferred-a" && turn === "dispatch",
+    );
+    assert.ok(execution && committed && admitted?.task && f.owned.body.agentId);
+    const { identity, receipt } = execution;
+    const job = {
+      jobId: identity.jobId,
+      agentId: f.owned.body.agentId,
+      conversationId: admitted.conversationId,
+      taskId: admitted.task.taskId,
+      operationDigest: identity.operationDigest,
+      workspaceId: identity.lease.workspaceId,
+      baseRevision: identity.baseRevision,
+      state: "completed" as const,
+      version: 2,
+      execution: identity,
+      evidence: { kind: "committed" as const, receipt },
+    };
+    const terminal = { eventSeq: 3, terminalVersion: 2 };
+    assertSelectionNativeTerminal(job, receipt, terminal, committed);
+    for (const changed of [
+      { ...committed, eventSeq: 4 },
+      { ...committed, terminalVersion: 3 },
+      { ...committed, identity: { ...identity, executionId: "unrelated-execution" } },
+      {
+        ...committed,
+        evidence: {
+          kind: "committed" as const,
+          receipt: { ...receipt, sourceFactId: "unrelated-fact" },
+        },
+      },
+    ]) {
+      assert.throws(() => assertSelectionNativeTerminal(job, receipt, terminal, changed));
+    }
+
+    const saved = await readFile(f.path);
+    const reservation = await readFile(f.intent);
+    await readFileSelectionNativeSettlement(f.journal, f.observations);
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      f.journal.key,
+    );
+    for (const journal of [f.journal, reopened]) {
+      await assert.rejects(readFileSelectionOriginalSettlement(journal), {
+        message: "File-backed original selection settlement refused",
+      });
+    }
+    assert.deepEqual(await readFile(f.path), saved);
+    assert.deepEqual(await readFile(f.intent), reservation);
+  },
+);
 
 test(
   "native pre-F settlement joins original peers and exact private ownership without writes",
