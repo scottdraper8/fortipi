@@ -910,7 +910,7 @@ async function inspectRuntimeLayout(
       }
     }
     const expected = new Map(records.map((record) => [record.path, record]));
-    for (const record of records) {
+    async function verifyFile(record: RuntimeFileRecord): Promise<void> {
       const actual = resolve(path, record.path);
       const info = await lstat(actual);
       assert.ok(
@@ -932,6 +932,14 @@ async function inspectRuntimeLayout(
         record.sha256,
         `Producer bytes differ: ${item.id}/${record.path}`,
       );
+    }
+    for (let index = 0; index < records.length; ) {
+      const window = records.slice(index, index + 4);
+      const large = window.findIndex((record) => record.size > 128 * 1024);
+      const batch = large === -1 ? window : window.slice(0, Math.max(1, large));
+      const results = await Promise.allSettled(batch.map(verifyFile));
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      index += batch.length;
     }
     async function extras(current: string, prefix = ""): Promise<void> {
       for (const name of await readdir(current)) {
