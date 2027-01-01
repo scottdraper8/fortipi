@@ -80,6 +80,8 @@ test("actual five supported packs produce source-bound staged legal files and pe
   );
   for (const [name, plan] of plans) {
     const output = resolve(root, `legal-${name}`);
+    const plannedHashes = new Map(plan.files.map(({ path, sha256 }) => [path, sha256]));
+    assert.equal(plannedHashes.size, plan.files.length);
     const receipt = await generateRuntimeNotices(facts, closure, plan, output);
     assert.equal(receipt.package, name);
     assert.equal(receipt.conveyance.planSha256, sha256(JSON.stringify(plan)));
@@ -101,8 +103,8 @@ test("actual five supported packs produce source-bound staged legal files and pe
         ),
       );
       assert.equal(
-        component.files.every((file) =>
-          plan.files.some((p) => p.path === file.path && p.sha256 === file.sha256),
+        component.files.every(
+          ({ path, sha256 }) => plannedHashes.has(path) && plannedHashes.get(path) === sha256,
         ),
         true,
       );
