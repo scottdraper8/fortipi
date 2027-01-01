@@ -529,9 +529,13 @@ export function compareRegistryCliPhysicalPlan({
   for (const [path, { owner }] of owned) {
     for (const [local, context] of owner.bundles) {
       if (!own(owner.selection.retainedContexts, context)) continue;
-      const binding = retained.get(`${path}/${local}`)?.binding;
+      const placement = retained.get(`${path}/${local}`);
       assert.ok(
-        binding?.kind === "context" && binding.context === context,
+        placement?.address.kind === "bundled" &&
+          placement.address.ownerAddress === path &&
+          placement.address.bundlePath === local &&
+          placement.binding.kind === "context" &&
+          placement.binding.context === context,
         `Missing retained registry CLI bundle placement: ${path}/${local}`,
       );
     }

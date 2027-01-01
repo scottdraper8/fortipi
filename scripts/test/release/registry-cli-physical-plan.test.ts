@@ -398,6 +398,23 @@ test("one CLI root joins hoisted owned, bundled and external full contexts", () 
   assert.throws(() => deriveRegistryCliPhysicalPlan(input), /trusted checkout inputs/);
 });
 
+test("an exact external archive cannot replace its conveyed bundled placement", () => {
+  const input = fixture({ bundleShared: true });
+  const { addresses } = input.inspection;
+  const bundledPath = `${root}/node_modules/shared`;
+  const external = addresses.find(({ path }) => path === shared);
+  assert.ok(external?.kind === "external");
+  assert.ok(addresses.some(({ path, kind }) => path === bundledPath && kind === "bundled"));
+  compareRegistryCliPhysicalPlan(input);
+  input.inspection.addresses = addresses.map((row) =>
+    row.path === bundledPath ? { ...external, path: bundledPath } : row,
+  );
+  assert.throws(
+    () => compareRegistryCliPhysicalPlan(input),
+    /Missing retained registry CLI bundle placement: .*node_modules\/shared/,
+  );
+});
+
 test("the nearest package context and peer cannot be bypassed by the right bytes elsewhere", () => {
   assert.throws(
     () => compareRegistryCliPhysicalPlan(fixture({ wrongNearest: true })),
