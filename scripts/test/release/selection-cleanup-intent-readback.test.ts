@@ -26,6 +26,8 @@ import { emptySelectionScope } from "../../../tests/clients/live-selection-tools
 import { RoleContext } from "../../../tests/clients/roles.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
+  assertSelectionCaseIntervention,
+  assertSelectionNativeTerminal,
   assertSelectionOwnership,
   captureFileSelectionCleanupRevocations,
   captureFileSelectionNativeSettlement,
@@ -36,7 +38,9 @@ import {
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
+  readFileSelectionCaseIntent,
   readFileSelectionNativeSettlement,
+  readFileSelectionOriginalSettlement,
   readFileSelectionRevocationArchiveMembers,
   readFileSelectionWriterReleases,
   readFileSelectionWriterSettlement,
@@ -50,6 +54,7 @@ import {
   releaseWorkspaceRequestId,
   type SelectionWorkspaceLedger,
 } from "../../release-resource-identities.ts";
+import { readFileSelectionSettlementPayload } from "../../selection-settlement-envelope.ts";
 import type { TargetDescriptor } from "../../target-descriptor.ts";
 import {
   canonicalJson,
@@ -384,6 +389,28 @@ test(
     assert.deepEqual(await readFile(path), saved);
   },
 );
+
+test("synced and reopened intents do not supply missing original cases", posix, async (t) => {
+  const { directory, path, owned, roles, journal, custody, reservation } =
+    await fileWriterFixture(t);
+  await persistFileSelectionCleanupIntent(journal);
+  const reopened = fileSelectionJournal(directory, structuredClone(owned), roles, journal.key);
+  const records = [path, custody, reservation];
+  const before = await Promise.all(records.map((path) => readFile(path)));
+  const inodes = await Promise.all(records.map(async (path) => (await lstat(path)).ino));
+  assert.equal(owned.body.admissions.length, 2);
+  assert.equal(owned.body.jobs.length, 1);
+  for (const candidate of [journal, reopened]) {
+    await assert.rejects(readFileSelectionCaseIntent(candidate), {
+      message: "File-backed selection case intent refused",
+    });
+    await assert.rejects(readFileSelectionSettlementPayload(candidate, []), {
+      message: "File-backed selection settlement payload refused",
+    });
+  }
+  assert.deepEqual(await Promise.all(records.map((path) => readFile(path))), before);
+  assert.deepEqual(await Promise.all(records.map(async (path) => (await lstat(path)).ino)), inodes);
+});
 
 test("an in-flight legacy file save cannot become a new durable intent", posix, async (t) => {
   const { directory, owned, journal } = await fileWriterFixture(t);
@@ -854,6 +881,67 @@ async function nativeSettlementFixture(
 }
 
 test(
+  "native terminal evidence must agree with the public case event and version",
+  posix,
+  async (t) => {
+    const f = await nativeSettlementFixture(t);
+    const execution = f.observations.executions[0];
+    const committed = f.observations.peers[0]?.drain.executions[0]?.committed;
+    const admitted = f.owned.body.admissions.find(
+      ({ name, turn }) => name === "preferred-a" && turn === "dispatch",
+    );
+    assert.ok(execution && committed && admitted?.task && f.owned.body.agentId);
+    const { identity, receipt } = execution;
+    const job = {
+      jobId: identity.jobId,
+      agentId: f.owned.body.agentId,
+      conversationId: admitted.conversationId,
+      taskId: admitted.task.taskId,
+      operationDigest: identity.operationDigest,
+      workspaceId: identity.lease.workspaceId,
+      baseRevision: identity.baseRevision,
+      state: "completed" as const,
+      version: 2,
+      execution: identity,
+      evidence: { kind: "committed" as const, receipt },
+    };
+    const terminal = { eventSeq: 3, terminalVersion: 2 };
+    assertSelectionNativeTerminal(job, receipt, terminal, committed);
+    for (const changed of [
+      { ...committed, eventSeq: 4 },
+      { ...committed, terminalVersion: 3 },
+      { ...committed, identity: { ...identity, executionId: "unrelated-execution" } },
+      {
+        ...committed,
+        evidence: {
+          kind: "committed" as const,
+          receipt: { ...receipt, sourceFactId: "unrelated-fact" },
+        },
+      },
+    ]) {
+      assert.throws(() => assertSelectionNativeTerminal(job, receipt, terminal, changed));
+    }
+
+    const saved = await readFile(f.path);
+    const reservation = await readFile(f.intent);
+    await readFileSelectionNativeSettlement(f.journal, f.observations);
+    const reopened = fileSelectionJournal(
+      f.directory,
+      structuredClone(f.owned),
+      f.roles,
+      f.journal.key,
+    );
+    for (const journal of [f.journal, reopened]) {
+      await assert.rejects(readFileSelectionOriginalSettlement(journal), {
+        message: "File-backed original selection settlement refused",
+      });
+    }
+    assert.deepEqual(await readFile(f.path), saved);
+    assert.deepEqual(await readFile(f.intent), reservation);
+  },
+);
+
+test(
   "native pre-F settlement joins original peers and exact private ownership without writes",
   posix,
   async (t) => {
@@ -1290,6 +1378,55 @@ async function writerSettlementFixture(
     },
   };
 }
+
+test("refusal interventions must match the corresponding owned inputs", posix, async (t) => {
+  const { owned, observations } = await writerSettlementFixture(t);
+  const body = structuredClone(owned.body);
+  const revision = { kind: "revision", receipt: observations.intervention };
+  assertSelectionCaseIntervention(body, "stale-revision", revision);
+  const revised = body.stages[1];
+  assert.ok(revised?.receipt);
+  revised.receipt = { ...revised.receipt, sourceFactId: "replacement-fact" };
+  assert.throws(() => assertSelectionCaseIntervention(body, "stale-revision", revision));
+
+  const [first, second] = body.executorRevocations;
+  assert.ok(first && second);
+  const receipt = { revocationId: "fixture-executor-revocation", state: "complete" };
+  first.receipt = receipt;
+  const executor = { kind: "executor", target: first.target, receipt };
+  assertSelectionCaseIntervention(body, "stale-executor", executor);
+  assert.throws(() =>
+    assertSelectionCaseIntervention(body, "stale-executor", { ...executor, target: second.target }),
+  );
+  first.receipt = { ...receipt, revocationId: "replacement-revocation" };
+  assert.throws(() => assertSelectionCaseIntervention(body, "stale-executor", executor));
+
+  const client = body.roles.find(({ name }) => name === "expired-grant-client");
+  const credential = {
+    credentialId: "fixture-expiring-credential",
+    generation: 1,
+    grantVersion: 1,
+  };
+  const expiresAt = body.createdAt + 75_000;
+  assert.ok(client);
+  client.credential = credential;
+  client.mint = {
+    requestId: client.mintRequestId,
+    role: "client",
+    expiresAt: body.createdAt + 120_000,
+    grants: [
+      { grantId: "fixture-unexpired", version: 1, resources: emptySelectionScope() },
+      { grantId: "fixture-expiry", version: 1, expiresAt, resources: emptySelectionScope() },
+    ],
+  };
+  const expiry = { kind: "expiry", credential, expiresAt };
+  assertSelectionCaseIntervention(body, "expired-grant", expiry);
+  assert.throws(() =>
+    assertSelectionCaseIntervention(body, "expired-grant", { ...expiry, expiresAt: expiresAt + 1 }),
+  );
+  assertSelectionCaseIntervention(body, "preferred-a", undefined);
+  assert.throws(() => assertSelectionCaseIntervention(body, "preferred-a", revision));
+});
 
 test(
   "writer settlement joins original release and independent receipt without effects",

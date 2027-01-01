@@ -25,6 +25,7 @@ import {
   type ExecutionIdentity,
   errorStatuses,
   type Job,
+  type JobCommitted,
   type Manifest,
   type MessageSubmit,
   manifestDigest,
@@ -263,6 +264,17 @@ const selectionAdmissionLimit = selectionEvidenceCases.length * 2,
   selectionExportLimit = selectionEvidenceCases.length * 3;
 export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
   return `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt`;
+}
+function selectionCaseRefusal(name: SelectionCase): SelectionCaseProof["expected"]["refusal"] {
+  switch (name) {
+    case "stale-revision":
+      return "Workspace base changed";
+    case "expired-grant":
+    case "stale-executor":
+      return "No currently eligible configured target accepts these tool arguments";
+    default:
+      return undefined;
+  }
 }
 export function selectionCasePrompts(_name: SelectionCase) {
   return {
@@ -1414,7 +1426,12 @@ export class SelectionJournal {
     const { mintSha256, custodySha256 } = row;
     await this.save();
     this.issued.set(name, issued);
-    if (issued.role === "executor" || fileSelectionWriters.get(this)?.originalCases) {
+    const writer = fileSelectionWriters.get(this);
+    if (
+      issued.role === "executor" ||
+      writer?.originalCases ||
+      (writer && name === "writer" && issued.role === "client")
+    ) {
       let mints = originalSelectionMints.get(this);
       if (!mints) {
         mints = new Map();
@@ -2815,6 +2832,11 @@ type FileSelectionCleanupIntent = {
   verifiedTick: number;
 };
 
+type RetainedOriginalSettlement<T> = {
+  intent: FileSelectionCleanupIntent;
+  observations: T;
+};
+
 type RetainedSelectionRevocationRow =
   | { index: number; source: "not-issued" }
   | {
@@ -2830,6 +2852,7 @@ type OriginalSelectionCases = {
   context: Exclude<SelectionDispatchContext, "historical">;
   logical: string;
   lineageSha256: string;
+  genesis?: Readonly<SelectionWorkspaceLedger["revisions"][number]>;
   // Canonical JSON in original case order; no live SDK or transcript objects.
   witnesses: string[];
 };
@@ -2854,11 +2877,13 @@ type FileSelectionWriter = {
     rows: readonly RetainedSelectionRevocationRow[];
   };
   nativeSettlementCaptureAttempted?: boolean;
+  nativeSettlement?: RetainedOriginalSettlement<NativeSelectionSettlementObservations>;
   nativeClosers?: WeakMap<object, NativeSelectionClose>;
   originalCases?: OriginalSelectionCases;
   writerReleaseCaptureFailed?: boolean;
   writerReleases?: FileSelectionWriterRelease[];
   writerSettlementCaptureAttempted?: boolean;
+  writerSettlement?: RetainedOriginalSettlement<SelectionWriterSettlementObservations>;
   activeSaves: number;
   savedOwnershipSha256: string | null;
 };
@@ -2873,6 +2898,16 @@ const observeWriterCommitReceipt = RoleContext.prototype.callObservedCommitRecei
 const readWriterCommitReceipt = RoleContext.prototype.readCommitReceiptObservation;
 
 class SharedSelectionIntentFailure extends Error {}
+
+function selectionCaseLineageSha256(snapshot: SelectionOwnership) {
+  return sha256(
+    canonicalJson({
+      ...selectionRevocationLineage(snapshot),
+      reviewedTarget: snapshot.body.reviewedTarget,
+      phases: snapshot.body.phases,
+    }),
+  );
+}
 
 function selectionRevocationLineage(snapshot: SelectionOwnership) {
   const { sourceCommit, candidateSha256, scope, producer, jobId, body } = snapshot;
@@ -3357,6 +3392,26 @@ function assertFileSelectionIntentCurrent(
   );
 }
 
+function retainOriginalSettlement<T>(
+  journal: SelectionJournal,
+  writer: FileSelectionWriter,
+  intent: FileSelectionCleanupIntent | undefined,
+  observations: T,
+): RetainedOriginalSettlement<T> | undefined {
+  try {
+    assert.ok(intent && !writer.activeSaves && !writer.intentInFlight);
+    assert.equal(fileSelectionWriters.get(journal), writer);
+    assertFileSelectionIntentCurrent(journal, writer, intent);
+    const original = structuredClone(observations);
+    sanitizeSelectionIntent.call(intent.roles, original, [...journal.tokens, journal.key]);
+    assert.ok(Buffer.byteLength(JSON.stringify(original)) <= 1_048_576);
+    return { intent, observations: original };
+  } catch {
+    // Retention does not change an already completed original capture.
+    return undefined;
+  }
+}
+
 function observeFileSelectionCleanupIntent(journal: SelectionJournal) {
   const writer = fileSelectionWriters.get(journal);
   const intent = writer?.cleanupIntent;
@@ -3380,6 +3435,197 @@ function observeFileSelectionCleanupIntent(journal: SelectionJournal) {
       checkIdle();
     },
   };
+}
+
+/** Compare the retained intervention with its corresponding owned resource. */
+export function assertSelectionCaseIntervention(
+  body: SelectionOwnership["body"],
+  name: SelectionCase,
+  value: unknown,
+) {
+  switch (name) {
+    case "stale-revision": {
+      const { kind, receipt } = rawObject(value, ["kind", "receipt"]);
+      const stage = body.stages[1];
+      assert.equal(kind, "revision");
+      assert.equal(body.stages.length, 2);
+      assert.ok(stage?.released && stage.terminal === "committed" && stage.receipt);
+      assert.equal(stage.workspaceId, body.workspaceId);
+      assert.deepEqual(receipt, stage.receipt);
+      break;
+    }
+    case "stale-executor": {
+      const { kind, target, receipt } = rawObject(value, ["kind", "target", "receipt"]);
+      const revoked = body.executorRevocations[0];
+      assert.equal(kind, "executor");
+      assert.ok(revoked?.receipt);
+      assert.deepEqual(target, revoked.target);
+      assert.deepEqual(receipt, revoked.receipt);
+      break;
+    }
+    case "expired-grant": {
+      const { kind, expiresAt, credential } = rawObject(value, ["kind", "expiresAt", "credential"]);
+      const client = body.roles.find(({ name }) => name === "expired-grant-client");
+      assert.equal(kind, "expiry");
+      assert.ok(client?.credential && client.mint);
+      assert.ok(typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > 0);
+      assert.deepEqual(credential, client.credential);
+      assert.equal(client.mint.grants[1]?.expiresAt, expiresAt);
+      break;
+    }
+    default:
+      assert.equal(value, undefined);
+  }
+}
+
+async function readFileSelectionCaseIntentRecords(journal: SelectionJournal) {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    const capture = writer?.originalCases;
+    const count = originalSelectionCaseOrder.length;
+    assert.ok(writer && capture && capture.witnesses.length === count);
+    const originals = [...capture.witnesses];
+    const { intent, checkIntent, checkMemory } = observeFileSelectionCleanupIntent(journal);
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const lineage = selectionRevocationLineage(snapshot);
+    assert.equal(selectionCaseLineageSha256(snapshot), capture.lineageSha256);
+    assert.equal(capture.roles, intent.roles);
+    assertSelectionRevocationOrigin.call(intent.roles, lineage.deployment.origin);
+    const { body } = snapshot;
+    assert.equal(body.admissions.length, count * 2);
+    assert.equal(body.exports.length, count * 2);
+    const custodyPath = selectionJournalPaths(writer.directory).custody;
+    const currentCustody = () =>
+      `${canonicalJson(selectionCustodyDocument(snapshot, journal.custody))}\n`;
+    const custody = currentCustody();
+    assert.ok(Buffer.byteLength(custody) <= 1_048_576);
+    const checkCustody = () =>
+      assertPrivateSelectionRecordBytes(writer.directory, custodyPath, Buffer.from(custody));
+    await checkIntent();
+    await checkCustody();
+    const consumedJobs = new Set<string>();
+    const issuedRoles = new Map<string, IssuedRole>();
+    const readMint = (name: string, role: "client" | "admin") => {
+      const issued = originalSelectionMint(journal, name);
+      assert.ok(issued?.role === role);
+      issuedRoles.set(name, issued);
+      return issued;
+    };
+    const cases = originalSelectionCaseOrder.map((name, index) => {
+      const original = originals[index];
+      assert.ok(original && Buffer.byteLength(original) <= 131_072);
+      const witness = object(JSON.parse(original));
+      assert.equal(canonicalJson(witness), original);
+      const conversationId = body.conversations[name];
+      assert.equal(witness.name, name);
+      assert.equal(witness.agentId, body.agentId);
+      assert.equal(witness.conversationId, conversationId);
+      const proofSha256 = string(witness.proofSha256, 64);
+      assert.match(proofSha256, /^[a-f0-9]{64}$/);
+      const admissions = body.admissions.slice(index * 2, index * 2 + 2);
+      const exports = body.exports.slice(index * 2, index * 2 + 2);
+      const dispatch = admissions[1];
+      const client = readMint(`${name}-client`, "client");
+      const exporter = readMint(`${name}-export`, "admin");
+      assert.ok(dispatch?.task);
+      for (const [turn, admission] of admissions.entries()) {
+        const exported = exports[turn];
+        assert.equal(admission.name, name);
+        assert.equal(admission.turn, turn === 0 ? "inspect" : "dispatch");
+        assert.equal(admission.conversationId, conversationId);
+        assert.equal(admission.state, "known");
+        assert.deepEqual(admission.clientCredential, client.credential);
+        assert.ok(exported?.operationId);
+        assert.equal(exported.conversationId, conversationId);
+        assert.deepEqual(exported.exportCredential, exporter.credential);
+      }
+      assert.deepEqual(witness.admissions, admissions);
+      assert.deepEqual(witness.exports, exports);
+      assert.equal(witness.rowsSha256, sha256(canonicalJson({ admissions, exports })));
+      const workspace = object(witness.workspace);
+      assertSelectionCaseIntervention(body, name, workspace.intervention);
+      assert.ok(body.workspaceId);
+      for (const snapshot of [workspace.before, workspace.after])
+        assert.equal(object(object(snapshot).binding).workspaceId, body.workspaceId);
+      const window = object(witness.window);
+      assert.equal(window.deploymentId, capture.logical);
+      const outcome = object(witness.outcome);
+      const ownedJobs = body.jobs.filter((job) => job.conversationId === conversationId);
+      const refusal = selectionCaseRefusal(name);
+      if (!refusal) {
+        const [owned] = ownedJobs;
+        assert.ok(ownedJobs.length === 1 && owned && !consumedJobs.has(owned.jobId));
+        assert.equal(owned.taskId, dispatch.task.taskId);
+        assert.equal(owned.cancelRequestId, dispatch.cancelRequestId);
+        wire("Job", witness.job);
+        wire("CommitReceipt", witness.receipt);
+        const job = witness.job as Job;
+        const receipt = witness.receipt as CommitReceipt;
+        const committed = object(window.committed);
+        assert.equal(job.jobId, owned.jobId);
+        assert.equal(job.taskId, owned.taskId);
+        assert.equal(job.state, "completed");
+        assert.equal(committed.jobId, owned.jobId);
+        assert.equal(committed.eventSeq, object(witness.terminalEvent).eventSeq);
+        assert.equal(committed.terminalVersion, job.version);
+        assert.equal(outcome.jobId, owned.jobId);
+        assert.equal(receipt.jobId, owned.jobId);
+        assert.equal(outcome.receiptSha256, sha256(canonicalJson(receipt)));
+        consumedJobs.add(owned.jobId);
+      } else {
+        assert.equal(ownedJobs.length, 0);
+        assert.equal(window.committed, undefined);
+        assert.equal(witness.job, undefined);
+        assert.equal(witness.receipt, undefined);
+        assert.equal(witness.terminalEvent, undefined);
+        assert.equal(outcome.refusal, refusal);
+        assert.ok(witness.refusalResult);
+      }
+      return {
+        name,
+        proofSha256,
+        sha256: sha256(original),
+        bytes: new TextEncoder().encode(original),
+      };
+    });
+    assert.equal(consumedJobs.size, body.jobs.length);
+    await checkCustody();
+    await checkIntent();
+    checkMemory();
+    assert.equal(currentCustody(), custody);
+    assert.equal(writer.originalCases, capture);
+    assert.deepEqual(capture.witnesses, originals);
+    for (const [name, issued] of issuedRoles)
+      assert.equal(originalSelectionMint(journal, name), issued);
+    const phaseA = snapshot.body.phases[0]?.deployment;
+    assert.ok(phaseA);
+    return {
+      selection: {
+        lineage,
+        context: capture.context,
+        logical: capture.logical,
+        ownershipSha256: sha256(bytes),
+        intentSha256: sha256(intent.reservationBytes),
+        cases,
+      },
+      phaseA,
+      documents: {
+        ownership: Uint8Array.from(bytes),
+        custody: new TextEncoder().encode(custody),
+        intent: Uint8Array.from(intent.reservationBytes),
+      },
+    };
+  } catch {
+    throw new Error("File-backed selection case intent refused");
+  }
+}
+
+/** Read same-writer case observations against the original intent, without effects. */
+export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
+  return (await readFileSelectionCaseIntentRecords(journal)).selection;
 }
 
 type SelectionRevocationArchiveMember = { name: string; sha256: string; bytes: Uint8Array };
@@ -3794,9 +4040,145 @@ export async function captureFileSelectionNativeSettlement(
     assert.equal(verification.ownershipSha256, sha256(bytes));
     checkMemory();
     checkClosers();
+    const retained = retainOriginalSettlement(journal, writer, intent, observations);
+    if (retained) writer.nativeSettlement = retained;
     return { verification, observations };
   } catch {
     throw new Error("File-backed native selection settlement capture refused");
+  }
+}
+
+/** Compare terminal observations; matching supplied values do not establish provenance. */
+export function assertSelectionNativeTerminal(
+  job: Job,
+  receipt: CommitReceipt,
+  terminal: { eventSeq: number; terminalVersion: number },
+  native: JobCommitted,
+) {
+  wire("Job", job);
+  wire("JobCommitted", native);
+  assert.ok(job.state === "completed" && job.execution && job.evidence.kind === "committed");
+  assert.equal(receipt.providerKind, "computer");
+  assert.equal(receipt.jobId, job.jobId);
+  assert.deepEqual(job.evidence.receipt, receipt);
+  assert.deepEqual(native.evidence, job.evidence);
+  assert.deepEqual(native.identity, job.execution);
+  assert.equal(native.identity.jobId, job.jobId);
+  assert.equal(native.identity.operationDigest, job.operationDigest);
+  assert.equal(native.identity.baseRevision, job.baseRevision);
+  assert.equal(native.identity.lease.workspaceId, job.workspaceId);
+  assert.equal(native.terminalVersion, job.version);
+  assert.equal(native.terminalVersion, terminal.terminalVersion);
+  assert.equal(native.eventSeq, terminal.eventSeq);
+}
+
+/** Read only the completed original observations owned by this synced file writer. */
+export async function readFileSelectionOriginalSettlement(journal: SelectionJournal) {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    const native = writer?.nativeSettlement;
+    const writerCapture = writer?.writerSettlement;
+    const stale = writer?.staleRevocation;
+    const retainedRevocations = writer?.retainedCleanupRevocations;
+    const originalCases = writer?.originalCases;
+    assert.ok(
+      writer && native && writerCapture && stale && retainedRevocations && originalCases?.genesis,
+    );
+    const { intent, checkMemory } = observeFileSelectionCleanupIntent(journal);
+    assert.ok(native.intent === intent && writerCapture.intent === intent);
+    const revocations = await readFileSelectionRevocationArchiveMembers(journal);
+    // Case readback finishes by checking the currently issued mints and exact custody bytes.
+    const { selection, phaseA, documents } = await readFileSelectionCaseIntentRecords(journal);
+    checkMemory();
+    assert.equal(writer.nativeSettlement, native);
+    assert.equal(writer.writerSettlement, writerCapture);
+    assert.equal(writer.staleRevocation, stale);
+    assert.equal(writer.retainedCleanupRevocations, retainedRevocations);
+    assert.equal(writer.originalCases, originalCases);
+    assert.equal(revocations.ownershipSha256, selection.ownershipSha256);
+    assert.equal(revocations.intentSha256, selection.intentSha256);
+    assert.deepEqual(revocations.lineage, selection.lineage);
+    assert.deepEqual(native.observations.lineage, selection.lineage);
+    assert.deepEqual(writerCapture.observations.lineage, selection.lineage);
+    assert.equal(originalSelectionMint(journal, "writer")?.role, "client");
+    const body = journal.ownership.body;
+    for (const index of body.executorIds.keys())
+      assert.ok(originalSelectionExecutorMint(journal, selectionPeerRole(body, index).name));
+
+    const writerFacts = writerCapture.observations;
+    assert.deepEqual(writerFacts.retention.revisions[0], originalCases.genesis);
+    const nativeRows = native.observations.peers.flatMap(({ drain }) => drain.executions);
+    const committed = new Map<string, JobCommitted>();
+    for (const row of nativeRows) {
+      assert.ok(row.committed && !committed.has(row.identity.jobId));
+      committed.set(row.identity.jobId, row.committed);
+    }
+    const revision = {
+      "preferred-a": 3,
+      "preferred-b": 4,
+      "override-a": 5,
+    } as const;
+    let previous = writerFacts.seed;
+    const jobs: JobCommitted[] = [];
+    for (const member of selection.cases) {
+      const proof = object(JSON.parse(Buffer.from(member.bytes).toString("utf8")));
+      const workspace = object(proof.workspace);
+      const after = workspace.after as RecoveryWorkspaceCanary;
+      assert.deepEqual(workspace.before, previous);
+      if (member.name === "stale-executor") {
+        const intervention = object(workspace.intervention);
+        assert.deepEqual(intervention.receipt, stale.observation.response.body);
+      }
+      if (member.name === "stale-revision") {
+        const intervention = object(workspace.intervention);
+        assert.deepEqual(intervention.receipt, writerFacts.intervention);
+        assert.deepEqual(after, writerFacts.revised);
+        assert.deepEqual(
+          selectionRetentionRevision(6, member.name, after, writerFacts.intervention),
+          writerFacts.retention.revisions[5],
+        );
+      } else if (
+        member.name === "preferred-a" ||
+        member.name === "preferred-b" ||
+        member.name === "override-a"
+      ) {
+        const job = proof.job as Job;
+        const receipt = proof.receipt as CommitReceipt;
+        const terminal = object(object(proof.window).committed);
+        const row = committed.get(job.jobId);
+        assert.ok(row && terminal.jobId === job.jobId);
+        const { eventSeq, terminalVersion } = terminal;
+        assert.ok(typeof eventSeq === "number" && typeof terminalVersion === "number");
+        assertSelectionNativeTerminal(job, receipt, { eventSeq, terminalVersion }, row);
+        committed.delete(job.jobId);
+        jobs.push(row);
+        const version = revision[member.name];
+        assert.deepEqual(
+          selectionRetentionRevision(version, member.name, after, receipt),
+          writerFacts.retention.revisions[version - 1],
+        );
+      }
+      previous = after;
+    }
+    assert.equal(committed.size, 0);
+    assert.equal(jobs.length, 3);
+    return {
+      selection,
+      phaseA,
+      documents,
+      revocations,
+      jobs: structuredClone(jobs),
+      writer: structuredClone(writerFacts),
+      peers: native.observations.peers.map(({ original, drainedAt, close }) => ({
+        target: structuredClone(original.target),
+        ledgerId: original.ledgerId,
+        ledgerInstanceId: original.ledgerInstanceId,
+        drainedAt,
+        closedAt: close.checkedAt,
+      })),
+    };
+  } catch {
+    throw new Error("File-backed original selection settlement refused");
   }
 }
 
@@ -4823,7 +5205,7 @@ export async function operateSelection(input: {
     assert.equal(initialManifest.revision, binding.revision);
     assert.equal(initialManifest.manifestHash, binding.manifestHash);
     await assertFreshSelectionWorkspace(binding, initialManifest.manifest);
-    retainedRevisions.push({
+    const genesis = Object.freeze({
       version: 1,
       label: "create",
       revision: binding.revision,
@@ -4833,7 +5215,8 @@ export async function operateSelection(input: {
       commitId: null,
       commitDigest: null,
       receiptSha256: null,
-    });
+    } satisfies SelectionWorkspaceLedger["revisions"][number]);
+    retainedRevisions.push(genesis);
     await setSetupStage("create-conversations");
     for (const name of selectionCases) {
       const conversation = await createConversationWithRetry(
@@ -4921,7 +5304,14 @@ export async function operateSelection(input: {
     await setSetupStage("exercise-routing");
     const dispatchContext = recovery ? "recovery" : staged ? "staged" : "historical";
     if (!resumedCustody && dispatchContext !== "historical")
-      beginOriginalSelectionCases(journal, roles, dispatchContext, issuance.deployment, logical);
+      beginOriginalSelectionCases(
+        journal,
+        roles,
+        dispatchContext,
+        issuance.deployment,
+        logical,
+        genesis,
+      );
     async function perform(name: SelectionCase, configuration: Configuration) {
       const proof = await runCase({
         journal,
@@ -6115,6 +6505,7 @@ type SelectionWriterObservation = {
     response: WorkspaceLeaseReleaseReceipt;
   };
   readback: {
+    startedAt?: string;
     checkedAt: string;
     request: OperationRequest<"getCommitReceipt">;
     response: CommitReceipt;
@@ -6464,6 +6855,7 @@ export async function captureFileSelectionWriterSettlement(
   try {
     const writer = fileSelectionWriters.get(journal);
     assert.ok(writer && !writer.writerSettlementCaptureAttempted);
+    const intent = writer.cleanupIntent;
     const { lineage, seed, revised, intervention, retention } = structuredClone(basis);
     const expected = { lineage, seed, revised, intervention, retention };
     const released = await readFileSelectionWriterReleases(journal, expected);
@@ -6488,6 +6880,8 @@ export async function captureFileSelectionWriterSettlement(
     };
     const verification = await readFileSelectionWriterSettlement(journal, observations);
     assert.equal(verification.ownershipSha256, released.ownershipSha256);
+    const retained = retainOriginalSettlement(journal, writer, intent, observations);
+    if (retained) writer.writerSettlement = retained;
     return { verification, observations };
   } catch {
     throw new Error("File-backed selection writer settlement capture refused");
@@ -7632,6 +8026,7 @@ function beginOriginalSelectionCases(
   context: OriginalSelectionCases["context"],
   deployment: DeploymentIdentity,
   logical: string,
+  genesis?: OriginalSelectionCases["genesis"],
 ) {
   const writer = fileSelectionWriters.get(journal);
   if (
@@ -7657,7 +8052,8 @@ function beginOriginalSelectionCases(
       roles,
       context,
       logical,
-      lineageSha256: sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
+      lineageSha256: selectionCaseLineageSha256(journal.ownership),
+      ...(genesis ? { genesis: Object.freeze({ ...genesis }) } : {}),
       witnesses: [],
     };
   } catch {
@@ -7708,6 +8104,13 @@ function originalCaseRows(
     admissions: [inspect, dispatch] as const,
     exports: [inspectExport, dispatchExport] as const,
   };
+}
+
+/** Digest the exact case payload that a portable handoff must retain. */
+export function selectionCaseProofSha256(proof: SelectionCaseProof) {
+  const canonical = canonicalJson(proof);
+  assert.ok(Buffer.byteLength(canonical) <= 2 * 1024 * 1024);
+  return sha256(canonical);
 }
 
 /** Compare original saved ownership with the single unsaved progress update at case return. */
@@ -7802,10 +8205,7 @@ function prepareOriginalSelectionCaseReturn(input: {
   assert.equal(body.phases.length, 2);
   assert.equal(body.phases[1]?.phase, "b");
   assert.equal(body.issuanceDeployment, phaseB);
-  assert.equal(
-    sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
-    capture.lineageSha256,
-  );
+  assert.equal(selectionCaseLineageSha256(journal.ownership), capture.lineageSha256);
   assert.equal(configuration.version, phaseB.publicConfigurationVersion);
   assert.equal(sha256(canonicalJson(configuration)), phaseB.runtimeConfigSha256);
   assert.deepEqual(configuration.routing, {
@@ -7922,10 +8322,12 @@ function prepareOriginalSelectionCaseReturn(input: {
     assert.ok(terminalEvent && job.execution);
     assert.deepEqual(job.execution.lease.credential, role.credential);
   }
+  const proofSha256 = selectionCaseProofSha256(proof);
   const witness = {
     name,
     agentId,
     conversationId,
+    proofSha256,
     ...saved,
     ...rows,
     artifacts,
@@ -7956,7 +8358,7 @@ function prepareOriginalSelectionCaseReturn(input: {
   sanitizeSelectionIntent.call(capture.roles, witness, [...journal.tokens, journal.key]);
   const bytes = canonicalJson(witness);
   assert.ok(Buffer.byteLength(bytes) <= 131_072);
-  return { bytes, ownershipSha256: saved.ownershipSha256 };
+  return { bytes, ownershipSha256: saved.ownershipSha256, proof, proofSha256 };
 }
 
 async function runCase(input: {
@@ -8099,7 +8501,8 @@ async function runCase(input: {
     previous = await publicBytes(client, before);
   progress("snapshot-peers");
   const snapshots = await Promise.all(peers.map((p) => p.snapshot()));
-  const stale = name.startsWith("stale-") || name === "expired-grant";
+  const refusal = selectionCaseRefusal(name);
+  const stale = refusal !== undefined;
   const inspectPrompt = selectionCasePrompts(name).inspect;
   let inspectAdmission: AdmissionReceipt | undefined,
     cached: SelectionTranscript | undefined,
@@ -8220,14 +8623,7 @@ async function runCase(input: {
         targets: peers.map((p) => p.target),
         ranked: configuration.routing.targetIds,
         selected,
-        ...(stale
-          ? {
-              refusal:
-                name === "stale-revision"
-                  ? "Workspace base changed"
-                  : "No currently eligible configured target accepts these tool arguments",
-            }
-          : {}),
+        ...(refusal ? { refusal } : {}),
       },
       clientCredential: role.credential,
       progress,
@@ -8521,6 +8917,7 @@ async function runCase(input: {
           selectionCaseSavedOwnershipSha256(journal.ownership, name, "snapshot-peers"),
           pending.ownershipSha256,
         );
+        assert.equal(selectionCaseProofSha256(pending.proof), pending.proofSha256);
         capture.witnesses.push(pending.bytes);
       } catch {
         // Unsaved ownership drift prevents retention without changing the legacy result.
