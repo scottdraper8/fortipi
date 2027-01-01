@@ -11,7 +11,11 @@ import {
   type Task,
 } from "../packages/fortipi-contract/dist/index.js";
 import { immutableIdentity } from "../packages/fortipi-executor/dist/policy.js";
-import type { SelectionCase, selectionExport } from "../tests/clients/live-selection-tools.ts";
+import {
+  checkSelectionContextArguments,
+  type SelectionCase,
+  type selectionExport,
+} from "../tests/clients/live-selection-tools.ts";
 
 const eventTypes = new Set<string>(knownEventTypes);
 const positives = new Set<SelectionCase>(["preferred-a", "preferred-b", "override-a"]);
@@ -115,17 +119,23 @@ function checkExport(
   assert.deepEqual(transcript.jobs, job ? [job] : []);
 }
 
-function checkPiCuts(inspect: Turn["transcript"], dispatch: Turn["transcript"], positive: boolean) {
+function checkContextCut(inspect: Turn["transcript"]) {
   const [context] = inspect.calls;
-  const [repeated, execution] = dispatch.calls;
-  assert.ok(inspect.calls.length === 1 && dispatch.calls.length === 2 && context && execution);
+  assert.ok(inspect.calls.length === 1 && context);
   assert.equal(context.name, "fortipi_context");
   assert.equal(context.result.isError, false);
+  assert.ok(sequence(context.entryId) > 0 && context.entryId < sequence(context.resultEntryId));
+  assert.ok(context.resultEntryId <= inspect.piEntryThrough);
+  return context;
+}
+
+function checkPiCuts(inspect: Turn["transcript"], dispatch: Turn["transcript"], positive: boolean) {
+  const context = checkContextCut(inspect);
+  const [repeated, execution] = dispatch.calls;
+  assert.ok(dispatch.calls.length === 2 && execution);
   assert.deepEqual(repeated, context);
   assert.equal(execution.name, "fortipi_dispatch");
   assert.equal(execution.result.isError, !positive);
-  assert.ok(sequence(context.entryId) > 0 && context.entryId < sequence(context.resultEntryId));
-  assert.ok(context.resultEntryId <= inspect.piEntryThrough);
   assert.ok(inspect.piEntryThrough < sequence(execution.entryId));
   assert.ok(execution.entryId < sequence(execution.resultEntryId));
   assert.ok(execution.resultEntryId <= dispatch.piEntryThrough);
@@ -338,6 +348,75 @@ function observeJob(
   };
 }
 
+function checkDurableEvent(
+  event: DurableEvent,
+  conversationId: string,
+  deploymentId: string,
+  eventIds: Set<string>,
+  expectedSeq: number,
+) {
+  assert.ok(event.durability === "durable" && eventTypes.has(event.type));
+  assert.equal(event.conversationId, conversationId);
+  assert.equal(event.deploymentId, deploymentId);
+  assert.ok(event.eventId && !eventIds.has(event.eventId));
+  eventIds.add(event.eventId);
+  assert.equal(sequence(event.eventSeq), expectedSeq);
+}
+
+/** Match the first export to the completed inspect turn before any intervention. */
+export function checkSelectionInspectPrefix({
+  agentId,
+  conversationId,
+  deploymentId,
+  workspaceId,
+  fresh,
+  subscription,
+  events,
+  inspect,
+  exportCursor,
+  cursor,
+}: Pick<
+  SelectionCaseClosureWindow,
+  "agentId" | "conversationId" | "fresh" | "subscription" | "events" | "inspect"
+> & { deploymentId: string; workspaceId: string; exportCursor: number; cursor: number }) {
+  const start = checkInitialProjection(fresh, agentId, conversationId);
+  assert.equal(start, checkInitialProjection(subscription, agentId, conversationId));
+  assert.ok(events.length > 0 && events.length <= maxEvents);
+  assert.equal(sequence(cursor), start + events.length);
+  assert.ok(start < sequence(inspect.receipt.eventSeq));
+  assert.equal(inspect.task.taskId, inspect.receipt.taskId);
+  assert.equal(inspect.task.conversationId, conversationId);
+  assert.equal(inspect.task.status.state, "completed");
+  checkExport(inspect, agentId, conversationId, [inspect]);
+  checkSelectionContextArguments(checkContextCut(inspect.transcript).arguments, workspaceId);
+  assert.ok(inspect.transcript.through <= sequence(exportCursor) && exportCursor <= cursor);
+
+  const inspection: TaskCursor = { turn: inspect, version: 0 };
+  const eventIds = new Set<string>();
+  let admitted = false;
+  for (const [offset, event] of events.entries()) {
+    checkDurableEvent(event, conversationId, deploymentId, eventIds, start + offset + 1);
+    if (event.eventSeq === inspect.receipt.eventSeq) {
+      checkUserAdmission(event, inspect);
+      admitted = true;
+    } else if (event.type === "message.committed") {
+      assert.notEqual(field(event.payload, "role"), "user");
+    }
+    if (event.taskId !== undefined) assert.equal(event.taskId, inspect.task.taskId);
+    if (event.type.startsWith("task.")) {
+      assert.equal(event.taskId, inspect.task.taskId);
+      observeTask(inspection, event);
+      if (event.type === "task.waiting")
+        assert.notEqual(field(field(event.payload, "status"), "reason"), "human-approval");
+    }
+    assert.equal(event.jobId, undefined);
+    assert.ok(!/^(approval\.|job\.|tool\.execution\.)/.test(event.type));
+    assert.notEqual(event.type, "workspace.revision.committed");
+  }
+  assert.ok(admitted && inspection.terminal !== undefined);
+  assert.ok(inspection.terminal <= inspect.transcript.through);
+}
+
 /** Intersect supplied SDK observations, without establishing their provenance. */
 export function readSelectionCaseClosureWindow(input: SelectionCaseClosureWindow) {
   const { agentId, conversationId, name, events, inspect, dispatch, job } = input;
@@ -373,12 +452,7 @@ export function readSelectionCaseClosureWindow(input: SelectionCaseClosureWindow
   const eventIds = new Set<string>();
   let cursor = start;
   for (const event of events) {
-    assert.ok(event.durability === "durable" && eventTypes.has(event.type));
-    assert.equal(event.conversationId, conversationId);
-    assert.equal(event.deploymentId, deploymentId);
-    assert.ok(event.eventId && !eventIds.has(event.eventId));
-    eventIds.add(event.eventId);
-    assert.equal(sequence(event.eventSeq), ++cursor);
+    checkDurableEvent(event, conversationId, deploymentId, eventIds, ++cursor);
     if (event.eventSeq === inspect.receipt.eventSeq) checkUserAdmission(event, inspect);
     if (event.eventSeq === dispatch.receipt.eventSeq) checkUserAdmission(event, dispatch);
     if (event.type === "message.committed" && field(event.payload, "role") === "user")

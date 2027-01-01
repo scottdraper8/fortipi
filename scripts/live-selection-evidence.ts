@@ -137,7 +137,10 @@ import {
   type SelectionWorkspaceLedger,
   stableReleaseAgentRequestId,
 } from "./release-resource-identities.ts";
-import { readSelectionCaseClosureWindow } from "./selection-case-closure.ts";
+import {
+  checkSelectionInspectPrefix,
+  readSelectionCaseClosureWindow,
+} from "./selection-case-closure.ts";
 import { storeSelectionRevocationCapture } from "./selection-revocation-capture-storage.ts";
 import {
   type ArtifactReference,
@@ -1514,9 +1517,17 @@ export async function sendSelectionTurn(
   };
   body.admissions.push(row);
   await journal.save();
-  const receipt = await deviceReadRequests()(() =>
-    client.conversations.send(conversationId, row.input),
-  );
+  const writer = fileSelectionWriters.get(journal);
+  let receipt: AdmissionReceipt;
+  if (name === "stale-executor" && turn === "dispatch" && writer?.originalStaleAttempted) {
+    const original = writer.originalStaleCase;
+    assert.ok(original, originalStaleCaseRefusal);
+    receipt = await original.sendDispatch(client, row);
+  } else {
+    receipt = await deviceReadRequests()(() =>
+      client.conversations.send(conversationId, row.input),
+    );
+  }
   wire("AdmissionReceipt", receipt);
   row.receipt = structuredClone(receipt);
   row.state = "known";
@@ -2783,10 +2794,9 @@ async function inspectPrivateSelectionRecord(directory: string, path: string) {
   return stat;
 }
 
-async function assertPrivateSelectionRecordBytes(directory: string, path: string, bytes: Buffer) {
-  assert.ok(bytes.length <= 1_048_576);
+async function privateSelectionRecordBytes(directory: string, path: string, maximum: number) {
   const before = await inspectPrivateSelectionRecord(directory, path);
-  assert.ok(bytes.equals(await regularBytes(path, bytes.length)));
+  const bytes = await regularBytes(path, maximum);
   const after = await fs.lstat(path);
   assert.ok(
     after.dev === before.dev &&
@@ -2798,6 +2808,12 @@ async function assertPrivateSelectionRecordBytes(directory: string, path: string
       after.mtimeMs === before.mtimeMs &&
       after.ctimeMs === before.ctimeMs,
   );
+  return bytes;
+}
+
+async function assertPrivateSelectionRecordBytes(directory: string, path: string, bytes: Buffer) {
+  assert.ok(bytes.length <= 1_048_576);
+  assert.ok(bytes.equals(await privateSelectionRecordBytes(directory, path, bytes.length)));
 }
 
 function assertPrivateSelectionOwnershipBytes(directory: string, bytes: Buffer) {
@@ -2859,7 +2875,9 @@ type OriginalSelectionCases = {
 
 type FileSelectionWriter = {
   directory: string;
-  persist: SelectionJournal["persist"];
+  persist: (
+    ...args: Parameters<SelectionJournal["persist"]>
+  ) => Promise<{ ownershipSha256: string; custodySha256: string }>;
   intentAttempted: boolean;
   intentInFlight: boolean;
   staleIntentAttempted: boolean;
@@ -2880,12 +2898,15 @@ type FileSelectionWriter = {
   nativeSettlement?: RetainedOriginalSettlement<NativeSelectionSettlementObservations>;
   nativeClosers?: WeakMap<object, NativeSelectionClose>;
   originalCases?: OriginalSelectionCases;
+  originalStaleCase?: OriginalStaleCaseCapability;
+  originalStaleAttempted?: boolean;
   writerReleaseCaptureFailed?: boolean;
   writerReleases?: FileSelectionWriterRelease[];
   writerSettlementCaptureAttempted?: boolean;
   writerSettlement?: RetainedOriginalSettlement<SelectionWriterSettlementObservations>;
   activeSaves: number;
   savedOwnershipSha256: string | null;
+  savedCustodySha256: string | null;
 };
 const fileSelectionWriters = new WeakMap<SelectionJournal, FileSelectionWriter>();
 const sanitizeSelectionIntent = RoleContext.prototype.assertSanitized;
@@ -3012,6 +3033,9 @@ async function runFileSelectionStaleExecutorIntent(
   const refusal = "File-backed stale executor intent refused";
   if (!writer || writer.staleIntentAttempted || writer.intentInFlight || writer.activeSaves !== 0)
     throw new Error(refusal);
+  const original = writer.originalStaleCase;
+  if (writer.originalStaleAttempted && (!capture || !original?.captureReady))
+    throw new Error(refusal);
   writer.staleIntentAttempted = true;
   writer.intentInFlight = true;
   try {
@@ -3038,6 +3062,7 @@ async function runFileSelectionStaleExecutorIntent(
       (entry) => entry.target.executorId === selected.executorId,
     );
     assert.ok(owned && !duplicate);
+    if (original) assert.equal(owned, body.executorRevocations[0]);
     assert.deepEqual(selected, owned.target);
     assertDistinctSelectionCredentials(body);
     const peer = selectionPeerRole(body, body.executorRevocations.indexOf(owned));
@@ -3050,7 +3075,8 @@ async function runFileSelectionStaleExecutorIntent(
     };
     sanitizeSelectionIntent.call(roles, snapshot, journal.tokens);
     const checkOwnership = async () => {
-      await assertPrivateSelectionOwnershipBytes(directory, bytes);
+      if (original) await original.assertCurrentRecords();
+      else await assertPrivateSelectionOwnershipBytes(directory, bytes);
       assert.equal(journal.roles, roles);
       assert.ok(bytes.equals(Buffer.from(`${canonicalJson(journal.ownership)}\n`)));
     };
@@ -3063,6 +3089,7 @@ async function runFileSelectionStaleExecutorIntent(
     const checkIntent = async () => {
       await assertPrivateSelectionRecordBytes(directory, marker, intentBytes);
       await checkOwnership();
+      original?.assertInspectionSource();
     };
     await checkIntent();
     if (!capture) return { request };
@@ -3075,6 +3102,7 @@ async function runFileSelectionStaleExecutorIntent(
       request,
       Date.now() + 15_000,
       checkIntent,
+      original,
     );
     await checkIntent();
     const stale: NonNullable<FileSelectionWriter["staleRevocation"]> = {
@@ -3114,10 +3142,12 @@ async function observeOwnedSelectionRevocation(
   request: SelectionRevocationRequest,
   deadline: number,
   checkIntent: () => Promise<void>,
+  original?: OriginalStaleCaseCapability,
 ) {
   const handle = reserveSelectionRevocation.call(roles, request);
   while (true) {
     await checkIntent();
+    original?.assertInspectionSource();
     const observed = await observeSelectionRevocation.call(roles, request, deadline);
     if (readSelectionRevocation.call(roles, observed).response.status === 200) break;
     assert.ok(Date.now() + 100 < deadline);
@@ -4189,14 +4219,20 @@ export function fileSelectionJournal(
   key: string,
 ) {
   const paths = selectionJournalPaths(directory);
-  const persist: SelectionJournal["persist"] = async (ownership, custody) => {
+  const persist: FileSelectionWriter["persist"] = async (ownership, custody) => {
+    let custodySha256: string;
     try {
-      await saveJson(paths.custody, selectionCustodyDocument(ownership, custody), false);
+      custodySha256 = await saveJson(
+        paths.custody,
+        selectionCustodyDocument(ownership, custody),
+        false,
+      );
     } catch (error) {
       throw selectionJournalError("persist-custody", error);
     }
     try {
-      await saveJson(paths.ownership, ownership, false);
+      const ownershipSha256 = await saveJson(paths.ownership, ownership, false);
+      return { ownershipSha256, custodySha256 };
     } catch (error) {
       throw selectionJournalError("persist-ownership", error);
     }
@@ -4209,6 +4245,7 @@ export function fileSelectionJournal(
     staleIntentAttempted: false,
     activeSaves: 0,
     savedOwnershipSha256: null,
+    savedCustodySha256: null,
   };
   const journal = new SelectionJournal(
     owned,
@@ -4216,14 +4253,19 @@ export function fileSelectionJournal(
     key,
     async (ownership, custody) => {
       assert.ok(!writer.intentInFlight, "Selection intent write in progress");
+      const original = writer.originalStaleCase;
+      assert.ok(!original || writer.activeSaves === 0, "Original selection save in progress");
       writer.activeSaves++;
       delete writer.cleanupIntent;
-      writer.savedOwnershipSha256 = null;
       try {
-        await persist(ownership, custody);
-        writer.savedOwnershipSha256 = sha256(`${canonicalJson(ownership)}\n`);
+        if (original) await original.assertPriorRecords();
+        writer.savedOwnershipSha256 = writer.savedCustodySha256 = null;
+        const saved = await persist(ownership, custody);
+        writer.savedOwnershipSha256 = saved.ownershipSha256;
+        writer.savedCustodySha256 = saved.custodySha256;
+        if (original) await original.assertPriorRecords();
       } catch (error) {
-        writer.savedOwnershipSha256 = null;
+        writer.savedOwnershipSha256 = writer.savedCustodySha256 = null;
         throw error;
       } finally {
         writer.activeSaves--;
@@ -7624,11 +7666,16 @@ async function installedClient(
   installed: Installed,
   endpoint: string,
   token: string,
+  fetch?: typeof globalThis.fetch,
 ): Promise<FortiPiClient> {
   const sdk = (await import(
     pathToFileURL(installed.resolveExport(`@${installed.candidate.scope}/fortipi-client/node`)).href
   )) as typeof import("../packages/fortipi-client/dist/node.js");
-  return new sdk.FortiPiClient({ endpoint, credentials: async () => token });
+  return new sdk.FortiPiClient({
+    endpoint,
+    credentials: async () => token,
+    ...(fetch ? { fetch } : {}),
+  });
 }
 export function selectionObservedJobId(
   events: DurableEvent[],
@@ -7967,6 +8014,7 @@ async function caseClient(
   installed: Installed,
   name: SelectionCase,
   progress: (step: SelectionSetupStep) => void,
+  original?: OriginalStaleCaseCapability,
 ) {
   const resources = caseScope(journal.ownership.body, name);
   const expiry = name === "expired-grant" ? Date.now() + 120000 : undefined;
@@ -7985,7 +8033,12 @@ async function caseClient(
   );
   return {
     role,
-    client: await installedClient(installed, journal.roles.endpoint, role.token),
+    client: await installedClient(
+      installed,
+      journal.roles.endpoint,
+      role.token,
+      original?.guardedFetch,
+    ),
     exporter: {
       client: await installedClient(installed, journal.roles.endpoint, reader.token),
       credential: reader.credential,
@@ -8083,6 +8136,7 @@ type OriginalCaseSubscription = {
   closing: boolean;
   snapshot?: ReturnType<typeof emptySelectionCaseProjection>;
   identity?: TicketIdentity;
+  dispatchAbort?: AbortController;
 };
 type CaseExport = Awaited<ReturnType<typeof exported>>;
 
@@ -8361,7 +8415,426 @@ function prepareOriginalSelectionCaseReturn(input: {
   return { bytes, ownershipSha256: saved.ownershipSha256, proof, proofSha256 };
 }
 
-async function runCase(input: {
+const originalStaleCaseRefusal = "Original stale executor case refused";
+
+// Deliberately not constructed by any live selection entrypoint.
+class OriginalStaleCaseCapability {
+  readonly #journal: SelectionJournal;
+  readonly #writer: FileSelectionWriter;
+  readonly #cohort: OriginalSelectionCases;
+  readonly #index: number;
+  #captureReady = false;
+  #receiptInstalled = false;
+  #dispatch:
+    | {
+        origin: string;
+        row: SelectionOwnedAdmission;
+        signal: AbortSignal;
+        ownershipSha256: string;
+        custodySha256: string;
+        state: "ready" | "checking" | "sent" | "accepted" | "refused";
+      }
+    | undefined;
+  #inspection:
+    | {
+        source: OriginalCaseSubscription;
+        stream: Subscription;
+        scope: string;
+        events: readonly DurableEvent[];
+        cursor: number;
+        eventCount: number;
+        rows: string;
+      }
+    | undefined;
+
+  constructor(journal: SelectionJournal) {
+    const writer = fileSelectionWriters.get(journal);
+    assert.ok(writer?.originalCases, originalStaleCaseRefusal);
+    this.#journal = journal;
+    this.#writer = writer;
+    this.#cohort = writer.originalCases;
+    this.#index = this.#cohort.witnesses.length;
+  }
+
+  get captureReady() {
+    return this.#captureReady;
+  }
+
+  static async enter(capability: OriginalStaleCaseCapability, input: RunSelectionCaseInput) {
+    try {
+      const { journal } = input;
+      assert.ok(
+        capability instanceof OriginalStaleCaseCapability && capability.#journal === journal,
+      );
+      const writer = capability.#writer;
+      assert.equal(fileSelectionWriters.get(journal), writer);
+      assert.ok(!writer.originalStaleCase && !writer.originalStaleAttempted);
+      writer.originalStaleAttempted = true;
+      writer.originalStaleCase = capability;
+      try {
+        const { name, dispatchContext, configuration } = input;
+        const { body } = journal.ownership;
+        const deployment = body.issuanceDeployment;
+        assert.equal(name, "stale-executor");
+        assert.equal(dispatchContext, capability.#cohort.context);
+        assert.ok(deployment && !writer.staleIntentAttempted && !writer.staleRevocation);
+        assert.ok(!writer.intentInFlight && writer.activeSaves === 0);
+        assert.equal(configuration.version, deployment.publicConfigurationVersion);
+        assert.equal(sha256(canonicalJson(configuration)), deployment.runtimeConfigSha256);
+        assert.equal(body.admissions.length, capability.#index * 2);
+        assert.equal(body.exports.length, capability.#index * 2);
+        const previous = originalSelectionCaseOrder[capability.#index - 1];
+        await capability.assertCurrentRecords(previous);
+      } catch (error) {
+        capability[Symbol.dispose]();
+        throw error;
+      }
+      return capability;
+    } catch {
+      throw new Error(originalStaleCaseRefusal);
+    }
+  }
+
+  [Symbol.dispose]() {
+    delete this.#writer.originalStaleCase;
+    this.#inspection = undefined;
+  }
+
+  #assertCohort() {
+    const journal = this.#journal;
+    const writer = this.#writer;
+    const { body } = journal.ownership;
+    assert.ok(
+      fileSelectionWriters.get(journal) === writer &&
+        writer.originalStaleCase === this &&
+        writer.originalCases === this.#cohort &&
+        journal.roles === this.#cohort.roles &&
+        this.#cohort.witnesses.length === this.#index &&
+        originalSelectionCaseOrder[this.#index] === "stale-executor" &&
+        !writer.intentAttempted &&
+        !body.cleanupIntentAt &&
+        body.mode === "perform" &&
+        body.setupStage === "exercise-routing" &&
+        body.nativeClosure === "running" &&
+        selectionCaseLineageSha256(journal.ownership) === this.#cohort.lineageSha256,
+      originalStaleCaseRefusal,
+    );
+  }
+
+  async assertPriorRecords() {
+    this.#assertCohort();
+    const writer = this.#writer;
+    const { directory, savedOwnershipSha256, savedCustodySha256, staleRevocation } = writer;
+    assert.ok(savedOwnershipSha256 && savedCustodySha256, originalStaleCaseRefusal);
+    if (this.#receiptInstalled) {
+      assert.ok(staleRevocation?.capturedBytes);
+      const { request, response } = staleRevocation.observation;
+      const row = this.#journal.ownership.body.executorRevocations[0];
+      assert.ok(
+        row?.target.executorId === request.path.id &&
+          row.target.generation === request.body.expectedGeneration &&
+          row.requestId === request.body.requestId &&
+          canonicalJson(row.receipt) === canonicalJson(response.body),
+        originalStaleCaseRefusal,
+      );
+    }
+    const paths = selectionJournalPaths(directory);
+    const check = async (path: string, digest: string) =>
+      assert.ok(sha256(await privateSelectionRecordBytes(directory, path, 1_048_576)) === digest);
+    await check(paths.custody, savedCustodySha256);
+    await check(paths.ownership, savedOwnershipSha256);
+    if (staleRevocation?.capturedBytes) {
+      await assertPrivateSelectionRecordBytes(
+        directory,
+        resolve(directory, "stale-executor-revocation-intent.json"),
+        staleRevocation.intentBytes,
+      );
+      await assertPrivateSelectionRecordBytes(
+        directory,
+        resolve(directory, "stale-executor-capture/revocation-observations/owned-revocations.json"),
+        staleRevocation.capturedBytes,
+      );
+    }
+    this.#assertCohort();
+    assert.ok(
+      writer.savedOwnershipSha256 === savedOwnershipSha256 &&
+        writer.savedCustodySha256 === savedCustodySha256 &&
+        writer.staleRevocation === staleRevocation,
+      originalStaleCaseRefusal,
+    );
+  }
+
+  async assertCurrentRecords(previous?: SelectionCase) {
+    await this.assertPriorRecords();
+    this.#assertCurrentDigests(previous);
+  }
+
+  #assertCurrentDigests(previous?: SelectionCase) {
+    this.#assertCohort();
+    const { ownership, custody } = this.#journal;
+    const { savedOwnershipSha256, savedCustodySha256, activeSaves } = this.#writer;
+    const ownershipSha256 = previous
+      ? selectionCaseSavedOwnershipSha256(ownership, previous, "snapshot-peers")
+      : sha256(`${canonicalJson(ownership)}\n`);
+    if (previous) {
+      const bytes = this.#cohort.witnesses[this.#index - 1];
+      assert.ok(bytes);
+      const witness = object(JSON.parse(bytes));
+      assert.ok(witness.name === previous && witness.ownershipSha256 === ownershipSha256);
+    }
+    assert.ok(
+      activeSaves === 0 &&
+        ownershipSha256 === savedOwnershipSha256 &&
+        sha256(`${canonicalJson(selectionCustodyDocument(ownership, custody))}\n`) ===
+          savedCustodySha256,
+      originalStaleCaseRefusal,
+    );
+  }
+
+  assertInspectionSource() {
+    const inspection = this.#inspection;
+    const { admissions, exports } = this.#journal.ownership.body;
+    const index = this.#index * 2;
+    assert.ok(
+      inspection &&
+        !inspection.source.invalid &&
+        !inspection.source.closing &&
+        inspection.stream.cursor === inspection.cursor &&
+        canonicalJson(inspection.stream.scope) === inspection.scope &&
+        inspection.events.length === inspection.eventCount &&
+        canonicalJson([admissions[index], exports[index]]) === inspection.rows,
+      originalStaleCaseRefusal,
+    );
+    const signal = inspection.source.dispatchAbort?.signal;
+    assert.ok(signal && !signal.aborted, originalStaleCaseRefusal);
+    return signal;
+  }
+
+  #pendingDispatch(expected: SelectionOwnedAdmission) {
+    const { body } = this.#journal.ownership;
+    const origin = this.#journal.roles.endpoint;
+    const inspection = body.admissions[this.#index * 2];
+    const row = body.admissions.at(-1);
+    assert.ok(
+      this.#receiptInstalled &&
+        body.issuanceDeployment?.origin === origin &&
+        body.setupCase === "stale-executor" &&
+        body.setupStep === "dispatch-turn" &&
+        body.admissions.length === this.#index * 2 + 2 &&
+        row === expected &&
+        row.name === "stale-executor" &&
+        row.turn === "dispatch" &&
+        row.state === "unknown" &&
+        row.receipt === undefined &&
+        row.task === undefined &&
+        row.conversationId === inspection?.conversationId &&
+        canonicalJson(row.clientCredential) === canonicalJson(inspection.clientCredential),
+      originalStaleCaseRefusal,
+    );
+    return { row, origin };
+  }
+
+  async sendDispatch(
+    client: Parameters<typeof sendSelectionTurn>[1],
+    row: SelectionOwnedAdmission,
+  ) {
+    try {
+      const { savedOwnershipSha256, savedCustodySha256 } = this.#writer;
+      assert.ok(!this.#dispatch && savedOwnershipSha256 && savedCustodySha256);
+      const { origin } = this.#pendingDispatch(row);
+      const signal = this.assertInspectionSource();
+      this.#dispatch = {
+        origin,
+        row,
+        signal,
+        ownershipSha256: savedOwnershipSha256,
+        custodySha256: savedCustodySha256,
+        state: "ready",
+      };
+      const receipt = await client.conversations.send(row.conversationId, row.input, { signal });
+      assert.equal(this.#dispatch.state, "sent");
+      this.#dispatch.state = "accepted";
+      return receipt;
+    } catch {
+      if (this.#dispatch) this.#dispatch.state = "refused";
+      throw new Error(originalStaleCaseRefusal);
+    }
+  }
+
+  readonly guardedFetch: typeof globalThis.fetch = async (target, init) => {
+    if (!this.#receiptInstalled) return globalThis.fetch(target, init);
+    const dispatch = this.#dispatch;
+    try {
+      assert.ok(dispatch);
+      if (
+        typeof target === "string" &&
+        init?.method === "GET" &&
+        init.body === undefined &&
+        init.redirect === "manual" &&
+        ((dispatch.state === "ready" && target === `${dispatch.origin}/v1/protocol`) ||
+          (dispatch.state === "accepted" && target.startsWith(`${dispatch.origin}/`)))
+      ) {
+        return globalThis.fetch(target, init);
+      }
+      assert.equal(dispatch.state, "ready");
+      dispatch.state = "checking";
+      await this.assertPriorRecords();
+      this.#assertCurrentDigests();
+      // Bind the SDK's serialized request to the same admission that passed readback.
+      const { row, origin } = this.#pendingDispatch(dispatch.row);
+      assert.ok(
+        dispatch.state === "checking" &&
+          !this.#writer.intentInFlight &&
+          this.#writer.savedOwnershipSha256 === dispatch.ownershipSha256 &&
+          this.#writer.savedCustodySha256 === dispatch.custodySha256 &&
+          origin === dispatch.origin &&
+          target ===
+            `${origin}/v1/conversations/${encodeURIComponent(row.conversationId)}/messages` &&
+          init?.method === "POST" &&
+          init.body === canonicalJson(row.input) &&
+          init.redirect === "manual" &&
+          init.signal &&
+          !init.signal.aborted,
+      );
+      assert.equal(this.assertInspectionSource(), dispatch.signal);
+      // Reserve the single outbound send before handing off to fetch, even if its reply is lost.
+      dispatch.state = "sent";
+    } catch {
+      if (dispatch) dispatch.state = "refused";
+      throw new Error(originalStaleCaseRefusal);
+    }
+    return globalThis.fetch(target, init);
+  };
+
+  async intervene(input: {
+    selected: NativeTarget;
+    inspected: Awaited<ReturnType<typeof sendSelectionTurn>>;
+    inspectExport: CaseExport;
+    progress: RunSelectionCaseInput["progress"];
+    source: OriginalCaseSubscription | undefined;
+    stream: Subscription;
+    fresh: ConversationProjection;
+    events: readonly DurableEvent[];
+    role: IssuedRole;
+  }) {
+    try {
+      const { selected, inspected, inspectExport, progress, source, stream, fresh, events, role } =
+        input;
+      const journal = this.#journal;
+      const { body } = journal.ownership;
+      await this.assertCurrentRecords();
+      const [row] = body.executorRevocations;
+      const tail = this.#index * 2;
+      const { row: admission, receipt: inspectReceipt } = inspected;
+      const { row: exported, transcript, cursor: exportCursor } = inspectExport;
+      assert.ok(
+        row &&
+          selected.executorId === body.executorIds[0] &&
+          canonicalJson(row.target) === canonicalJson(selected) &&
+          body.executorRevocations.filter(({ target }) => target.executorId === selected.executorId)
+            .length === 1 &&
+          body.executorRevocations.every(({ receipt }) => receipt === undefined) &&
+          originalSelectionExecutorMint(journal, "peer-a"),
+      );
+      assert.ok(
+        body.setupCase === "stale-executor" &&
+          body.setupStep === "inspect-turn" &&
+          body.admissions.length === tail + 1 &&
+          body.admissions[tail] === admission &&
+          admission.name === "stale-executor" &&
+          admission.turn === "inspect" &&
+          admission.state === "known" &&
+          admission.task &&
+          body.exports.length === tail + 1 &&
+          body.exports[tail] === exported &&
+          exported.conversationId === admission.conversationId &&
+          exported.operationId === inspectExport.operationId,
+      );
+      assert.deepEqual(admission.receipt, inspectReceipt);
+      assert.deepEqual(admission.clientCredential, role.credential);
+      const { agentId, workspaceId } = body;
+      const { conversationId } = admission;
+      const identity = source?.identity;
+      const deploymentId = this.#cohort.logical;
+      assert.ok(
+        agentId &&
+          workspaceId &&
+          source?.snapshot &&
+          identity?.role === "client" &&
+          exportCursor !== undefined,
+      );
+      assert.equal(identity.deploymentId, deploymentId);
+      assert.deepEqual(identity.credential, role.credential);
+      assert.equal(identity.credentialExpiresAt, role.expiresAt);
+      const scope = stream.scope;
+      assert.deepEqual(scope, {
+        origin: body.issuanceDeployment?.origin,
+        agentId,
+        conversationId,
+        identity,
+      });
+      const cursor = stream.cursor;
+      checkSelectionInspectPrefix({
+        agentId,
+        conversationId,
+        deploymentId,
+        workspaceId,
+        fresh,
+        subscription: source.snapshot,
+        events,
+        inspect: {
+          receipt: inspectReceipt,
+          task: admission.task,
+          content: admission.input.content,
+          transcript,
+        },
+        exportCursor,
+        cursor,
+      });
+      this.#inspection = {
+        source,
+        stream,
+        scope: canonicalJson(scope),
+        events,
+        cursor,
+        eventCount: events.length,
+        rows: canonicalJson([admission, exported]),
+      };
+      this.assertInspectionSource();
+      const expected = canonicalJson({
+        ...journal.ownership,
+        body: { ...body, setupStep: "executor-intervention" },
+      });
+      const custody = this.#writer.savedCustodySha256;
+      progress("executor-intervention");
+      assert.ok(
+        canonicalJson(journal.ownership) === expected &&
+          sha256(
+            `${canonicalJson(selectionCustodyDocument(journal.ownership, journal.custody))}\n`,
+          ) === custody,
+      );
+      await journal.save();
+      this.assertInspectionSource();
+      this.#captureReady = true;
+      const { record } = await captureFileSelectionStaleExecutor(journal, selected);
+      await this.assertCurrentRecords();
+      this.assertInspectionSource();
+      assert.equal(body.executorRevocations[0], row);
+      const receipt = record.response.body;
+      row.receipt = receipt;
+      this.#receiptInstalled = true;
+      await journal.save();
+      await this.assertCurrentRecords();
+      return receipt;
+    } catch {
+      throw new Error(originalStaleCaseRefusal);
+    } finally {
+      this.#captureReady = false;
+    }
+  }
+}
+
+type RunSelectionCaseInput = {
   journal: SelectionJournal;
   installed: Installed;
   name: SelectionCase;
@@ -8371,7 +8844,14 @@ async function runCase(input: {
   writer: FortiPiClient;
   progress: (step: SelectionSetupStep) => void;
   dispatchContext: SelectionDispatchContext;
-}): Promise<SelectionCaseProof> {
+  originalStaleCase?: OriginalStaleCaseCapability;
+};
+
+async function runCase(input: RunSelectionCaseInput): Promise<SelectionCaseProof> {
+  using originalStaleCase =
+    input.originalStaleCase === undefined
+      ? undefined
+      : await OriginalStaleCaseCapability.enter(input.originalStaleCase, input);
   const {
       journal,
       installed,
@@ -8385,16 +8865,29 @@ async function runCase(input: {
     } = input,
     body = journal.ownership.body;
   const fileWriter = fileSelectionWriters.get(journal);
+  if (!originalStaleCase && name === "stale-executor" && fileWriter?.originalStaleAttempted)
+    throw new Error(originalStaleCaseRefusal);
   const capture = fileWriter?.originalCases;
   const source: OriginalCaseSubscription | undefined =
     capture && originalSelectionCaseOrder[capture.witnesses.length] === name
-      ? { invalid: false, closing: false }
+      ? {
+          invalid: false,
+          closing: false,
+          ...(originalStaleCase ? { dispatchAbort: new AbortController() } : {}),
+        }
       : undefined;
+  function invalidateSource() {
+    if (source) {
+      source.invalid = true;
+      source.dispatchAbort?.abort(new Error(originalStaleCaseRefusal));
+    }
+  }
   const { client, exporter, expiry, role, exportRole } = await caseClient(
     journal,
     installed,
     name,
     progress,
+    originalStaleCase,
   );
   const request = deviceReadRequests(),
     cid = body.conversations[name]!,
@@ -8443,13 +8936,13 @@ async function runCase(input: {
         assert.ok(!source.snapshot && source.identity);
         source.snapshot = emptySelectionCaseProjection(snapshot);
       } catch {
-        source.invalid = true;
+        invalidateSource();
       }
     },
     ...(source
       ? {
           onIdentity(identity: TicketIdentity) {
-            if (source.identity) source.invalid = true;
+            if (source.identity) invalidateSource();
             else source.identity = identity;
           },
           onStatus(status: ConnectionStatus) {
@@ -8458,7 +8951,7 @@ async function runCase(input: {
               status !== "online" &&
               !(source.closing && status === "closed")
             )
-              source.invalid = true;
+              invalidateSource();
           },
         }
       : {}),
@@ -8575,33 +9068,51 @@ async function runCase(input: {
         after = publication.workspace;
         intervention = { kind: "revision", receipt: publication.receipt };
       } else if (name === "stale-executor") {
-        progress("executor-intervention");
-        const revocation = body.executorRevocations.find(
-          (row) => row.target.executorId === selected.executorId,
-        )!;
-        const intent = { requestId: revocation.requestId, expectedGeneration: selected.generation };
-        await journal.save();
-        let receipt = await journal.roles.call({
-          operationId: "revokeExecutor",
-          path: { id: selected.executorId },
-          query: {},
-          body: intent,
-        });
-        const end = Date.now() + 15000;
-        while (receipt.state !== "complete" && Date.now() < end) {
-          await delay(100);
-          receipt = await journal.roles.call({
+        if (originalStaleCase) {
+          const receipt = await originalStaleCase.intervene({
+            selected,
+            inspected,
+            inspectExport,
+            progress,
+            source,
+            stream,
+            fresh,
+            events,
+            role,
+          });
+          intervention = { kind: "executor", target: selected, receipt };
+        } else {
+          progress("executor-intervention");
+          const revocation = body.executorRevocations.find(
+            (row) => row.target.executorId === selected.executorId,
+          )!;
+          const intent = {
+            requestId: revocation.requestId,
+            expectedGeneration: selected.generation,
+          };
+          await journal.save();
+          let receipt = await journal.roles.call({
             operationId: "revokeExecutor",
             path: { id: selected.executorId },
             query: {},
             body: intent,
           });
+          const end = Date.now() + 15000;
+          while (receipt.state !== "complete" && Date.now() < end) {
+            await delay(100);
+            receipt = await journal.roles.call({
+              operationId: "revokeExecutor",
+              path: { id: selected.executorId },
+              query: {},
+              body: intent,
+            });
+          }
+          assert.equal(receipt.state, "complete");
+          assert.equal(receipt.pendingRecipients.length, 0);
+          revocation.receipt = receipt;
+          await journal.save();
+          intervention = { kind: "executor", target: selected, receipt };
         }
-        assert.equal(receipt.state, "complete");
-        assert.equal(receipt.pendingRecipients.length, 0);
-        revocation.receipt = receipt;
-        await journal.save();
-        intervention = { kind: "executor", target: selected, receipt };
       } else {
         progress("expiry-intervention");
         assert.ok(expiry && Date.now() < expiry, "Discovery must precede actual grant expiry");
