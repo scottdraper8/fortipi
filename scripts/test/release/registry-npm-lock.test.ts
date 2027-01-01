@@ -20,9 +20,11 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import {
   type NpmLockDiscoveryScope,
   type NpmOfflineReifyScope,
+  type RegistryNpmInspection,
   type ReviewedNpmArchive,
   withRegistryNpmTree,
 } from "../../registry-npm-lock.ts";
@@ -264,6 +266,170 @@ const socket = require('node:net').connect(Number(process.argv[1]), '127.0.0.1')
 socket.once('connect', () => socket.end());
 socket.once('error', (error) => { process.exitCode = ['EPERM', 'EACCES'].includes(error.code) ? 71 : 72; });
 `;
+
+test("inspection retains admitted addresses and drains bounded cache reads before removing scratch", {
+  timeout: 15000,
+}, async (t) => {
+  const parent = await mkdtemp(join(await realpath(tmpdir()), "test-registry-inspection-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const checkout = join(parent, "checkout");
+  const scratchParent = join(parent, "scratch");
+  await mkdir(checkout);
+  await mkdir(scratchParent);
+  const registry = "http://127.0.0.1:1/";
+  const bytes = Buffer.from("verified same-archive fixture");
+  const fact = reviewed("fixture-root", "1.0.0", `${registry}root.tgz`, bytes);
+  const rootPath = "node_modules/fixture-root";
+  const repeatedPath = `${rootPath}/${rootPath}`;
+  const input = {
+    checkout,
+    scratchParent,
+    registry,
+    roots: { "fixture-root": "1.0.0" },
+    archives: [fact],
+    bundles: [],
+  };
+  const { version, locator: resolved, integrity } = fact;
+  const lock = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { dependencies: input.roots },
+      [rootPath]: { version, resolved, integrity, ignoredMetadata: "not admitted" },
+      [repeatedPath]: { version, resolved, integrity },
+    },
+  });
+
+  function fixture() {
+    let discoverReads = 0;
+    let cacheReads = 0;
+    let cached: Uint8Array | undefined;
+    const discovery: NpmLockDiscoveryScope = {
+      async runLockOnly({ cwd }) {
+        await writeFile(join(cwd, "package-lock.json"), lock);
+      },
+      async readArchive(target) {
+        assert.equal(target, resolved);
+        assert.equal(discoverReads++, 0);
+        return bytes;
+      },
+    };
+    const offline: NpmOfflineReifyScope = {
+      async seedVerifiedArchive(_cache, archive) {
+        assert.equal(archive.locator, resolved);
+        cached = Buffer.from(archive.bytes);
+      },
+      async readCachedArchive(_cache, archive) {
+        assert.equal(archive.locator, resolved);
+        assert.ok(cached);
+        cacheReads++;
+        return cached;
+      },
+      async runOfflineCi() {},
+    };
+    return { discovery, offline, cacheReads: () => cacheReads };
+  }
+
+  await t.test("repeated addresses share one archive admission but retain exact rows", async () => {
+    const { discovery, offline, cacheReads } = fixture();
+    await withRegistryNpmTree(input, discovery, offline, async (tree) => {
+      assert.equal(cacheReads(), 1);
+      assert.deepEqual(tree.addresses, [
+        { kind: "external", path: rootPath, archive: fact },
+        { kind: "external", path: repeatedPath, archive: fact },
+      ]);
+      assert.deepEqual(Buffer.from(await tree.readArchive(repeatedPath)), bytes);
+    });
+    assert.deepEqual(await readdir(scratchParent), []);
+  });
+
+  await t.test("a later cache failure cannot be masked by the callback", async () => {
+    const { discovery, offline } = fixture();
+    const readCachedArchive = offline.readCachedArchive;
+    let reified = false;
+    offline.runOfflineCi = async () => {
+      reified = true;
+    };
+    offline.readCachedArchive = async (...args) =>
+      reified ? Buffer.from("different bytes") : readCachedArchive(...args);
+    await assert.rejects(
+      withRegistryNpmTree(input, discovery, offline, async (tree) => {
+        await assert.rejects(tree.readArchive(rootPath), { message: "npm_cache_sha256_mismatch" });
+        assert.throws(() => tree.readArchive(repeatedPath), {
+          message: "npm_inspection_archive_unavailable",
+        });
+        return "not admitted";
+      }),
+      { message: "npm_inspection_archive_unavailable" },
+    );
+    assert.deepEqual(await readdir(scratchParent), []);
+  });
+
+  await t.test(
+    "rewriting the same lock bytes during inspection invalidates the pinned result",
+    async () => {
+      const { discovery, offline } = fixture();
+      await assert.rejects(
+        withRegistryNpmTree(input, discovery, offline, async (tree) => {
+          await writeFile(join(tree.directory, "package-lock.json"), lock);
+          return "not admitted";
+        }),
+        { message: "npm_lock_changed" },
+      );
+      assert.deepEqual(await readdir(scratchParent), []);
+    },
+  );
+
+  await t.test(
+    "an outstanding read remains scoped until drained despite callback failure",
+    async () => {
+      const { discovery, offline } = fixture();
+      const openedRead = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      const callbackExited = Promise.withResolvers<RegistryNpmInspection>();
+      const readCachedArchive = offline.readCachedArchive;
+      let reified = false;
+      offline.runOfflineCi = async () => {
+        reified = true;
+      };
+      offline.readCachedArchive = async (...args) => {
+        if (reified) {
+          openedRead.resolve();
+          await releaseRead.promise;
+        }
+        return readCachedArchive(...args);
+      };
+      const run = withRegistryNpmTree(input, discovery, offline, async (tree) => {
+        try {
+          const pending = tree.readArchive(rootPath);
+          assert.throws(() => tree.readArchive(repeatedPath), {
+            message: "npm_inspection_archive_unavailable",
+          });
+          await Promise.race([
+            openedRead.promise,
+            pending.then(() => assert.fail("fixture read bypassed latch")),
+          ]);
+          throw new Error("fixture inspector stopped");
+        } finally {
+          callbackExited.resolve(tree);
+        }
+      });
+      const result = assert.rejects(run, { message: "fixture inspector stopped" });
+      try {
+        const tree = await Promise.race([
+          callbackExited.promise,
+          result.then(() => assert.fail("fixture callback did not run")),
+        ]);
+        await setImmediate();
+        assert.throws(() => tree.readArchive(rootPath), { message: "npm_inspection_closed" });
+        assert.deepEqual(await readFile(join(tree.directory, "package-lock.json"), "utf8"), lock);
+      } finally {
+        releaseRead.resolve();
+        await result;
+      }
+      assert.deepEqual(await readdir(scratchParent), []);
+    },
+  );
+});
 
 test("stock npm discovery and ci under distinct physical registry scopes", {
   skip:
@@ -670,12 +836,43 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
       "independently read bytes reify the exact lock without network, scripts or bin links",
       async () => {
         const { discovery, offline, observations } = ports(undefined, true);
+        let expiredRead: RegistryNpmInspection["readArchive"] | undefined;
         const directory = await withRegistryNpmTree(
           input,
           discovery,
           offline,
-          async ({ directory, lockSha256 }) => {
+          async ({ directory, lockSha256, addresses, readArchive }) => {
             assert.equal(lockSha256, createHash("sha256").update(observations.lock).digest("hex"));
+            const ownerAddress = `node_modules/${root.name}`;
+            const bundlePath = `node_modules/${inside.name}`;
+            assert.deepEqual(addresses, [
+              { kind: "external", path: ownerAddress, archive: owner },
+              { kind: "external", path: `node_modules/${leaf.name}`, archive: approvedLeaf },
+              { kind: "external", path: `node_modules/${optional.name}`, archive: optionalArchive },
+              {
+                kind: "bundled",
+                path: `${ownerAddress}/${bundlePath}`,
+                name: inside.name,
+                version: inside.version,
+                ownerAddress,
+                bundlePath,
+              },
+            ]);
+            assert.ok(Object.isFrozen(addresses) && addresses.every(Object.isFrozen));
+            assert.throws(() => readArchive(`${ownerAddress}/${bundlePath}`), {
+              message: "npm_inspection_address_unreviewed",
+            });
+            const beforeRead = requests.length;
+            const first = await readArchive(ownerAddress);
+            assert.deepEqual(Buffer.from(first), rootBytes);
+            first.fill(0);
+            assert.deepEqual(Buffer.from(await readArchive(ownerAddress)), rootBytes);
+            assert.deepEqual(
+              Buffer.from(await readArchive(`node_modules/${optional.name}`)),
+              optionalBytes,
+            );
+            assert.equal(requests.length, beforeRead);
+            expiredRead = readArchive;
             assert.deepEqual(
               await readFile(join(directory, "package-lock.json")),
               observations.lock,
@@ -704,6 +901,10 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
         assert.deepEqual(new Set(observations.archives), locators);
         assert.deepEqual(new Set(observations.cacheReads), locators);
         assert.deepEqual([observations.seeds, observations.ci], [3, 1]);
+        assert.ok(expiredRead);
+        assert.throws(() => expiredRead?.(`node_modules/${root.name}`), {
+          message: "npm_inspection_closed",
+        });
         await absent(join(directory, "package.json"));
         assert.deepEqual(await readdir(scratchParent), []);
       },
