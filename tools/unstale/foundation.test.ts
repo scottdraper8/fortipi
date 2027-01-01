@@ -24,7 +24,10 @@ import {
   parseSupplyChainFindings,
   probeStaleReleaseAgeExemption,
 } from "../../scripts/check-security-overrides.ts";
-import type { DependencyPatch } from "../../scripts/dependency-patches.ts";
+import {
+  type DependencyPatch,
+  installedPatchFixtureMembers,
+} from "../../scripts/dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "../../scripts/pnpm-executable.ts";
 import {
   governedUnstaleFindings,
@@ -515,18 +518,17 @@ async function copyReviewedPatchInputs(root: string, installed: boolean): Promis
   await mkdir(resolve(root, "patches"), { recursive: true });
   await copyFile(resolve(repository, "patches/review.json"), resolve(root, "patches/review.json"));
   const patches = await json<Record<string, DependencyPatch>>(repository, "patches/review.json");
-  for (const [id, patch] of Object.entries(patches)) {
+  for (const patch of Object.values(patches)) {
     const target = resolve(root, patch.path);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(resolve(repository, patch.path), target);
-    if (!installed) continue;
-    const name = id.slice(0, id.lastIndexOf("@"));
-    for (const file of Object.keys(patch.files)) {
-      const local = `apps/worker/node_modules/${name}/${file}`;
-      await mkdir(dirname(resolve(root, local)), { recursive: true });
-      await copyFile(resolve(repository, local), resolve(root, local));
-    }
   }
+  if (installed)
+    for (const { destination, bytes } of await installedPatchFixtureMembers(repository)) {
+      const target = resolve(root, destination);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, bytes, { flag: "wx" });
+    }
 }
 
 async function fixture(change: (root: string) => Promise<void>, rejection?: RegExp): Promise<void> {
@@ -1040,11 +1042,8 @@ test("only exact recurring Zod finding shapes qualify for live authority validat
     assert.equal(rejectedZodFindingShape(output), false);
 });
 
-test("unstale summaries require exact checked governed finding evidence", async () => {
-  const raw = JSON.parse(
-    await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
-  ) as { exceptions: unknown[] };
-  raw.exceptions.push({
+test("unstale summaries require exact checked governed finding evidence", () => {
+  const summaryException = {
     identity: "tar@7.5.23",
     allowedEdges: ["node-gyp@13.1.0>tar@7.5.23"],
     advisories: ["GHSA-25mm-r35j-6hgm"],
@@ -1060,8 +1059,11 @@ test("unstale summaries require exact checked governed finding evidence", async 
       safeVersion: "8.1.0",
     },
     verification: ["node scripts/check-security-overrides.ts --check"],
-  });
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
+  };
+  const policy = parseSecurityPolicy(
+    { format: 1, overrides: [], exceptions: [summaryException], resolutions: [] },
+    new Date("2026-12-09T12:00:00Z"),
+  );
   const exception = policy.exceptions[0];
   assert.ok(exception);
   const evidence = Object.fromEntries(
