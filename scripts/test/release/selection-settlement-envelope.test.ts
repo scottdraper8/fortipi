@@ -48,7 +48,17 @@ function present<T>(value: T | undefined): T {
 
 // Synthetic index fixtures. No original capture, Writer receipt validation, native execution,
 // ciphertext authentication, or authenticated producer is exercised by these tests.
-async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
+async function fixture({
+  mode = "staged",
+  staleIndex = 0,
+  retainedReceiptIndices = [staleIndex],
+  repeatedCredentialId = false,
+}: {
+  mode?: SelectionSettlementIdentity["mode"];
+  staleIndex?: 0 | 1;
+  retainedReceiptIndices?: readonly (0 | 1)[];
+  repeatedCredentialId?: boolean;
+} = {}) {
   const c = { ...candidate(), scope: "fortipi-ci-test", publishable: false };
   const operator = JSON.parse(
     await readFile(
@@ -143,9 +153,8 @@ async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
     operationId: `operation-${index}`,
     revocationId: `revocation-${index}`,
   });
-  // Exercise both positions where a cleanup slot must be omitted, without compacting indices.
-  const staleIndex = mode === "staged" ? 1 : 0;
-  present(body.executorRevocations[staleIndex]).receipt = receipt(staleIndex);
+  for (const index of retainedReceiptIndices)
+    present(body.executorRevocations[index]).receipt = receipt(index);
   owned.checkedAt = checkedAt;
   const agentId = "selection-agent";
   Object.assign(body, {
@@ -163,9 +172,10 @@ async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
   for (const name of caseOrder) body.conversations[name] = `conversation-${name}`;
   const envelopes = Object.fromEntries(
     body.roles.map((role) => {
+      const repeated = repeatedCredentialId && role.name === "preferred-b-client";
       const credentialRef = {
-        credentialId: `fixture-${role.name}`,
-        generation: 1,
+        credentialId: repeated ? "fixture-preferred-a-client" : `fixture-${role.name}`,
+        generation: repeated ? 2 : 1,
         grantVersion: 1,
       };
       const executor =
@@ -234,10 +244,54 @@ async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
     [custodyPath, encode({ schemaVersion: 1, ...coords, checkedAt, body: { roles: envelopes } })],
     [intentPath, reservation],
   ]);
+  const interventionKinds: Partial<Record<(typeof caseOrder)[number], string>> = {
+    "stale-revision": "revision",
+    "expired-grant": "expiry",
+    "stale-executor": "executor",
+  };
   for (const name of caseOrder) {
     const coordinates = { name, agentId: body.agentId, conversationId: body.conversations[name] };
-    const proof = encode({ ...coordinates, prompts: [`Full proof bytes for ${name}`] }, "");
-    members.set(witnessPath(name), encode({ ...coordinates, proofSha256: sha256(proof) }, ""));
+    const admittedAt = body.createdAt;
+    const kind = interventionKinds[name];
+    const proof = encode(
+      {
+        ...coordinates,
+        admission: {},
+        task: {},
+        admittedAt,
+        admittedEventSeq: 1,
+        inspectAdmission: {},
+        prompts: [`Full proof bytes for ${name}`],
+        before: {},
+        after: {},
+        selected: {},
+        expected: {},
+        calls: {},
+        exportOperationId: `export-${name}`,
+        native: [],
+        events: [],
+        ...(kind ? { intervention: { kind } } : { job: {}, receipt: {}, nativeWrite: {} }),
+      },
+      "",
+    );
+    const rows = { admissions: [], exports: [] };
+    const witness = {
+      ...coordinates,
+      proofSha256: sha256(proof),
+      ownershipSha256: sha256(`saved ownership ${name}`),
+      rowsSha256: sha256(canonicalJson(rows)),
+      ...rows,
+      artifacts: [],
+      initial: {},
+      snapshot: {},
+      identity: {},
+      window: {},
+      workspace: {},
+      admittedAt,
+      outcome: {},
+      ...(kind ? { refusalResult: {} } : { job: {}, receipt: {}, terminalEvent: {} }),
+    };
+    members.set(witnessPath(name), encode(witness, ""));
     members.set(proofPath(name), proof);
   }
   members.set(
@@ -342,8 +396,8 @@ async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
 }
 
 for (const mode of ["staged", "recovery"] as const) {
-  test(`matches a closed ${mode} index twice without modifying any input`, async () => {
-    const { members, envelope, verify } = await fixture(mode);
+  test(`matches a closed ${mode} index with retained row zero without modifying inputs`, async () => {
+    const { members, envelope, verify } = await fixture({ mode });
     const before = structuredClone(members);
     const bytes = encode(envelope());
     verify(bytes);
@@ -437,6 +491,56 @@ test("refuses a changed full proof with a recomputed member and envelope digest"
   assert.throws(() => verify(), /Original case proof digest differs/);
 });
 
+for (const { member, name, required, forbidden } of [
+  {
+    member: "witness",
+    name: "preferred-a",
+    required: ["proofSha256", "ownershipSha256", "job", "receipt", "terminalEvent"],
+    forbidden: ["refusalResult"],
+  },
+  {
+    member: "witness",
+    name: "stale-executor",
+    required: ["refusalResult"],
+    forbidden: ["job", "receipt", "terminalEvent"],
+  },
+  {
+    member: "proof",
+    name: "preferred-a",
+    required: ["inspectAdmission", "job", "receipt", "nativeWrite"],
+    forbidden: ["intervention"],
+  },
+  {
+    member: "proof",
+    name: "stale-executor",
+    required: ["intervention"],
+    forbidden: ["job", "receipt", "nativeWrite"],
+  },
+]) {
+  test(`requires the exact ${name} ${member} keys with matching digests`, async () => {
+    const { members, verify } = await fixture();
+    const witness = witnessPath(name);
+    const proof = proofPath(name);
+    const originalWitness = present(members.get(witness)).toString();
+    const originalProof = present(members.get(proof)).toString();
+    const verifyMutation = (key: string, omit: boolean) => {
+      const witnessRow = object(JSON.parse(originalWitness));
+      const proofRow = object(JSON.parse(originalProof));
+      const row = member === "witness" ? witnessRow : proofRow;
+      assert.equal(Object.hasOwn(row, key), omit);
+      if (omit) delete row[key];
+      else row[key] = {};
+      const proofBytes = encode(proofRow, "");
+      if (member === "proof") witnessRow.proofSha256 = sha256(proofBytes);
+      members.set(proof, proofBytes);
+      members.set(witness, encode(witnessRow, ""));
+      assert.throws(() => verify(), /witness unavailable/, `${omit ? "Missing" : "Extra"} ${key}`);
+    };
+    for (const key of ["phaseF", "successReceipt", ...forbidden]) verifyMutation(key, false);
+    for (const key of required) verifyMutation(key, true);
+  });
+}
+
 test("refuses noncanonical bytes, unbounded sizes and inappropriate modes", async () => {
   const { members, verify, envelope } = await fixture();
   assert.throws(
@@ -513,9 +617,42 @@ test("refuses F and runtime clock fields in the index or component wrappers", as
   }
 });
 
-test("refuses a changed generation, duplicate receipt, or wrong indexed cleanup placement", async () => {
+test("refuses row one as a retained stale slot even with recomputed digests", async () => {
+  const moved = await fixture({ staleIndex: 1 });
+  assert.throws(() => moved.verify(), /Unexpected member path/);
+  for (const retainedReceiptIndices of [[1], [0, 1]] as const) {
+    const { verify } = await fixture({ retainedReceiptIndices });
+    assert.throws(() => verify(), /Retained stale revocation must be owned row zero/);
+  }
+});
+
+test("binds the retained stale intent and response to the exact row-zero request and receipt", async () => {
   const { members, verify } = await fixture();
-  const path = cleanupPath(0);
+  const originalIntent = present(members.get(staleIntentPath));
+  const originalResponse = present(members.get(staleResponsePath));
+  const intent = JSON.parse(originalIntent.toString());
+  const response = JSON.parse(originalResponse.toString());
+  intent.request.body.expectedGeneration += 1;
+  const changedIntent = encode(intent);
+  members.set(staleIntentPath, changedIntent);
+  members.set(staleResponsePath, encode({ ...response, intentSha256: sha256(changedIntent) }));
+  assert.throws(() => verify(), /Stale intent request differs/);
+  members.set(staleIntentPath, originalIntent);
+  members.set(staleResponsePath, encode({ ...response, request: intent.request }));
+  assert.throws(() => verify(), /Revocation request differs/);
+  response.response.body.revocationId = "different-stale-revocation";
+  members.set(staleResponsePath, encode(response));
+  assert.throws(() => verify(), /Retained stale receipt differs/);
+});
+
+test("refuses two owned revocations of the same credential ID even at different generations", async () => {
+  const { verify } = await fixture({ repeatedCredentialId: true });
+  assert.throws(() => verify(), /Repeated owned credential ID/);
+});
+
+test("refuses a changed generation, duplicate receipt, or cleanup member in the retained slot", async () => {
+  const { members, verify } = await fixture();
+  const path = cleanupPath(1);
   const original = present(members.get(path));
   const row = JSON.parse(original.toString());
   row.request.body.expectedGeneration += 1;
@@ -526,6 +663,6 @@ test("refuses a changed generation, duplicate receipt, or wrong indexed cleanup 
   members.set(path, encode(duplicate));
   assert.throws(() => verify(), /Repeated revocation receipt identity/);
   members.delete(path);
-  members.set(cleanupPath(1), original);
-  assert.throws(() => verify(), /Missing named member/);
+  members.set(cleanupPath(0), original);
+  assert.throws(() => verify(), /Unexpected member path/);
 });

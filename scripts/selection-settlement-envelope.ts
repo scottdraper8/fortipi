@@ -93,8 +93,9 @@ const limits = new Map<string, number>([
   [writerName, MiB],
   [staleIntentName, 16 * KiB],
   [staleResponseName, 16 * KiB],
-  ...Array.from({ length: revocationSlots }, (_, index): [string, number] => [
-    cleanupName(index),
+  // Owned row zero is represented by the original stale intent and response, not cleanup.
+  ...Array.from({ length: revocationSlots - 1 }, (_, offset): [string, number] => [
+    cleanupName(offset + 1),
     16 * KiB,
   ]),
 ]);
@@ -266,6 +267,62 @@ function bindCustody(value: unknown, ownership: SelectionOwnership, phaseB: Depl
 
 type MemberReader = (path: string, newline?: string) => unknown;
 
+function bindCase(
+  { name, witness, proof }: (typeof cases)[number],
+  ownership: SelectionOwnership,
+  read: MemberReader,
+  proofSha256: string,
+) {
+  const refusal =
+    name === "stale-revision" || name === "expired-grant" || name === "stale-executor";
+  const coordinates = ["name", "agentId", "conversationId"];
+  // Top-level keys match the original runCase return and capture, not nested evidence schemas.
+  // Original witness and full proof hashes omit the newline used by journal files.
+  const caseWitness = rawObject(read(witness, ""), [
+    ...coordinates,
+    "proofSha256",
+    "ownershipSha256",
+    "rowsSha256",
+    "admissions",
+    "exports",
+    "artifacts",
+    "initial",
+    "snapshot",
+    "identity",
+    "window",
+    "workspace",
+    "admittedAt",
+    "outcome",
+    ...(refusal ? ["refusalResult"] : ["job", "receipt", "terminalEvent"]),
+  ]);
+  digest(caseWitness.ownershipSha256);
+  digest(caseWitness.rowsSha256);
+  assert.equal(digest(caseWitness.proofSha256), proofSha256, "Original case proof digest differs");
+  const caseProof = rawObject(read(proof, ""), [
+    ...coordinates,
+    "admission",
+    "task",
+    "admittedAt",
+    "admittedEventSeq",
+    "inspectAdmission", // The inspect turn succeeds before runCase can return any proof.
+    "prompts",
+    "before",
+    "after",
+    "selected",
+    "expected",
+    "calls",
+    "exportOperationId",
+    "native",
+    "events",
+    ...(refusal ? ["intervention"] : ["job", "receipt", "nativeWrite"]),
+  ]);
+  for (const row of [caseWitness, caseProof]) {
+    assert.equal(row.name, name, "Original case order differs");
+    assert.equal(row.agentId, string(ownership.body.agentId));
+    assert.equal(row.conversationId, string(ownership.body.conversations[name]));
+  }
+}
+
 function bindRevocations(
   read: MemberReader,
   ownership: SelectionOwnership,
@@ -282,11 +339,10 @@ function bindRevocations(
         body: { requestId, expectedGeneration: target.generation },
       }) satisfies OperationRequest<"revokeExecutor">,
   );
-  const staleIndex = body.executorRevocations.findIndex(({ receipt }) => receipt !== undefined);
-  const staleRequest = executors[staleIndex];
+  const [original, other] = body.executorRevocations;
   assert.ok(
-    staleRequest &&
-      body.executorRevocations.filter(({ receipt }) => receipt !== undefined).length === 1,
+    original?.receipt !== undefined && other?.receipt === undefined,
+    "Retained stale revocation must be owned row zero",
   );
   const staleIntent = rawObject(read(staleIntentName), [
     "schemaVersion",
@@ -295,11 +351,14 @@ function bindRevocations(
   ]);
   assert.equal(staleIntent.schemaVersion, 1);
   digest(staleIntent.ownershipSha256); // Earlier ownership at the stale intervention, not cleanup intent ownership.
-  assert.deepEqual(staleIntent.request, staleRequest);
+  assert.deepEqual(staleIntent.request, executors[0], "Stale intent request differs");
+  const credentialIds = new Set<string>();
   const requests = [
     ...executors,
     ...body.roles.map(({ credential, revokeRequestId }) => {
       assert.ok(credential);
+      assert.ok(!credentialIds.has(credential.credentialId), "Repeated owned credential ID");
+      credentialIds.add(credential.credentialId);
       return {
         operationId: "revokeCredential",
         path: { id: credential.credentialId },
@@ -317,7 +376,7 @@ function bindRevocations(
   const operations = new Set<string>();
   const revocations = new Set<string>();
   for (const [index, request] of requests.entries()) {
-    const stale = index === staleIndex;
+    const stale = index === 0;
     const {
       request: observed,
       response,
@@ -350,9 +409,8 @@ function bindRevocations(
     );
     operations.add(operationId);
     revocations.add(revocationId);
-    if (stale) assert.deepEqual(receipt.body, body.executorRevocations[index]?.receipt);
+    if (stale) assert.deepEqual(receipt.body, original.receipt, "Retained stale receipt differs");
   }
-  return staleIndex;
 }
 
 /** Compare passive bytes, not capture provenance or a settlement decision. The caller must
@@ -380,9 +438,8 @@ export function verifySelectionSettlementEnvelope(
   ]);
   assert.equal(schemaVersion, 1);
   const binding = bindIdentity(identity, expected.identity);
-  // Exactly one cleanup slot is represented by the original stale response instead.
   assert.ok(Array.isArray(files), "Missing member records");
-  assert.equal(files.length, limits.size - 1, "Member count differs");
+  assert.equal(files.length, limits.size, "Member count differs");
   assert.equal(members.size, files.length, "Payload count differs");
   records(files);
   let total = 0;
@@ -427,20 +484,7 @@ export function verifySelectionSettlementEnvelope(
     binding.ownershipSha256,
     "Reservation does not name ownership",
   );
-  for (const { name, witness, proof } of cases) {
-    // Original witness and full proof hashes omit the newline used by journal files.
-    const caseWitness = object(read(witness, ""));
-    assert.equal(
-      digest(caseWitness.proofSha256),
-      payload(proof).record.sha256,
-      "Original case proof digest differs",
-    );
-    for (const row of [caseWitness, object(read(proof, ""))]) {
-      assert.equal(row.name, name, "Original case order differs");
-      assert.equal(row.agentId, string(ownership.body.agentId));
-      assert.equal(row.conversationId, string(ownership.body.conversations[name]));
-    }
-  }
+  for (const entry of cases) bindCase(entry, ownership, read, payload(entry.proof).record.sha256);
   // Verify the component wrappers only. No nested payload is returned as a typed observation.
   const native = rawObject(read(nativeName), ["jobs", "peers"]);
   assert.ok(
@@ -480,15 +524,10 @@ export function verifySelectionSettlementEnvelope(
     // Original GET carries an undefined body in memory and has no body on the wire.
     rawObject(request, ["operationId", "path", "query"]);
   }
-  const staleIndex = bindRevocations(
-    read,
-    ownership,
-    binding,
-    payload(staleIntentName).record.sha256,
-  );
+  bindRevocations(read, ownership, binding, payload(staleIntentName).record.sha256);
   assert.deepEqual(
     files.map(({ path }) => path),
-    [...limits.keys()].filter((path) => path !== cleanupName(staleIndex)),
+    [...limits.keys()],
     "Member order differs",
   );
 }
