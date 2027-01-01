@@ -301,21 +301,21 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "d54e7cde84b546590ec0bedc87578027472a1e148a490f8b164710830010b32d",
-      "rootLock": "88390f312a1061d353bce3987426c4c4a0b1023eb770c09c15d09199969fa66a",
-      "workspaceInputs": "13e8381c41f80bff64042a4047e97984ceb3048ecb0ce9a5f45391f40795f927",
+      "rootManifest": "c7d382903c542851fc297c7729b8ae3ca4eb07a1cdacd5e7c4b3541b65a73cb4",
+      "rootLock": "a485d92a0bc769219a469904bf5d17f73e52b569dc271af9cbbb0f5a8aa9a3c5",
+      "workspaceInputs": "822a605591d9e5474817921a0f8a1fa97a8cce873f6bffade00929e4c1fc9d6b",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
       "sourcePolicyInputs": "81a86d5305088565df59ee3582331c86f60fb536c686bc94932394d14477dba7",
-      "patchReview": "40c190fd9d4f0d271bd23b69665b73d4ddf10869963f4edf361d230024b6419e",
-      "patchTree": "da4833a6b33ea983b3e8d0ee70e104ece4ca00fa",
+      "patchReview": "d1926f894d962dfa0a2ec3061b29c4339a2dae287f7420872d4c423f978ba436",
+      "patchTree": "035a94c24225c90d1dd7d5e90226e68ad5688e76",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "836f6b5251be733701b0cfb2e68c6b762e46c950",
-        "packages": "2bf91293ea79511c78ab5a9f189cc27cba6d4059"
+        "worker": "d2e1e5a8931e48c817f9cb3f73ed9caf2b2e61a0",
+        "packages": "364f2b578d2acf25c8cba24d267be5ff344a1062"
       }
     },
-    "cohortSha256": "1f2eafd93ad2b7b77fac6a28feb53438137318d10dcee368d1b2478787b8a1e2",
+    "cohortSha256": "3ce7139de08ae8f84836e554a4b227ffd2eee89ebb17818c1fea27ce54511f33",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",
@@ -399,8 +399,16 @@
             "sha256": "06858eb365279c96fd368de4f9fe9e161d7ed61e9c34641efa74c6783889306d"
           },
           {
+            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/35dbcb5171c65b7520ec89057968231e24fc75f6/patches/workers-utils@0.63.0.patch",
+            "sha256": "c2cb6ad188e5f394da0f89651649d1959fa8c43bf406831124e289736920da66"
+          },
+          {
             "uri": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261207.1.tgz",
             "sha256": "3479e7d6b9cd67f95151ac374d1063194568df34f658f952e70f9b99be7e84ad"
+          },
+          {
+            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/35dbcb5171c65b7520ec89057968231e24fc75f6/patches/miniflare@5.20261207.1.patch",
+            "sha256": "58fe22f361a64324ba38d1f3865f142281eb5d5a61653e1f4cb6411a581edeec"
           },
           {
             "uri": "https://registry.npmjs.org/undici/-/undici-7.30.5.tgz",
@@ -415,8 +423,8 @@
             "sha256": "4d8153b482306132e20439159b45674a4dced1c257fb67db64a8647d7c3bfb17"
           },
           {
-            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/2015821e2021d161ba51f36b47a253edde298db1/patches/wrangler@4.172.1.patch",
-            "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4"
+            "uri": "https://raw.githubusercontent.com/scottdraper8/fortipi/35dbcb5171c65b7520ec89057968231e24fc75f6/patches/wrangler@4.172.1.patch",
+            "sha256": "a6103449bb45369d79495ade95a2316252ee34c688b844a858c040d6b33e10d6"
           }
         ],
         "limitation": "Wrangler/runtime cohort ACK: exact patched Wrangler 4.172.1, Miniflare/workerd 20261207.1 and workers-utils 0.63.0 remain installed. Reviewed workers-sdk through f6b0459f/4.177.0: cf autoconfig migration and the later email-routing suggestion/Pages empty-placement fixes are not adopted; deploy, image and runtime cohort bytes were unchanged. FortiPi retains its explicit config, date and no_web_socket_compression; adoption requires aged coherent provenance plus patch, deployment, image, migration, provider WebSocket and recovery proof."
