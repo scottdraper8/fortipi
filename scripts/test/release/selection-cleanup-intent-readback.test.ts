@@ -1845,7 +1845,12 @@ async function exerciseOwnedCleanupCapture(t: TestContext, root: string, origin:
           ]
         : [],
     );
-    assert.equal(credentials.length, fault === "not-issued-with-receipt" ? 2 : 3);
+    assert.deepEqual(credentials.map(({ subject }) => subject).sort(), [
+      ...(fault === "not-issued-with-receipt" ? [] : ["fixture-peer-a"]),
+      "fixture-peer-b",
+      "fixture-stale-executor-client",
+      "fixture-writer",
+    ]);
     const otherRequest = {
       index: 0,
       operationId: "revokeExecutor",
