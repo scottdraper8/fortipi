@@ -19,6 +19,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import { entries as tarEntries } from "tar";
 import { parse as parseYaml } from "yaml";
 import type { DeviceEvidenceData } from "../tests/clients/device-observer.ts";
@@ -379,13 +380,31 @@ export async function archiveInventory(
   expected?: ArchivePackage,
   authority?: object,
 ): Promise<{ entries: FileRecord[]; manifest: Record<string, unknown> }> {
+  const { entries, manifest } = await readArchiveInventory({ path }, expected, authority);
+  return { entries, manifest };
+}
+
+const archiveChunkSize = 64 * 1024;
+const maxRetainedManifestBytes = 1024 * 1024;
+
+function* archiveSnapshotChunks(bytes: Buffer) {
+  for (let offset = 0; offset < bytes.length; offset += archiveChunkSize)
+    yield bytes.subarray(offset, offset + archiveChunkSize);
+}
+
+async function readArchiveInventory(
+  source: { path: string } | { snapshot: Buffer },
+  expected?: ArchivePackage,
+  authority?: object,
+) {
+  const retainManifest = "snapshot" in source;
   authority ??= expected ? producedPackages.get(expected) : undefined;
   const plan = authority ? archivePlans.get(authority) : undefined;
-  if (authority) assert.ok(plan, "Unrecognized archive authority");
+  if (authority || retainManifest) assert.ok(plan, "Unrecognized archive authority");
   if (plan) {
     assert.equal(expected?.name, plan.name);
     assert.equal(expected?.sourceName, plan.sourceName);
-    await boundedArchive(path, authority as object);
+    if (!retainManifest) await boundedArchive(source.path, authority as object);
   }
   const byteLimit = plan?.sourceName === "fortipi-cli" ? plan.total : 200_000_000;
   // Expected inventory comes from verified staging or the retained candidate, never tar headers.
@@ -406,9 +425,15 @@ export async function archiveInventory(
   const entries: FileRecord[] = [];
   const seen = new Set<string>();
   let manifest: Record<string, unknown> | undefined;
+  let manifestBytes: Buffer | undefined;
   let total = 0;
   let headers = 0;
-  const input = createReadStream(path, { highWaterMark: 64 * 1024 });
+  const input = retainManifest
+    ? Readable.from(archiveSnapshotChunks(source.snapshot), {
+        objectMode: false,
+        highWaterMark: archiveChunkSize,
+      })
+    : createReadStream(source.path, { highWaterMark: archiveChunkSize });
   let compressed = 0;
   const boundedInput = async function* () {
     for await (const chunk of input) {
@@ -458,9 +483,12 @@ export async function archiveInventory(
           total <= byteLimit,
         "Archive byte bound",
       );
+      const isManifest = local === "package.json";
+      if (retainManifest && isManifest)
+        assert.ok(entry.size <= maxRetainedManifestBytes, "Packed manifest byte bound");
       const hash = createHash("sha256");
       let size = 0;
-      const chunks: Buffer[] | undefined = local === "package.json" ? [] : undefined;
+      const chunks: Buffer[] | undefined = isManifest ? [] : undefined;
       for await (const chunk of entry.body) {
         size += chunk.length;
         hash.update(chunk);
@@ -476,7 +504,11 @@ export async function archiveInventory(
       const mode = (entry.mode ?? 0) & 0o777;
       assert.ok((mode & 0o022) === 0, "Writable archive mode");
       entries.push({ path: local, size, mode, sha256 });
-      if (chunks) manifest = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      if (chunks) {
+        const bytes = Buffer.concat(chunks, size);
+        manifest = object(JSON.parse(bytes.toString("utf8")));
+        if (retainManifest) manifestBytes = bytes;
+      }
     }
   } finally {
     clearTimeout(timer);
@@ -488,7 +520,11 @@ export async function archiveInventory(
   }
   assert.ok(manifest, "Missing package manifest");
   if (expected) assert.equal(manifest.name, expected.name, "Archive package role differs");
-  return { entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")), manifest };
+  return {
+    entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")),
+    manifest,
+    manifestBytes,
+  };
 }
 export async function stageAndPack(
   root: string,
@@ -1538,16 +1574,57 @@ export async function loadCandidateFromAuthenticatedDigest(
   path: string,
   candidateSha256: string,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
-  return loadCandidate(path, {
-    kind: "authenticated-digest",
-    candidateSha256: digest(candidateSha256),
+  return readCandidateFromAuthenticatedDigest(path, candidateSha256);
+}
+
+/** Requires an independently authenticated candidate digest. Returns exact-name copies only after full validation. */
+export async function loadCandidateManifestsFromAuthenticatedDigest(
+  path: string,
+  candidateSha256: string,
+): Promise<
+  Readonly<{
+    candidateSha256: string;
+    readManifest: (packageName: string) => Uint8Array | undefined;
+  }>
+> {
+  const manifests = new Map<string, Buffer>();
+  const { hash } = await readCandidateFromAuthenticatedDigest(path, candidateSha256, manifests);
+  return Object.freeze({
+    candidateSha256: hash,
+    readManifest(packageName: string) {
+      const bytes = manifests.get(packageName);
+      return bytes && Uint8Array.from(bytes);
+    },
   });
+}
+
+async function readCandidateFromAuthenticatedDigest(
+  path: string,
+  candidateSha256: string,
+  manifests?: Map<string, Buffer>,
+) {
+  return readCandidate(
+    path,
+    {
+      kind: "authenticated-digest",
+      candidateSha256: digest(candidateSha256),
+    },
+    manifests,
+  );
 }
 
 export async function loadCandidate(
   path: string,
   context?: CandidateReadContext,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
+  return readCandidate(path, context);
+}
+
+async function readCandidate(
+  path: string,
+  context?: CandidateReadContext,
+  manifests?: Map<string, Buffer>,
+) {
   const loaded = await candidateMetadata(path);
   const { candidate, hash, directory } = loaded;
   const observed = async <T>(phase: string, action: () => Promise<T>): Promise<T> => {
@@ -1615,16 +1692,16 @@ export async function loadCandidate(
   await observed("candidate-package-archive", async () => {
     for (const p of candidate.packages) {
       const authority = authorities.get(p.name);
-      const bytes = await regularBytes(
-        resolve(directory, p.tarball),
-        authority ? archivePlans.get(authority)?.compressedLimit : undefined,
-      );
+      const compressedLimit = authority ? archivePlans.get(authority)?.compressedLimit : undefined;
+      if (manifests) assert.ok(compressedLimit !== undefined, "Missing archive input bound");
+      const archivePath = resolve(directory, p.tarball);
+      const bytes = await regularBytes(archivePath, compressedLimit);
       assert.equal(sha256(bytes), p.sha256);
       assert.equal(sha512(bytes), p.integrity);
-      const packed = await archiveInventory(
-        resolve(directory, p.tarball),
+      const packed = await readArchiveInventory(
+        manifests ? { snapshot: bytes } : { path: archivePath },
         p,
-        authorities.get(p.name),
+        authority,
       );
       assert.deepEqual(packed.entries, p.entries);
       assert.equal(packed.manifest.name, p.name);
@@ -1642,6 +1719,14 @@ export async function loadCandidate(
           p.entries.find((f) => f.path === "worker-assets/asset-manifest.json")?.sha256,
           candidate.assetManifestSha256,
         );
+      if (manifests) {
+        const original = p.entries.find((entry) => entry.path === "package.json");
+        const bytes = packed.manifestBytes;
+        assert.ok(original && bytes, "Missing authorized manifest bytes");
+        assert.equal(bytes.byteLength, original.size, "Packed manifest size differs");
+        assert.equal(sha256(bytes), original.sha256, "Packed manifest hash differs");
+        manifests.set(p.name, bytes);
+      }
     }
   });
   return { candidate, hash, directory };
