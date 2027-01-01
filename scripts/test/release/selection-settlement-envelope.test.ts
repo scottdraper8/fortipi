@@ -1,0 +1,531 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import {
+  emptySelectionScope,
+  selectionExportScope,
+} from "../../../tests/clients/live-selection-tools.ts";
+import { deviceTargetIdentitySha256 } from "../../device-phase-artifacts.ts";
+import { createSelectionOwnership, selectionTarget } from "../../live-selection-evidence.ts";
+import {
+  type SelectionSettlementEnvelope,
+  type SelectionSettlementIdentity,
+  verifySelectionSettlementEnvelope,
+} from "../../selection-settlement-envelope.ts";
+import type { TargetDescriptor } from "../../target-descriptor.ts";
+import {
+  canonicalJson,
+  type DeploymentIdentity,
+  object,
+  REPOSITORY_ID,
+  sha256,
+} from "../../verify-release-gates.ts";
+import { candidate, fact } from "./fixtures.ts";
+
+const caseOrder = [
+  "preferred-a",
+  "preferred-b",
+  "override-a",
+  "stale-revision",
+  "expired-grant",
+  "stale-executor",
+] as const;
+const ownerPath = "ownership/selection-ownership.json";
+const custodyPath = "custody/selection-custody.json";
+const intentPath = "selection-cleanup-intent-reservation.json";
+const nativePath = "components/native.json";
+const writerPath = "components/writer.json";
+const staleIntentPath = "revocations/stale-intent.json";
+const staleResponsePath = "revocations/stale-response.json";
+const witnessPath = (name: string) => `cases/${name}.witness.json`;
+const proofPath = (name: string) => `cases/${name}.proof.json`;
+const cleanupPath = (index: number) => `revocations/cleanup-${index}.json`;
+const encode = (value: unknown, newline = "\n") => Buffer.from(canonicalJson(value) + newline);
+function present<T>(value: T | undefined): T {
+  assert.notEqual(value, undefined, "Missing index fixture data");
+  return value as T;
+}
+
+// Synthetic index fixtures. No original capture, Writer receipt validation, native execution,
+// ciphertext authentication, or authenticated producer is exercised by these tests.
+async function fixture(mode: SelectionSettlementIdentity["mode"] = "staged") {
+  const c = { ...candidate(), scope: "fortipi-ci-test", publishable: false };
+  const operator = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../packages/fortipi-cli/templates/operator-config.example.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  operator.runtime.routing = { kind: "prefer-local", targetIds: [] };
+  const target: TargetDescriptor = {
+    schemaVersion: 1,
+    backend: "free",
+    accountBindingSha256: sha256("fixture account"),
+    operator,
+  };
+  const producer = {
+    workflowPath: ".github/workflows/deploy.yml",
+    workflowSha256: sha256("fixture workflow"),
+    workflowId: 5,
+    runId: 17,
+    runAttempt: 2,
+  };
+  const checkedAt = "2026-12-28T12:03:00.000Z";
+  const createdAt = "2026-12-28T12:01:00.000Z";
+  const coords = {
+    producer,
+    jobId: 13,
+    sourceCommit: c.sourceCommit,
+    candidateSha256: sha256("fixture candidate"),
+    scope: c.scope,
+  };
+  const owned = createSelectionOwnership(
+    {
+      loaded: { candidate: c, hash: coords.candidateSha256 },
+      target,
+      job: {
+        producer,
+        checkedAt,
+        job: {
+          id: coords.jobId,
+          name: "initial-installed-deployment",
+          runnerId: 14,
+          runnerName: "fixture",
+          labels: ["ubuntu-24.04"],
+          startedAt: createdAt,
+          completedAt: null,
+        },
+      },
+    },
+    ["executor-a", "executor-b"],
+  );
+  const { body } = owned;
+  const makePhase = (phase: "a" | "b", ranked: string[]) => {
+    const target = selectionTarget(body.reviewedTarget, ranked);
+    const runtime = object(object(target.operator).runtime);
+    const id = (variant: string) =>
+      `${phase.repeat(8)}-${phase.repeat(4)}-4${phase.repeat(3)}-${variant}${phase.repeat(3)}-${phase.repeat(12)}`;
+    const deployment: DeploymentIdentity = {
+      schemaVersion: 1,
+      sourceCommit: coords.sourceCommit,
+      candidateSha256: coords.candidateSha256,
+      accountBindingSha256: target.accountBindingSha256,
+      workerName: operator.deployment.name,
+      origin: operator.deployment.origin,
+      slot: "production",
+      backend: "free",
+      capabilities: { plan: "free", loaders: false, containers: false },
+      imageDigest: null,
+      workerVersionId: id("8"),
+      deploymentId: id("9"),
+      versions: [{ versionId: id("8"), percentage: 100 }],
+      configSha256: sha256(`config ${phase}`),
+      runtimeConfigSha256: sha256(canonicalJson(runtime)),
+      assetManifestSha256: c.assetManifestSha256,
+      checkedAt: phase === "a" ? "2026-12-28T12:00:10.000Z" : "2026-12-28T12:00:30.000Z",
+      publicConfigurationVersion: Number(runtime.version),
+    };
+    return {
+      phase,
+      target,
+      intentAt: phase === "a" ? "2026-12-28T12:00:00.000Z" : "2026-12-28T12:00:20.000Z",
+      deployment,
+    };
+  };
+  const a = makePhase("a", body.executorIds);
+  const b = makePhase("b", body.executorIds.toReversed());
+  const receipt = (index: number) => ({
+    state: "complete",
+    pendingRecipients: [],
+    operationId: `operation-${index}`,
+    revocationId: `revocation-${index}`,
+  });
+  // Exercise both positions where a cleanup slot must be omitted, without compacting indices.
+  const staleIndex = mode === "staged" ? 1 : 0;
+  present(body.executorRevocations[staleIndex]).receipt = receipt(staleIndex);
+  owned.checkedAt = checkedAt;
+  const agentId = "selection-agent";
+  Object.assign(body, {
+    agentId,
+    workspaceId: "selection-workspace",
+    createdAt: Date.parse(createdAt),
+    setupStage: "phase-f-rollout",
+    setupCase: null,
+    setupStep: "enter-stage",
+    cleanupIntentAt: checkedAt,
+    nativeClosure: "running",
+    issuanceDeployment: b.deployment,
+    phases: [a, b],
+  });
+  for (const name of caseOrder) body.conversations[name] = `conversation-${name}`;
+  const envelopes = Object.fromEntries(
+    body.roles.map((role) => {
+      const credentialRef = {
+        credentialId: `fixture-${role.name}`,
+        generation: 1,
+        grantVersion: 1,
+      };
+      const executor =
+        role.name === "peer-a"
+          ? body.executorIds[0]
+          : role.name === "peer-b"
+            ? body.executorIds[1]
+            : undefined;
+      const exportCase = caseOrder.find((name) => `${name}-export` === role.name);
+      const resources = exportCase
+        ? selectionExportScope(agentId, present(body.conversations[exportCase]))
+        : { ...emptySelectionScope(), executorIds: executor ? [executor] : [] };
+      const grant = { grantId: `grant-${role.name}`, version: 1, resources };
+      const expiresAt = body.createdAt + 55 * 60_000;
+      role.issuance = "known";
+      role.credential = credentialRef;
+      role.mint = {
+        requestId: role.mintRequestId,
+        expiresAt,
+        ...(executor
+          ? { role: "executor", executorId: executor }
+          : { role: exportCase ? "admin" : "client" }),
+        grants:
+          role.name === "expired-grant-client"
+            ? [grant, { ...grant, grantId: "second-grant" }]
+            : [grant],
+      };
+      role.mintSha256 = sha256(canonicalJson(role.mint));
+      const envelope = {
+        schemaVersion: 1,
+        frame: {
+          sourceCommit: c.sourceCommit,
+          candidateSha256: coords.candidateSha256,
+          repositoryId: REPOSITORY_ID,
+          runId: producer.runId,
+          runAttempt: producer.runAttempt,
+          targetIdentitySha256: deviceTargetIdentitySha256(b.deployment),
+          credentialRef,
+          createdAt: body.createdAt,
+          expiresAt,
+        },
+        nonce: Buffer.alloc(12).toString("base64url"),
+        tag: Buffer.alloc(16).toString("base64url"),
+        ciphertext: "AA",
+      };
+      role.custodySha256 = sha256(canonicalJson(envelope));
+      return [role.name, envelope];
+    }),
+  );
+  const owner = encode(owned);
+  const reservation = encode({
+    schemaVersion: 1,
+    predecessorSha256: sha256("predecessor"),
+    intentSha256: sha256(owner),
+  });
+  const identity: SelectionSettlementIdentity = {
+    ...coords,
+    mode,
+    phaseA: a.deployment,
+    phaseB: b.deployment,
+    ownershipSha256: sha256(owner),
+    intentSha256: sha256(reservation),
+  };
+  const members = new Map<string, Buffer>([
+    [ownerPath, owner],
+    [custodyPath, encode({ schemaVersion: 1, ...coords, checkedAt, body: { roles: envelopes } })],
+    [intentPath, reservation],
+  ]);
+  for (const name of caseOrder) {
+    const coordinates = { name, agentId: body.agentId, conversationId: body.conversations[name] };
+    const proof = encode({ ...coordinates, prompts: [`Full proof bytes for ${name}`] }, "");
+    members.set(witnessPath(name), encode({ ...coordinates, proofSha256: sha256(proof) }, ""));
+    members.set(proofPath(name), proof);
+  }
+  members.set(
+    nativePath,
+    encode({
+      jobs: [{}, {}, {}],
+      peers: body.executorRevocations.map(({ target }, i) => ({
+        target,
+        ledgerId: `ledger-${i}`,
+        ledgerInstanceId: `instance-${i}`,
+        drainedAt: checkedAt,
+        closedAt: checkedAt,
+      })),
+    }),
+  );
+  const lineage = { ...coords, deployment: b.deployment };
+  const stage = {
+    release: { checkedAt, request: {}, response: {} },
+    readback: {
+      checkedAt,
+      startedAt: checkedAt,
+      request: { operationId: "getCommitReceipt", path: {}, query: {} },
+      response: {},
+    },
+  };
+  members.set(
+    writerPath,
+    encode({
+      lineage,
+      seed: {},
+      revised: {},
+      intervention: {},
+      retention: {},
+      stages: [stage, stage],
+    }),
+  );
+  const requests = [
+    ...body.executorRevocations.map(({ target, requestId }) => ({
+      operationId: "revokeExecutor",
+      path: { id: target.executorId },
+      query: {},
+      body: { requestId, expectedGeneration: target.generation },
+    })),
+    ...body.roles.map(({ credential, revokeRequestId }) => {
+      assert.ok(credential);
+      return {
+        operationId: "revokeCredential",
+        path: { id: credential.credentialId },
+        query: {},
+        body: { requestId: revokeRequestId, expectedGeneration: credential.generation },
+      };
+    }),
+  ];
+  const staleOwnership = sha256("original stale ownership");
+  const staleIntent = encode({
+    schemaVersion: 1,
+    ownershipSha256: staleOwnership,
+    request: requests[staleIndex],
+  });
+  const completed = (index: number) => ({
+    request: requests[index],
+    response: { status: 200, body: receipt(index) },
+    observationCount: 1,
+  });
+  members.set(staleIntentPath, staleIntent);
+  members.set(
+    staleResponsePath,
+    encode({
+      schemaVersion: 1,
+      ...coords,
+      ownershipSha256: staleOwnership,
+      intentSha256: sha256(staleIntent),
+      ...completed(staleIndex),
+    }),
+  );
+  requests.forEach((_, index) => {
+    if (index !== staleIndex)
+      members.set(
+        cleanupPath(index),
+        encode({
+          schemaVersion: 1,
+          ...lineage,
+          index,
+          ownershipSha256: identity.ownershipSha256,
+          intentSha256: identity.intentSha256,
+          ...completed(index),
+        }),
+      );
+  });
+  const envelope = (): SelectionSettlementEnvelope => ({
+    schemaVersion: 1,
+    identity: structuredClone(identity),
+    files: [...members].map(([name, bytes]) => fact(name, bytes)),
+  });
+  const verify = (bytes = encode(envelope()), expected = identity, digest = sha256(bytes)) =>
+    verifySelectionSettlementEnvelope(
+      bytes,
+      { envelopeSha256: digest, identity: expected },
+      members,
+    );
+  return { members, identity, envelope, verify };
+}
+
+for (const mode of ["staged", "recovery"] as const) {
+  test(`matches a closed ${mode} index twice without modifying any input`, async () => {
+    const { members, envelope, verify } = await fixture(mode);
+    const before = structuredClone(members);
+    const bytes = encode(envelope());
+    verify(bytes);
+    verify(bytes);
+    assert.deepEqual(
+      [...members].map(([path, bytes]) => [path, sha256(bytes)]),
+      [...before].map(([path, bytes]) => [path, sha256(bytes)]),
+    );
+  });
+}
+
+test("requires the independent digest, origin, producer attempt, job and mode", async () => {
+  const { verify, identity, envelope } = await fixture();
+  const bytes = encode(envelope());
+  assert.throws(
+    () => verify(bytes, identity, sha256("unrelated envelope")),
+    /Authenticated envelope digest differs/,
+  );
+  const elsewhere = structuredClone(identity);
+  elsewhere.phaseA.origin = elsewhere.phaseB.origin = "https://other.example.workers.dev";
+  assert.throws(() => verify(bytes, elsewhere), /Authenticated identity differs/);
+  for (const expected of [
+    { ...identity, producer: { ...identity.producer, runAttempt: 3 } },
+    { ...identity, jobId: identity.jobId + 1 },
+    { ...identity, mode: "recovery" as const },
+  ])
+    assert.throws(() => verify(bytes, expected), /Authenticated identity differs/);
+});
+
+test("refuses A/B aliasing even with matching expected identity and outer digest", async () => {
+  const { envelope, verify } = await fixture();
+  const sameVersion = envelope();
+  sameVersion.identity.phaseB.workerVersionId = sameVersion.identity.phaseA.workerVersionId;
+  sameVersion.identity.phaseB.versions = sameVersion.identity.phaseA.versions;
+  assert.throws(
+    () => verify(encode(sameVersion), sameVersion.identity),
+    /Phase versions must differ/,
+  );
+  const sameDeployment = envelope();
+  sameDeployment.identity.phaseB.deploymentId = sameDeployment.identity.phaseA.deploymentId;
+  assert.throws(
+    () => verify(encode(sameDeployment), sameDeployment.identity),
+    /Phase deployments must differ/,
+  );
+});
+
+test("refuses missing, reordered, duplicated, swapped and renamed members", async () => {
+  const { members, envelope, verify } = await fixture();
+  const original = envelope();
+  assert.throws(
+    () => verify(encode({ ...original, files: original.files.slice(1) })),
+    /Member count differs/,
+  );
+  assert.throws(
+    () => verify(encode({ ...original, files: original.files.toReversed() })),
+    /Member order differs/,
+  );
+  const repeated = envelope();
+  repeated.files[1] = present(repeated.files[0]);
+  assert.throws(() => verify(encode(repeated)), /Duplicate artifact path/);
+  for (const path of [
+    "cases/../preferred-a.proof.json",
+    "cases/Preferred-a.proof.json",
+    "phase-f.json",
+  ]) {
+    const renamed = envelope();
+    present(renamed.files[4]).path = path;
+    assert.throws(() => verify(encode(renamed)), /path/i);
+  }
+  const first = proofPath("preferred-a");
+  const second = proofPath("preferred-b");
+  const a = present(members.get(first));
+  members.set(first, present(members.get(second)));
+  members.set(second, a);
+  assert.throws(() => verify(encode(original)), /Member digest differs/);
+  assert.throws(() => verify(), /Original case proof digest differs/);
+  const witnessA = witnessPath("preferred-a");
+  const witnessB = witnessPath("preferred-b");
+  const saved = present(members.get(witnessA));
+  members.set(witnessA, present(members.get(witnessB)));
+  members.set(witnessB, saved);
+  assert.throws(() => verify(), /Original case order differs/);
+});
+
+test("refuses a changed full proof with a recomputed member and envelope digest", async () => {
+  const { members, verify } = await fixture();
+  const path = proofPath("override-a");
+  const proof = JSON.parse(present(members.get(path)).toString());
+  proof.prompts[0] = "Altered full proof content";
+  members.set(path, encode(proof, ""));
+  assert.throws(() => verify(), /Original case proof digest differs/);
+});
+
+test("refuses noncanonical bytes, unbounded sizes and inappropriate modes", async () => {
+  const { members, verify, envelope } = await fixture();
+  assert.throws(
+    () => verify(Buffer.from(JSON.stringify(envelope(), null, 2))),
+    /Noncanonical JSON bytes/,
+  );
+  assert.throws(() => verify(Buffer.alloc(32 * 1024 + 1)), /Envelope size limit/);
+  const privateMode = envelope();
+  present(privateMode.files[0]).mode = 0o644;
+  assert.throws(() => verify(encode(privateMode)), /Member size or mode limit/);
+  const path = witnessPath("preferred-a");
+  const witness = present(members.get(path));
+  members.set(path, Buffer.concat([witness, Buffer.from("\n")]));
+  assert.throws(() => verify(), /Noncanonical JSON bytes/);
+  members.set(path, Buffer.alloc(128 * 1024 + 1));
+  assert.throws(() => verify(), /Member size or mode limit/);
+  for (const name of caseOrder) {
+    members.set(witnessPath(name), Buffer.alloc(128 * 1024));
+    members.set(proofPath(name), Buffer.alloc(2 * 1024 * 1024));
+  }
+  for (const name of [ownerPath, custodyPath, nativePath, writerPath])
+    members.set(name, Buffer.alloc(1024 * 1024));
+  assert.throws(() => verify(), /Member size or mode limit/);
+});
+
+test("refuses F and runtime clock fields in the index or component wrappers", async () => {
+  const { members, envelope, verify } = await fixture();
+  const original = envelope();
+  assert.throws(
+    () => verify(encode({ ...original, phaseF: original.identity.phaseB })),
+    /witness unavailable/,
+  );
+  assert.throws(
+    () => verify(encode({ ...original, identity: { ...original.identity, successReceipt: {} } })),
+    /witness unavailable/,
+  );
+  const ownership = JSON.parse(present(members.get(ownerPath)).toString());
+  ownership.body.phases.push({
+    ...ownership.body.phases[1],
+    phase: "f",
+    target: ownership.body.reviewedTarget,
+  });
+  assert.throws(() => verifyOwnership(ownership), /Expected only phases A and B/);
+  ownership.body.phases.pop();
+  ownership.body.issuanceDeployment = original.identity.phaseA;
+  assert.throws(() => verifyOwnership(ownership), /Issuance must be phase B/);
+  const native = JSON.parse(present(members.get(nativePath)).toString());
+  native.peers[0].directory = "/synthetic/native/path";
+  assert.throws(() => verifyWith(nativePath, native), /witness unavailable/);
+  const writer = JSON.parse(present(members.get(writerPath)).toString());
+  writer.stages[0].readback.checkedTick = 100;
+  assert.throws(() => verifyWith(writerPath, writer), /witness unavailable/);
+
+  function verifyOwnership(value: unknown) {
+    const before = present(members.get(ownerPath));
+    members.set(ownerPath, encode(value));
+    try {
+      const changed = envelope();
+      changed.identity.ownershipSha256 = sha256(encode(value));
+      verify(encode(changed), changed.identity);
+    } finally {
+      members.set(ownerPath, before);
+    }
+  }
+
+  function verifyWith(path: string, value: unknown) {
+    const before = present(members.get(path));
+    members.set(path, encode(value));
+    try {
+      verify();
+    } finally {
+      members.set(path, before);
+    }
+  }
+});
+
+test("refuses a changed generation, duplicate receipt, or wrong indexed cleanup placement", async () => {
+  const { members, verify } = await fixture();
+  const path = cleanupPath(0);
+  const original = present(members.get(path));
+  const row = JSON.parse(original.toString());
+  row.request.body.expectedGeneration += 1;
+  members.set(path, encode(row));
+  assert.throws(() => verify(), /Revocation request differs/);
+  const duplicate = JSON.parse(original.toString());
+  duplicate.response.body.revocationId = "revocation-2";
+  members.set(path, encode(duplicate));
+  assert.throws(() => verify(), /Repeated revocation receipt identity/);
+  members.delete(path);
+  members.set(cleanupPath(1), original);
+  assert.throws(() => verify(), /Missing named member/);
+});
