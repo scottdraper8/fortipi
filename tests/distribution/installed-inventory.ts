@@ -29,6 +29,22 @@ export async function installedPackageInventory(
   packageName?: unknown,
 ): Promise<{ files: FileRecord[]; binLinks: InstalledBinLink[]; binEntries: FileRecord[] }> {
   let check: DistributionInventoryCheck = "root-realpath";
+  const actual: FileRecord[] = [];
+  const reads: Promise<{ file: FileRecord; bytes: Buffer } | { error: unknown }>[] = [];
+  async function flushReads(): Promise<void> {
+    const completed = await Promise.all(reads.splice(0));
+    for (const read of completed) {
+      if ("error" in read) {
+        check = "file-read";
+        throw read.error;
+      }
+      const prior = check;
+      check = "file-hash";
+      assert.equal(sha256(read.bytes), read.file.sha256, "Installed package bytes changed");
+      check = prior;
+      actual.push(read.file);
+    }
+  }
   try {
     assert.equal(await realpath(root), root);
     check = "expected-paths";
@@ -120,8 +136,10 @@ export async function installedPackageInventory(
       }
     }
     const windowsBins = new Map<string, { plan: InstalledBinLink; suffix: string }>();
+    const windowsTargets = new Set<string>();
     if (process.platform === "win32") {
       for (const plan of bins.values()) {
+        windowsTargets.add(plan.target);
         for (const suffix of ["", ".cmd", ".ps1"]) {
           const path = plan.path + suffix;
           check = "bin-unique";
@@ -130,14 +148,13 @@ export async function installedPackageInventory(
         }
       }
     }
-    const actual: FileRecord[] = [];
     const binEntries: FileRecord[] = [];
     const windowsBodies = new Map<string, WindowsBinEntrypoint[]>();
     const windowsSeen = new Map<string, Set<string>>();
     const binLinks: InstalledBinLink[] = [];
     check = "root-stat";
     const owner = (await lstat(root)).uid;
-    async function walk(path: string): Promise<void> {
+    async function walk(path: string, batched = false): Promise<void> {
       check = "member-namespace";
       assert.ok(
         files.has(path) || directories.has(path) || bins.has(path) || windowsBins.has(path),
@@ -176,8 +193,20 @@ export async function installedPackageInventory(
         check = "directory-namespace";
         assert.ok(directories.has(path), "Unexpected installed package directory");
         check = "directory-read";
-        for (const name of (await readdir(absolute)).sort())
-          await walk(path ? `${path}/${name}` : name);
+        for (const name of (await readdir(absolute)).sort()) {
+          const child = path ? `${path}/${name}` : name;
+          const expectedFile = files.get(child);
+          const batch =
+            expectedFile !== undefined &&
+            expectedFile.size <= 128 * 1024 &&
+            !directories.has(child) &&
+            !bins.has(child) &&
+            !windowsBins.has(child) &&
+            !windowsTargets.has(child);
+          if (!batch) await flushReads();
+          await walk(child, batch);
+        }
+        await flushReads();
       } else {
         if (windowsBin) {
           const { plan, suffix } = windowsBin;
@@ -258,11 +287,13 @@ export async function installedPackageInventory(
             Boolean(saved.mode & 0o111),
             "Installed executable mode differs from archive intent",
           );
-        check = "file-read";
-        const hash = sha256(await regularBytes(absolute, saved.size));
-        check = "file-hash";
-        assert.equal(hash, saved.sha256, "Installed package bytes changed");
-        actual.push({ path, mode: stat.mode & 0o777, size: stat.size, sha256: hash });
+        const file = { path, mode: stat.mode & 0o777, size: stat.size, sha256: saved.sha256 };
+        reads.push(
+          regularBytes(absolute, saved.size)
+            .then((bytes) => ({ file, bytes }))
+            .catch((error: unknown) => ({ error })),
+        );
+        if (!batched || reads.length === 4) await flushReads();
       }
     }
     await walk("");
@@ -292,6 +323,12 @@ export async function installedPackageInventory(
       binEntries: binEntries.sort((a, b) => a.path.localeCompare(b.path, "en")),
     };
   } catch (error) {
+    try {
+      await flushReads();
+    } catch (earlierError) {
+      observeDistributionInventoryFailure(check, packageName, earlierError);
+      throw earlierError;
+    }
     observeDistributionInventoryFailure(check, packageName, error);
     throw error;
   }
