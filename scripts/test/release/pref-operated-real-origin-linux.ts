@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID, X509Certificate } from "node:crypto";
-import { chown, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { closeSync } from "node:fs";
+import {
+  chmod,
+  chown,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect, getCACertificates } from "node:tls";
@@ -9,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Runtime } from "../../../apps/worker/test/integration/runtime.ts";
 import type {
+  CredentialReceipt,
   ModelConfig,
   Protocol,
   WorkspaceBinding,
@@ -20,7 +33,6 @@ import {
   assertIsolatedSyntheticOrigin,
   isolatedOriginEnvironment,
   proveOnlyLoopback,
-  verifyNamespaceAncestor,
 } from "./synthetic-workers-origin-linux.ts";
 
 const run = promisify(execFile);
@@ -40,6 +52,61 @@ const stages = [
 type Stage = (typeof stages)[number];
 let stage: Stage = "admission";
 const refusal = "Operated Workers HTTPS fixture refused: ";
+const probeTimeoutSeconds = 180;
+const outerProcFd = 3;
+const outerProc = `/proc/self/fd/${outerProcFd}`;
+
+// Each public admin call costs two admissions (authenticate and operation).
+// With no intervening window reset: four simple writes (agent, workspace, two
+// mints), and two conversations (authenticate, recipient, two authorizations,
+// model, storage sample and reserve each). Retained settlement uses repair.
+const bootstrapAdmissions = 4 * 2 + 2 * 7;
+const cleanupCalls = 3; // Two revoke POSTs and one client status GET.
+const readinessPolls = 1;
+
+export function assertAdminBudget(limit: number) {
+  assert.ok(bootstrapAdmissions + 2 * (readinessPolls + cleanupCalls) <= limit);
+}
+
+type IssuedCredential = Extract<CredentialReceipt, { state: "issued" }>["credential"];
+
+export async function revokeOnce(
+  roles: Pick<RoleContext, "call" | "callObservedRevocation" | "readRevocationObservation">,
+  credential: IssuedCredential,
+  allowPendingReadback: boolean,
+) {
+  const deadline = Date.now() + 15_000;
+  const observation = await roles.callObservedRevocation(
+    {
+      operationId: "revokeCredential",
+      path: { id: credential.credentialId },
+      query: {},
+      body: { requestId: randomUUID(), expectedGeneration: credential.generation },
+    },
+    deadline,
+  );
+  const {
+    response: { body: receipt },
+  } = roles.readRevocationObservation(observation);
+  if (receipt.state === "complete") return;
+  // The idle executor's control socket registers no agent or workspace recipient.
+  assert.ok(allowPendingReadback, "Unexpected pending revocation for idle executor");
+  // Allow the armed revocation alarm to drain before observing its original operation.
+  await delay(3_000);
+  const operation = await roles.call(
+    {
+      operationId: "getAdminOperation",
+      path: { id: receipt.operationId },
+      query: {},
+      body: undefined,
+    },
+    deadline,
+  );
+  assert.equal(operation.operationId, receipt.operationId);
+  assert.equal(operation.kind, "revocation");
+  assert.equal(operation.state, "completed");
+}
+
 const receipt = Object.freeze({
   schemaVersion: 1,
   outcome: "pass",
@@ -196,26 +263,22 @@ async function proveNative(
     daemon.root.stderr?.resume();
     try {
       const end = Date.now() + 15_000;
-      for (;;) {
-        signal.throwIfAborted();
-        assert.ok(!daemon.exited && !daemon.spawnError);
-        const page = await roles.call(
-          { operationId: "listExecutors", path: {}, query: {}, body: undefined },
-          end,
-        );
-        const row = page.items.find((item) => item.executorId === executorId);
-        if (row?.state === "online") {
-          assert.equal(row.generation, 1);
-          assert.equal(row.platform, "linux");
-          assert.ok(row.connectionEpoch > 0);
-          assert.equal(row.ledgerId, profile.ledgerId);
-          assert.equal(row.ledgerInstanceId, instance.instanceId);
-          assert.deepEqual(row.rootBindingIds, ["fixture-root"]);
-          break;
-        }
-        // Leave room for bootstrap and credential cleanup in the real Free request budget.
-        await delay(1_500, undefined, { signal });
-      }
+      // Pace the single readiness observation without spending the reserved cleanup slots.
+      await delay(7_500, undefined, { signal });
+      signal.throwIfAborted();
+      assert.ok(!daemon.exited && !daemon.spawnError);
+      const page = await roles.call(
+        { operationId: "listExecutors", path: {}, query: {}, body: undefined },
+        end,
+      );
+      const row = page.items.find((item) => item.executorId === executorId);
+      assert.ok(row?.state === "online");
+      assert.equal(row.generation, 1);
+      assert.equal(row.platform, "linux");
+      assert.ok(row.connectionEpoch > 0);
+      assert.equal(row.ledgerId, profile.ledgerId);
+      assert.equal(row.ledgerInstanceId, instance.instanceId);
+      assert.deepEqual(row.rootBindingIds, ["fixture-root"]);
       assert.deepEqual(await readIdle(), instance);
       assert.ok(!daemon.exited);
     } finally {
@@ -226,7 +289,7 @@ async function proveNative(
   } finally {
     // No retry of initialization or start, including after a timeout.
     try {
-      assert.equal((await roles.revokeAndWait(role.credential.credentialId)).state, "complete");
+      await revokeOnce(roles, role.credential, false);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -255,7 +318,7 @@ async function proveWorkerd(root: string, signal: AbortSignal) {
   );
   const runtime: Runtime = await startIsolatedSyntheticOrigin(root);
   const roles = new RoleContext(runtime.endpoint, runtime.admin);
-  let clientCredentialId: string | undefined;
+  let clientCredential: IssuedCredential | undefined;
   let complete = false;
   try {
     stage = "tls";
@@ -283,6 +346,7 @@ async function proveWorkerd(root: string, signal: AbortSignal) {
     assert.equal(protocol.protocolVersion, "1.0");
     assert.match(protocol.deploymentId, /^[a-f0-9]{64}$/);
     assert.deepEqual(protocol.infrastructure, contract.freeInfrastructurePolicy);
+    assertAdminBudget(protocol.infrastructure.bounds.requestsPerPrincipalMinute);
     assert.deepEqual(
       protocol.backends.map(({ kind, available }) => [kind, available]),
       [
@@ -352,7 +416,7 @@ async function proveWorkerd(root: string, signal: AbortSignal) {
         },
       ],
     });
-    clientCredentialId = credential.credential.credentialId;
+    clientCredential = credential.credential;
     const client = new FortiPiClient({
       endpoint: origin,
       credentials: async () => credential.token,
@@ -413,8 +477,7 @@ async function proveWorkerd(root: string, signal: AbortSignal) {
     complete = true;
   } finally {
     try {
-      if (clientCredentialId)
-        assert.equal((await roles.revokeAndWait(clientCredentialId)).state, "complete");
+      if (clientCredential) await revokeOnce(roles, clientCredential, true);
     } finally {
       if (complete) stage = "cleanup";
       await runtime.dispose();
@@ -422,34 +485,177 @@ async function proveWorkerd(root: string, signal: AbortSignal) {
   }
 }
 
-function runProbe(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const timeout = 180_000;
-  const end = performance.now() + timeout;
-  return new Promise<string>((resolve, reject) => {
-    const child = execFile(
-      "/usr/bin/setpriv",
-      args,
-      { cwd, env, timeout, killSignal: "SIGTERM", maxBuffer: 32_768 },
-      (error, stdout, stderr) => {
-        clearTimeout(escalation);
-        if (!error && performance.now() < end) resolve(stdout);
-        else {
-          stage =
-            stages.find((label) => stderr.split("\n").includes(`${refusal}${label}`)) ?? "cleanup";
-          reject(new Error("Operated namespace child failed"));
+export function procParent(status: string, pid: number, pids = [pid]) {
+  const field = (name: "Pid" | "PPid" | "NSpid") => {
+    const match = new RegExp(`^${name}:[ \\t]+(\\d+(?:[ \\t]+\\d+)*)$`, "m").exec(status);
+    assert.ok(match?.[1]);
+    return match[1].split(/[ \t]+/).map(Number);
+  };
+  assert.deepEqual(field("Pid"), [pid]);
+  assert.deepEqual(field("NSpid"), pids);
+  const [parent, ...extra] = field("PPid");
+  assert.ok(parent !== undefined && Number.isSafeInteger(parent) && extra.length === 0);
+  return parent;
+}
+
+async function verifyAncestor(view: string, parent: number, controller: string) {
+  assert.match(controller, /^[1-9]\d{0,8}$/);
+  for (let depth = 0; depth < 32 && parent > 1; depth++) {
+    const path = `${view}/${parent}`;
+    const status = await readFile(`${path}/status`, "utf8");
+    const next = procParent(status, parent);
+    if (String(parent) === controller) {
+      for (const ns of ["net", "mnt"])
+        assert.notEqual(await readlink(`/proc/self/ns/${ns}`), await readlink(`${path}/ns/${ns}`));
+      const id = (field: "Uid" | "Gid") => {
+        const value = new RegExp(
+          `^${field}:[ \\t]+([1-9]\\d{0,8})[ \\t]+\\1[ \\t]+\\1[ \\t]+\\1$`,
+          "m",
+        ).exec(status)?.[1];
+        assert.ok(value);
+        return Number(value);
+      };
+      return { uid: id("Uid"), gid: id("Gid") };
+    }
+    parent = next;
+  }
+  throw new Error("Operated namespace controller not present");
+}
+
+async function verifyProbeAncestor(controller: string, namespaceParent: string, status: string) {
+  assert.match(namespaceParent, /^[1-9]\d{0,8}$/);
+  assert.equal(procParent(status, process.pid), 1);
+  assert.equal(process.ppid, 1);
+  assert.equal(procParent(await readFile("/proc/1/status", "utf8"), 1), 0);
+
+  // The inherited directory FD retains the outer proc mount. Its NSpid entries
+  // join the two views; outer PIDs are used only for read-only ancestry checks.
+  const probe = Number(await readlink(`${outerProc}/self`));
+  assert.ok(Number.isSafeInteger(probe) && probe > 1);
+  const init = procParent(await readFile(`${outerProc}/self/status`, "utf8"), probe, [
+    probe,
+    process.pid,
+  ]);
+  assert.ok(init > 1);
+  const launcher = procParent(await readFile(`${outerProc}/${init}/status`, "utf8"), init, [
+    init,
+    1,
+  ]);
+  assert.ok(launcher > 1);
+  const parent = Number(namespaceParent);
+  assert.equal(
+    procParent(await readFile(`${outerProc}/${launcher}/status`, "utf8"), launcher),
+    parent,
+  );
+  const ancestor = procParent(await readFile(`${outerProc}/${parent}/status`, "utf8"), parent);
+  return verifyAncestor(outerProc, ancestor, controller);
+}
+
+export function probeArguments(args: readonly string[]) {
+  // timeout is PID 1; it kills and waits for its direct probe, then exit of
+  // PID 1 makes the kernel kill/reap detached descendants before unshare can join.
+  // Mount a proc view local to that PID namespace for the Workerd group check.
+  return [
+    "--pid",
+    "--fork",
+    "--kill-child",
+    "--mount-proc",
+    "/usr/bin/timeout",
+    "--foreground",
+    "--signal=KILL",
+    `${probeTimeoutSeconds}s`,
+    "/usr/bin/setpriv",
+    ...args,
+  ];
+}
+
+async function runProbe(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const proc = await open("/proc", "r");
+  try {
+    const timeout = probeTimeoutSeconds * 1_000;
+    const end = performance.now() + timeout;
+    return await new Promise<string>((resolve, reject) => {
+      const child = spawn("/usr/bin/unshare", probeArguments(args), {
+        cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe", proc.fd],
+      });
+      let failed = false;
+      let abandoned = false;
+      let rescue = false;
+      const capture = (stream: typeof child.stdout | typeof child.stderr) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        stream?.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes <= 32_768) chunks.push(chunk);
+          else failed = true;
+        });
+        stream?.on("error", () => {
+          failed = true;
+        });
+        return () => Buffer.concat(chunks).toString("utf8");
+      };
+      const stdout = capture(child.stdout);
+      const stderr = capture(child.stderr);
+      const fail = () => reject(new Error("Operated namespace child failed"));
+      const stop = setTimeout(() => {
+        // This is not a successful join. Target only the directly owned unshare;
+        // --kill-child fences launcher death. Keep draining until the outer deadline.
+        rescue = true;
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, timeout + 15_000);
+      const drain = setTimeout(() => {
+        abandoned = true;
+        stage = "cleanup";
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+        fail();
+      }, timeout + 20_000);
+      child.on("error", () => {
+        failed = true;
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(stop);
+        clearTimeout(drain);
+        if (abandoned) return;
+        if (code === 0 && signal === null && !failed && !rescue && performance.now() < end) {
+          resolve(stdout());
+        } else {
+          const lines = rescue ? [] : stderr().split("\n");
+          stage = stages.find((label) => lines.includes(`${refusal}${label}`)) ?? "cleanup";
+          fail();
         }
-      },
-    );
-    const escalation = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, timeout + 20_000);
+      });
+    });
+  } finally {
+    await proc.close();
+  }
+}
+
+export async function writeOperatedHosts(path: string) {
+  await writeFile(path, `127.0.0.1 localhost ${syntheticWorkersHostname}\n`, {
+    flag: "wx",
+    mode: 0o600,
   });
+  await chmod(path, 0o644);
+}
+
+async function assertOperatedOrigin(root: string) {
+  for (const path of [join(root, "hosts-fixture"), "/etc/hosts"]) {
+    const stat = await lstat(path);
+    assert.ok(stat.isFile() && stat.uid === 0 && (stat.mode & 0o7777) === 0o644);
+  }
+  await assertIsolatedSyntheticOrigin(root);
 }
 
 async function inNamespace(controller: string) {
   stage = "namespace";
   assert.equal(process.getuid?.(), 0);
-  const owner = await verifyNamespaceAncestor(controller);
+  const parent = procParent(await readFile("/proc/self/status", "utf8"), process.pid);
+  assert.equal(parent, process.ppid);
+  const owner = await verifyAncestor("/proc", parent, controller);
   await proveOnlyLoopback();
   const command = (bin: string, args: string[]) =>
     run(bin, args, { timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 32_768 });
@@ -460,10 +666,7 @@ async function inNamespace(controller: string) {
   const tls = await fixtureTLS("synthetic-workers-origin");
   try {
     const hosts = join(tls.directory, "hosts-fixture");
-    await writeFile(hosts, `127.0.0.1 localhost ${syntheticWorkersHostname}\n`, {
-      flag: "wx",
-      mode: 0o644,
-    });
+    await writeOperatedHosts(hosts);
     const env = await isolatedOriginEnvironment(join(tls.directory, "probe"), tls.ca);
     await rm(join(tls.directory, "ca.key"));
     for (const file of [
@@ -485,7 +688,7 @@ async function inNamespace(controller: string) {
     await command("/usr/bin/mount", ["--bind", hosts, "/etc/hosts"]);
     try {
       await command("/usr/bin/mount", ["-o", "remount,bind,ro", "/etc/hosts"]);
-      await assertIsolatedSyntheticOrigin(tls.directory);
+      await assertOperatedOrigin(tls.directory);
       await command("/usr/sbin/sysctl", ["-w", "net.ipv4.ip_unprivileged_port_start=443"]);
       const stdout = await runProbe(
         [
@@ -499,6 +702,7 @@ async function inNamespace(controller: string) {
           script,
           "probe",
           controller,
+          String(process.pid),
           tls.directory,
         ],
         tls.directory,
@@ -506,7 +710,7 @@ async function inNamespace(controller: string) {
       );
       stage = "cleanup";
       assert.deepEqual(JSON.parse(stdout), receipt);
-      await assertIsolatedSyntheticOrigin(tls.directory);
+      await assertOperatedOrigin(tls.directory);
     } finally {
       await command("/usr/bin/umount", ["/etc/hosts"]);
     }
@@ -520,24 +724,27 @@ async function inNamespace(controller: string) {
 async function main() {
   assert.equal(process.platform, "linux");
   assert.equal(process.versions.node, "26.15.1");
-  const [mode, controller, root, ...extra] = process.argv.slice(2);
+  const [mode, controller, namespaceParent, root, ...extra] = process.argv.slice(2);
   assert.ok(controller && extra.length === 0);
-  if (mode === "namespace" && root === undefined) await inNamespace(controller);
-  else {
-    assert.ok(mode === "probe" && root);
+  if (mode === "namespace" && namespaceParent === undefined) {
+    await inNamespace(controller);
+    process.stdout.write(`${JSON.stringify({ ...receipt, reapedDisposablePidNamespace: true })}\n`);
+  } else {
+    assert.ok(mode === "probe" && namespaceParent && root);
     stage = "namespace";
-    const owner = await verifyNamespaceAncestor(controller);
+    const status = await readFile("/proc/self/status", "utf8");
+    const owner = await verifyProbeAncestor(controller, namespaceParent, status);
+    closeSync(outerProcFd);
     assert.equal(process.getuid?.(), owner.uid);
     assert.equal(process.geteuid?.(), owner.uid);
     assert.equal(process.getgid?.(), owner.gid);
     assert.equal(process.getegid?.(), owner.gid);
-    const status = await readFile("/proc/self/status", "utf8");
     assert.match(status, /^NoNewPrivs:[ \t]+1$/m);
     assert.match(status, /^CapEff:[ \t]+0+$/m);
     assert.equal(await realpath(root), root);
     const stat = await lstat(root);
     assert.ok(stat.isDirectory() && stat.uid === owner.uid && (stat.mode & 0o7777) === 0o700);
-    await assertIsolatedSyntheticOrigin(root);
+    await assertOperatedOrigin(root);
     const stop = new AbortController();
     const abort = () => stop.abort();
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(140_000)]);
@@ -548,8 +755,8 @@ async function main() {
     } finally {
       process.off("SIGTERM", abort);
     }
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
   }
-  process.stdout.write(`${JSON.stringify(receipt)}\n`);
 }
 
 if (import.meta.main) {
