@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parse } from "@babel/parser";
 import { parseAllDocuments } from "yaml";
+import { dependencyPatches } from "./dependency-patches.ts";
 
 const mitigationFlag = "no_web_socket_compression";
 const enableFlag = "web_socket_compression";
@@ -406,17 +407,23 @@ export async function verifyWorkerdSecurity(root: string): Promise<WorkerdSecuri
     dependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
   };
+  type LockImporter = {
+    dependencies?: Record<string, { version: string }>;
+    devDependencies?: Record<string, { version: string }>;
+  };
   type LockDocument = {
+    importers?: Record<string, LockImporter>;
     packages?: Record<string, LockRecord>;
     snapshots?: Record<string, LockRecord>;
   };
-  const documents = parseAllDocuments(await readFile(resolve(root, "pnpm-lock.yaml"), "utf8")).map(
-    (document) => document.toJSON() as LockDocument,
+  const documents = parseAllDocuments(await readFile(resolve(root, "pnpm-lock.yaml"), "utf8"));
+  assert.equal(documents.length, 2);
+  assert.ok(documents.every(({ errors }) => errors.length === 0));
+  const lock = documents[1]?.toJSON() as LockDocument;
+  assert.ok(
+    lock?.packages?.[`workerd@${policy.installed.workerdVersion}`],
+    "Installed workerd package is absent from the authenticated lockfile",
   );
-  const lock = documents.find(
-    (document) => document.packages?.[`workerd@${policy.installed.workerdVersion}`],
-  );
-  assert.ok(lock, "Installed workerd package is absent from the authenticated lockfile");
   assert.equal(
     lock.packages?.[`workerd@${policy.installed.workerdVersion}`]?.resolution?.integrity,
     policy.installed.npmIntegrity,
@@ -429,11 +436,24 @@ export async function verifyWorkerdSecurity(root: string): Promise<WorkerdSecuri
       `Installed native workerd package differs from reviewed security policy: ${name}`,
     );
   }
-  const snapshot = documents.find((document) =>
-    Object.keys(document.snapshots ?? {}).some((key) => key.startsWith("wrangler@4.172.1(")),
+  const patches = await dependencyPatches(root);
+  const exactRef = (name: string, version: string) => {
+    const id = `${name}@${version}`;
+    const reviewed = patches[id];
+    assert.ok(
+      reviewed?.files["package.json"],
+      `Required workerd cohort manifest patch missing: ${id}`,
+    );
+    return `${version}(patch_hash=${reviewed.sha256})(@types/node@26.6.7)`;
+  };
+  const wranglerRef = exactRef("wrangler", "4.172.1");
+  const miniflareRef = exactRef("miniflare", "5.20261207.1");
+  assert.equal(lock.importers?.["apps/worker"]?.devDependencies?.wrangler?.version, wranglerRef);
+  assert.equal(
+    lock.importers?.["packages/fortipi-cli"]?.dependencies?.wrangler?.version,
+    wranglerRef,
   );
-  assert.ok(snapshot, "Wrangler snapshot is absent from the authenticated lockfile");
-  const workerd = snapshot.snapshots?.[`workerd@${policy.installed.workerdVersion}`];
+  const workerd = lock.snapshots?.[`workerd@${policy.installed.workerdVersion}`];
   assert.deepEqual(
     workerd?.optionalDependencies,
     Object.fromEntries(
@@ -444,12 +464,8 @@ export async function verifyWorkerdSecurity(root: string): Promise<WorkerdSecuri
     ),
     "workerd native optional dependencies differ from the reviewed cohort",
   );
-  const wrangler = Object.entries(snapshot.snapshots ?? {}).find(([key]) =>
-    key.startsWith("wrangler@4.172.1("),
-  )?.[1];
-  const miniflare = Object.entries(snapshot.snapshots ?? {}).find(([key]) =>
-    key.startsWith("miniflare@5.20261207.1("),
-  )?.[1];
+  const wrangler = lock.snapshots?.[`wrangler@${wranglerRef}`];
+  const miniflare = lock.snapshots?.[`miniflare@${miniflareRef}`];
   assert.equal(
     wrangler?.dependencies?.workerd,
     policy.installed.workerdVersion,
@@ -457,7 +473,7 @@ export async function verifyWorkerdSecurity(root: string): Promise<WorkerdSecuri
   );
   assert.equal(
     wrangler?.dependencies?.miniflare,
-    "5.20261207.1(@types/node@26.6.7)",
+    miniflareRef,
     "Wrangler does not resolve the reviewed Miniflare cohort",
   );
   assert.equal(

@@ -1,0 +1,13 @@
+diff --git a/package.json b/package.json
+index c33b87e48bfbcfb0775db3093ced64fd07a190de..daa1dc5b9132248345b874f11bef820b590b2baa 100644
+--- a/package.json
++++ b/package.json
+@@ -107,7 +107,7 @@
+     "@cspotcode/source-map-support": "0.8.1",
+     "chalk": "5.3.0",
+     "dotenv": "16.3.1",
+-    "undici": "7.30.2"
++    "undici": "7.30.5"
+   },
+   "devDependencies": {
+     "@types/command-exists": "^1.2.0",

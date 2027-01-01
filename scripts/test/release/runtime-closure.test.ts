@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import test from "node:test";
+import { dirname, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
 import { entries } from "tar";
-import { archive } from "../../../tools/unstale/review-supply-chain.ts";
+import { archive, archiveEntries } from "../../../tools/unstale/review-supply-chain.ts";
 import { repository } from "../../build-workspaces.ts";
+import { dependencyPatches } from "../../dependency-patches.ts";
 import {
   assertTrustedRuntimeClosure,
   assertTrustedRuntimePlan,
@@ -17,14 +18,85 @@ import {
   runtimeClosureDigest,
   runtimeFileTotal,
 } from "../../runtime-closure.ts";
+import { verifyWorkerdSecurity } from "../../workerd-security.ts";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const manifestChanges = {
+  "@cloudflare/workers-utils@0.63.0": { undici: "7.30.5" },
+  "miniflare@5.20261207.1": { undici: "7.30.5", ws: "8.23.4" },
+  "wrangler@4.172.1": { undici: "7.30.5" },
+};
+
+async function workerdPatchFixture(t: TestContext) {
+  const root = await mkdtemp(resolve(tmpdir(), "fortipi-patched-workerd-cohort-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const patches = await dependencyPatches(repository);
+  for (const path of [
+    "apps/worker/workerd-security.json",
+    "pnpm-workspace.yaml",
+    "patches/review.json",
+    ...Object.values(patches).map(({ path }) => path),
+  ]) {
+    const destination = resolve(root, path);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(resolve(repository, path), destination);
+  }
+  return { root, patches, lock: await readFile(resolve(repository, "pnpm-lock.yaml"), "utf8") };
+}
+
+test("the Workerd security gate requires the exact reviewed Miniflare patch edge", async (t) => {
+  const { root, patches, lock } = await workerdPatchFixture(t);
+  const miniflare = patches["miniflare@5.20261207.1"];
+  assert.ok(miniflare);
+  const exact = `\n      miniflare: 5.20261207.1(patch_hash=${miniflare.sha256})(@types/node@26.6.7)\n`;
+  assert.equal(lock.split(exact).length, 2);
+  await writeFile(
+    resolve(root, "pnpm-lock.yaml"),
+    lock.replace(exact, "\n      miniflare: 5.20261207.1(@types/node@26.6.7)\n"),
+  );
+  await assert.rejects(
+    verifyWorkerdSecurity(root),
+    /Wrangler does not resolve the reviewed Miniflare cohort/,
+  );
+});
+
+for (const id of ["wrangler@4.172.1", "miniflare@5.20261207.1"]) {
+  test(`the Workerd security gate refuses a missing required review: ${id}`, async (t) => {
+    const { root, patches, lock } = await workerdPatchFixture(t);
+    const patch = patches[id];
+    assert.ok(patch);
+    delete patches[id];
+    const workspacePath = resolve(root, "pnpm-workspace.yaml");
+    const workspace = await readFile(workspacePath, "utf8");
+    const declared = `  ${id}: ${patch.path}\n`;
+    const locked = `  ${id}: ${patch.sha256}\n`;
+    assert.equal(workspace.split(declared).length, 2);
+    assert.equal(lock.split(locked).length, 2);
+    await writeFile(workspacePath, workspace.replace(declared, ""));
+    await writeFile(resolve(root, "patches/review.json"), JSON.stringify(patches));
+    await writeFile(
+      resolve(root, "pnpm-lock.yaml"),
+      lock.replace(locked, "").replaceAll(`(patch_hash=${patch.sha256})`, ""),
+    );
+    assert.deepEqual(await dependencyPatches(root), patches);
+    await assert.rejects(verifyWorkerdSecurity(root), {
+      message: `Required workerd cohort manifest patch missing: ${id}`,
+    });
+  });
+}
 
 test("real frozen archives/patches and supported deploy preserve all owners and five separate version addresses", {
   timeout: 180_000,
 }, async () => {
   const closure = await collectRuntimeClosure(repository);
   assertTrustedRuntimeClosure(closure);
+  assert.deepEqual(closure.owners.map(({ sourceName }) => sourceName).sort(), [
+    "fortipi-cli",
+    "fortipi-client",
+    "fortipi-contract",
+    "fortipi-executor",
+    "fortipi-tui",
+  ]);
   assert.equal(
     closure.inputs.lockSha256,
     hash(await readFile(resolve(repository, "pnpm-lock.yaml"))),
@@ -38,19 +110,34 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
     /trusted checkout/,
   );
   assert.ok(Object.isFrozen(closure) && Object.isFrozen(closure.archives));
-  const patches = JSON.parse(
-    await readFile(resolve(repository, "patches/review.json"), "utf8"),
-  ) as Record<
-    string,
-    {
-      files: Record<string, { patchedSha256: string }>;
-    }
-  >;
-  for (const [id, patch] of Object.entries(patches)) {
+  const patches = await dependencyPatches(repository, true);
+  assert.deepEqual(Object.keys(patches).sort(), Object.keys(manifestChanges).sort());
+  for (const [id, changes] of Object.entries(manifestChanges)) {
     const source = closure.archives.find((value) => value.id === id);
-    assert.ok(source);
-    for (const [path, identity] of Object.entries(patch.files))
+    const patch = patches[id];
+    assert.ok(source && patch);
+    assert.deepEqual(
+      Object.keys(patch.files).sort(),
+      id === "wrangler@4.172.1" ? ["package.json", "wrangler-dist/cli.js"] : ["package.json"],
+    );
+    const raw = await archive(source.name, source.version, source.integrity, repository);
+    assert.equal(hash(raw), source.archiveSha256);
+    const members = archiveEntries(raw);
+    for (const [path, identity] of Object.entries(patch.files)) {
+      const member = members.get(`package/${path}`);
+      assert.ok(member);
+      assert.equal(hash(member), identity.originalSha256);
       assert.equal(source.files.find((file) => file.path === path)?.sha256, identity.patchedSha256);
+    }
+    const original = members.get("package/package.json");
+    assert.ok(original);
+    assert.equal(hash(original), source.manifestSha256, "Keep the upstream manifest identity");
+    const manifest = JSON.parse(original.toString("utf8"));
+    for (const [name, version] of Object.entries(changes)) {
+      assert.notEqual(manifest.dependencies[name], version);
+      manifest.dependencies[name] = version;
+    }
+    assert.deepEqual(source.manifest, manifest, `Unexpected effective manifest changes: ${id}`);
   }
   const tui = closure.archives.find((value) => value.id === "@earendil-works/pi-tui@1.6.0");
   assert.ok(
@@ -233,6 +320,15 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           ),
         );
       if (owner.sourceName === "fortipi-cli") {
+        for (const id of Object.keys(manifestChanges)) {
+          const address = plan.addresses.find(({ context }) => context.split("(")[0] === id);
+          const source = closure.archives.find((archive) => archive.id === id);
+          const review = source?.patch?.files["package.json"];
+          assert.ok(address && source && review);
+          const packed = plan.files.find(({ path }) => path === `${address.path}/package.json`);
+          assert.equal(packed?.sha256, review.patchedSha256, `Packed patched manifest: ${id}`);
+          assert.notEqual(packed?.sha256, source.manifestSha256);
+        }
         assert.equal(plan.externalNative["@img/sharp-wasm32"], "0.35.5");
         assert.ok(
           !plan.addresses.some((item) => item.context.split("(")[0] === "@img/sharp-wasm32@0.35.5"),
