@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -21,6 +22,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { projectRegistryCliExpectedMembers } from "../../registry-cli-expected-members.ts";
+import { verifyRegistryCliInstalledBytes } from "../../registry-cli-installed-bytes.ts";
+import type { RegistryCliPhysicalPlan } from "../../registry-cli-physical-plan.ts";
 import {
   type NpmLockDiscoveryScope,
   type NpmOfflineReifyScope,
@@ -31,6 +35,8 @@ import {
 } from "../../registry-npm-lock.ts";
 
 type Command = Parameters<NpmLockDiscoveryScope["runLockOnly"]>[0];
+const fixtureBin = "#!/bin/sh\nprintf fixture\n";
+const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function confinedExec(
   cwd: string,
@@ -109,12 +115,16 @@ async function archive(parent: string, id: string, manifest: object, bundle?: ob
   const dir = join(parent, id);
   const pkg = join(dir, "package");
   await mkdir(pkg, { recursive: true });
-  await writeFile(join(pkg, "package.json"), JSON.stringify(manifest));
+  async function member(path: string, content: string, mode: number) {
+    await writeFile(path, content, { flag: "wx", mode });
+    await chmod(path, mode);
+  }
+  await member(join(pkg, "package.json"), JSON.stringify(manifest), 0o644);
   if (bundle) {
     const bundled = join(pkg, "node_modules/fixture-inside");
     await mkdir(bundled, { recursive: true });
-    await writeFile(join(bundled, "package.json"), JSON.stringify(bundle));
-    await writeFile(join(pkg, "fixture-bin"), "#!/bin/sh\nprintf fixture\n", { mode: 0o755 });
+    await member(join(bundled, "package.json"), JSON.stringify(bundle), 0o644);
+    await member(join(pkg, "fixture-bin"), fixtureBin, 0o755);
   }
   const tarball = join(dir, "archive.tgz");
   await confinedExec(dir, "/usr/bin/bsdtar", ["-czf", tarball, "package"], {
@@ -645,6 +655,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
   const node = await realpath(process.execPath);
   const npmHome = join(dirname(node), "../lib/node_modules/npm");
   const npm = join(npmHome, "bin/npm-cli.js");
+  const npmMode = "--import=data:text/javascript,process.umask(0o022)";
   const base = await mkdtemp(join(await realpath(tmpdir()), "test-registry-npm-lock-"));
   const scratchParent = join(base, "scratch");
   const checkout = join(base, "checkout");
@@ -652,7 +663,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
   const checkoutFile = join(checkout, "checkout-witness");
   const witness = join(base, "controller-witness");
   const root = {
-    name: "@fixture/root",
+    name: "@fixture/fortipi-cli",
     version: "1.0.0",
     dependencies: { "fixture-leaf": "^1.0.0", "fixture-inside": "1.0.0" },
     bundleDependencies: ["fixture-inside"],
@@ -663,7 +674,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
   const inside = { name: "fixture-inside", version: "1.0.0" };
   const leaf = { name: "fixture-leaf", version: "1.0.0" };
   const newer = { ...leaf, version: "1.1.0" };
-  const optional = { name: "fixture-optional", version: "1.0.0", os: ["linux"] };
+  const optional = { name: "fixture-optional", version: "1.0.0", os: ["freebsd"] };
   const tarballs = new Map<string, Buffer>();
   const packuments = new Map<string, object>();
   const server = createServer((request, response) => {
@@ -794,7 +805,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
         await assert.rejects(confinedExec(cwd, node, ["-e", probe, String(port)], scope), /\(71\)/);
       }
       try {
-        await confinedExec(cwd, node, [npm, ...args], scope);
+        await confinedExec(cwd, node, [npmMode, npm, ...args], scope);
       } finally {
         assert.equal(requests.length, count);
       }
@@ -1035,7 +1046,7 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
       });
       const packages = JSON.parse(observed.lock.toString()).packages;
       assert.equal(
-        packages["node_modules/@fixture/root/node_modules/fixture-inside"].inBundle,
+        packages[`node_modules/${root.name}/node_modules/${inside.name}`].inBundle,
         true,
       );
       assert.ok(requests.includes(new URL(owner.locator).pathname));
@@ -1047,27 +1058,61 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
       async () => {
         const { discovery, offline, observations } = ports(undefined, true);
         let expiredRead: RegistryNpmInspection["readArchive"] | undefined;
+        let preflightRead: RegistryNpmPreflight["readArchive"] | undefined;
+        let admitted:
+          | {
+              plan: RegistryCliPhysicalPlan;
+              expected: ReturnType<typeof projectRegistryCliExpectedMembers>;
+            }
+          | undefined;
+        const ownerAddress = `node_modules/${root.name}`;
+        const leafAddress = `node_modules/${leaf.name}`;
+        const optionalAddress = `node_modules/${optional.name}`;
+        const bundlePath = `node_modules/${inside.name}`;
+        const bundleAddress = `${ownerAddress}/${bundlePath}`;
+        const fixtureAddresses = [
+          { kind: "external", path: ownerAddress, archive: owner },
+          { kind: "external", path: leafAddress, archive: approvedLeaf },
+          { kind: "external", path: optionalAddress, archive: optionalArchive },
+          { kind: "bundled", path: bundleAddress, ...inside, ownerAddress, bundlePath },
+        ] as const;
         const directory = await withRegistryNpmTree(
           input,
           discovery,
           offline,
-          async ({ directory, lockSha256, addresses, readArchive }) => {
-            assert.equal(lockSha256, createHash("sha256").update(observations.lock).digest("hex"));
-            const ownerAddress = `node_modules/${root.name}`;
-            const bundlePath = `node_modules/${inside.name}`;
-            assert.deepEqual(addresses, [
-              { kind: "external", path: ownerAddress, archive: owner },
-              { kind: "external", path: `node_modules/${leaf.name}`, archive: approvedLeaf },
-              { kind: "external", path: `node_modules/${optional.name}`, archive: optionalArchive },
-              {
-                kind: "bundled",
-                path: `${ownerAddress}/${bundlePath}`,
-                name: inside.name,
-                version: inside.version,
-                ownerAddress,
-                bundlePath,
-              },
-            ]);
+          async (tree) => {
+            const { directory, lockSha256, addresses, readArchive } = tree;
+            assert.equal(lockSha256, sha256(observations.lock));
+            assert.deepEqual(addresses, fixtureAddresses);
+            assert.ok(admitted && preflightRead);
+            assert.throws(() => preflightRead?.(ownerAddress), {
+              message: "npm_inspection_closed",
+            });
+            const installed = await verifyRegistryCliInstalledBytes({
+              ...admitted,
+              inspection: tree,
+            });
+            assert.deepEqual(
+              Object.keys(installed.members).sort(),
+              [
+                `${ownerAddress}/package.json`,
+                `${ownerAddress}/fixture-bin`,
+                `${bundleAddress}/package.json`,
+                `${leafAddress}/package.json`,
+              ].sort(),
+            );
+            assert.equal(installed.lockSha256, lockSha256);
+            assert.equal(installed.retainedCount, 3);
+            assert.equal(installed.lockOnlyCount, 1);
+            assert.equal(
+              installed.members[`${bundleAddress}/package.json`]?.archiveAddress,
+              ownerAddress,
+            );
+            for (const [path, member] of Object.entries(installed.members))
+              assert.equal(
+                member.observedMode,
+                path === `${ownerAddress}/fixture-bin` ? 0o755 : 0o644,
+              );
             assert.ok(Object.isFrozen(addresses) && addresses.every(Object.isFrozen));
             assert.throws(() => readArchive(`${ownerAddress}/${bundlePath}`), {
               message: "npm_inspection_address_unreviewed",
@@ -1105,6 +1150,131 @@ test("stock npm discovery and ci under distinct physical registry scopes", {
             await absent(join(rootDir, "lifecycle-marker"));
             await absent(join(directory, "node_modules/.bin/fixture-bin"));
             return directory;
+          },
+          async (view) => {
+            assert.equal(observations.ci, 0);
+            assert.deepEqual(view.addresses, fixtureAddresses);
+            assert.equal(view.lockSha256, sha256(observations.lock));
+            const beforeRead = requests.length;
+            const beforeCacheReads = observations.cacheReads.length;
+            assert.deepEqual(Buffer.from(await view.readArchive(ownerAddress)), rootBytes);
+            assert.deepEqual(Buffer.from(await view.readArchive(leafAddress)), leafBytes);
+            assert.deepEqual(observations.cacheReads.slice(beforeCacheReads), [
+              owner.locator,
+              approvedLeaf.locator,
+            ]);
+            assert.equal(requests.length, beforeRead);
+            preflightRead = view.readArchive;
+
+            const file = (path: string, content: string, mode = 0o644) => ({
+              path,
+              size: Buffer.byteLength(content),
+              sha256: sha256(content),
+              mode,
+            });
+            const rootManifest = file("package.json", JSON.stringify(root));
+            const leafManifest = file("package.json", JSON.stringify(leaf));
+            const bundleManifest = file(`${bundlePath}/package.json`, JSON.stringify(inside));
+            const optionalManifest = file("package.json", JSON.stringify(optional));
+            const context = (
+              archive: Pick<ReviewedNpmArchive, "name" | "version" | "sha256" | "integrity">,
+              manifestSha256: string,
+            ) => {
+              const id = `${archive.name}@${archive.version}`;
+              return {
+                kind: "context",
+                context: id,
+                archive: {
+                  name: archive.name,
+                  version: archive.version,
+                  id,
+                  integrity: archive.integrity,
+                  archiveSha256: archive.sha256,
+                  manifestSha256,
+                  externalNative: false,
+                },
+              } as const;
+            };
+            const leafBinding = context(approvedLeaf, leafManifest.sha256);
+            const bundleBinding = context({ ...owner, ...inside }, bundleManifest.sha256);
+            const optionalBinding = context(optionalArchive, optionalManifest.sha256);
+            const custody = {
+              candidateSha256: sha256("stock npm fixture candidate"),
+              closureSha256: sha256("stock npm fixture closure"),
+              sourceCommit: "a".repeat(40),
+              lockSha256: view.lockSha256,
+            };
+            const expected = {
+              ...custody,
+              runtimeLockSha256: sha256("stock npm fixture runtime lock"),
+              runtimeReviewSha256: sha256("stock npm fixture runtime review"),
+            };
+            // The independently authored placement is fixture-only, not a Linux host witness.
+            const plan: RegistryCliPhysicalPlan = {
+              ...custody,
+              rootAddress: ownerAddress,
+              profile: { os: "linux", cpu: "x64", libc: "glibc" },
+              retained: [
+                {
+                  address: fixtureAddresses[0],
+                  binding: { kind: "owned", sourceName: "fortipi-cli" },
+                },
+                { address: fixtureAddresses[1], binding: leafBinding },
+                { address: fixtureAddresses[3], binding: bundleBinding },
+              ],
+              lockOnly: [{ address: fixtureAddresses[2], binding: optionalBinding }],
+              cuts: [
+                {
+                  parent: "fortipi-cli",
+                  dependency: optional.name,
+                  target: optionalBinding.context,
+                  mismatches: ["os"],
+                  parentAddress: ownerAddress,
+                  targetAddress: optionalAddress,
+                },
+              ],
+            };
+            admitted = {
+              plan,
+              expected: projectRegistryCliExpectedMembers({
+                plan,
+                expected,
+                inventories: [
+                  {
+                    kind: "owned",
+                    address: ownerAddress,
+                    custody,
+                    archive: {
+                      ...owner,
+                      sourceName: "fortipi-cli",
+                      manifestSha256: rootManifest.sha256,
+                      entries: [
+                        rootManifest,
+                        file("fixture-bin", fixtureBin, 0o755),
+                        bundleManifest,
+                      ],
+                    },
+                  },
+                  {
+                    kind: "upstream",
+                    address: leafAddress,
+                    custody,
+                    archive: {
+                      ...approvedLeaf,
+                      sourceName: "fortipi-cli",
+                      context: leafBinding.context,
+                      sourceCommit: custody.sourceCommit,
+                      lockSha256: expected.runtimeLockSha256,
+                      reviewSha256: expected.runtimeReviewSha256,
+                      archiveId: leafBinding.archive.id,
+                      archiveSha256: approvedLeaf.sha256,
+                      manifestSha256: leafManifest.sha256,
+                      files: [leafManifest],
+                    },
+                  },
+                ],
+              }),
+            };
           },
         );
         const locators = new Set([owner.locator, approvedLeaf.locator, optionalArchive.locator]);
