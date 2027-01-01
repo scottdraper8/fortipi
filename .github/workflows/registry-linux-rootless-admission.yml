@@ -1,0 +1,69 @@
+name: Registry Linux rootless launcher admission
+on:
+  push:
+    branches: [ci/fortipi-npm-rootless-admission]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  rootless-admission:
+    if: >-
+      github.event_name == 'push' && github.repository == 'scottdraper8/fortipi' &&
+      github.run_attempt == 1 && !github.event.repository.fork && !github.event.deleted &&
+      github.ref == 'refs/heads/ci/fortipi-npm-rootless-admission'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            nodejs.org:443
+            *.actions.githubusercontent.com:443
+            api.stepsecurity.io:443
+            agent.api.stepsecurity.io:443
+      - name: Require actual Linux hardener service
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.15.1"
+          check-latest: false
+          package-manager-cache: false
+      - name: Check exact source and probe stock namespace admission
+        timeout-minutes: 1
+        run: |
+          proof_node="$(command -v node)"
+          umask 077
+          set -o noclobber
+          /usr/bin/env -i GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" \
+            GITHUB_JOB="$GITHUB_JOB" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            /usr/bin/timeout --kill-after=2s 45s "$proof_node" \
+            scripts/test/release/registry-linux-rootless-admission.ts > "$RUNNER_TEMP/registry-linux-rootless-admission.json"
+      - name: Require hardener still active
+        if: always()
+        timeout-minutes: 1
+        run: /usr/bin/systemctl is-active --quiet agent.service
+      - name: Retain only the launcher admission receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-linux-rootless-admission-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry-linux-rootless-admission.json
+          if-no-files-found: error
+          retention-days: 7
