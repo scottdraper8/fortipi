@@ -9,6 +9,10 @@ export interface ArtifactZipMember {
   bytes: Buffer;
 }
 
+export interface ArtifactZipReadOptions {
+  rejectDirectories?: true;
+}
+
 const namesBound = 4_000_000;
 const memberBound = 8_000_000;
 function namePath(name: string): string {
@@ -26,7 +30,7 @@ function namePath(name: string): string {
   );
   return local;
 }
-function listing(bytes: Buffer, member: string): { listed: string[]; names: string[] } {
+function listing(bytes: Buffer): string[] {
   assert.ok(bytes.length <= namesBound);
   const text = bytes.toString("utf8");
   assert.equal(Buffer.from(text).equals(bytes), true, "Invalid ZIP name encoding");
@@ -44,9 +48,7 @@ function listing(bytes: Buffer, member: string): { listed: string[]; names: stri
     listed.length,
     "Duplicate normalized ZIP path",
   );
-  const names = listed.filter((name) => !name.endsWith("/"));
-  assert.ok(names.includes(member), "Metadata missing from actual archive");
-  return { listed, names };
+  return listed;
 }
 
 /** Fixed C:\\Windows inbox PowerShell bootstrap; not PATH/pwsh/tool-cache resolution.
@@ -129,39 +131,57 @@ try {
   ];
 }
 
-/** Native ZIP transport only; caller owns artifact digest, common paths and payload closure. */
-export async function readArtifactZip(path: string, member: string): Promise<ArtifactZipMember> {
+async function zipRunner(path: string, activeTimeOnly = false) {
   assert.ok(isAbsolute(path));
-  namePath(member);
-  assert.ok(
-    !member.endsWith("/") && !/[*?[\]]/.test(member) && !member.startsWith("-"),
-    "Literal ZIP member required",
-  );
   const stat = await lstat(path);
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1);
   const deadline = performance.now() + 60000;
-  const run = async (
+  let remaining = 60000;
+  return async (
     tool: string,
     args: string[],
     maximum: number,
     env: NodeJS.ProcessEnv,
     cwd?: string,
   ): Promise<Buffer> => {
-    const timeout = Math.min(30000, Math.floor(deadline - performance.now()));
+    const started = performance.now();
+    const timeout = Math.min(30000, Math.floor(activeTimeOnly ? remaining : deadline - started));
     assert.ok(timeout > 0, "ZIP operation time bound");
-    return new Promise((accept, reject) => {
-      const child = execFile(
-        tool,
-        args,
-        { timeout, maxBuffer: maximum, encoding: "buffer", env, cwd, windowsHide: true },
-        (error, stdout) => {
-          if (error) reject(new Error("Native ZIP operation unavailable or rejected"));
-          else accept(stdout);
-        },
-      );
-      child.stdin?.end();
-    });
+    try {
+      return await new Promise((accept, reject) => {
+        const child = execFile(
+          tool,
+          args,
+          { timeout, maxBuffer: maximum, encoding: "buffer", env, cwd, windowsHide: true },
+          (error, stdout) => {
+            if (error) reject(new Error("Native ZIP operation unavailable or rejected"));
+            else accept(stdout);
+          },
+        );
+        child.stdin?.end();
+      });
+    } finally {
+      remaining -= performance.now() - started;
+    }
   };
+}
+
+function literalMember(member: string) {
+  namePath(member);
+  assert.ok(
+    !member.endsWith("/") && !/[*?[\]]/.test(member) && !member.startsWith("-"),
+    "Literal ZIP member required",
+  );
+}
+
+/** Native ZIP transport only; caller owns artifact digest, common paths and payload closure. */
+export async function readArtifactZip(
+  path: string,
+  member: string,
+  options?: ArtifactZipReadOptions,
+): Promise<ArtifactZipMember> {
+  literalMember(member);
+  const run = await zipRunner(path);
   if (process.platform === "win32") {
     const tool = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
     const executable = await lstat(tool);
@@ -177,7 +197,11 @@ export async function readArtifactZip(path: string, member: string): Promise<Art
       env,
       "C:\\Windows\\System32",
     );
-    const { names } = listing(listed, member);
+    const entries = listing(listed);
+    const names = entries.filter((name) => !name.endsWith("/"));
+    if (options?.rejectDirectories)
+      assert.equal(entries.length, names.length, "ZIP directory entries rejected");
+    assert.ok(names.includes(member), "Metadata missing from actual archive");
     const bytes = await run(
       tool,
       windowsCommand(path, member, "member"),
@@ -187,6 +211,19 @@ export async function readArtifactZip(path: string, member: string): Promise<Art
     );
     return { names, bytes };
   }
+  const zip = await posixInventory(path, run, namesBound);
+  if (options?.rejectDirectories)
+    assert.equal(zip.directories.size, 0, "ZIP directory entries rejected");
+  assert.ok(zip.files.has(member), "Metadata missing from actual archive");
+  const bytes = await zip.read(member, memberBound);
+  return { names: [...zip.files.keys()], bytes };
+}
+
+async function posixInventory(
+  path: string,
+  run: Awaited<ReturnType<typeof zipRunner>>,
+  listingBytes: number,
+) {
   const tool = "/usr/bin/unzip";
   const executable = await lstat(tool);
   assert.ok(
@@ -198,22 +235,89 @@ export async function readArtifactZip(path: string, member: string): Promise<Art
     "Trusted native ZIP reader unavailable",
   );
   const env = { PATH: process.env.PATH, LANG: "C" };
-  const { listed, names } = listing(await run(tool, ["-Z1", path], namesBound, env), member);
-  // Info-ZIP's native table supplies entry types/declared sizes, never a custom ZIP parser.
-  const table = (await run(tool, ["-Z", "-l", path], namesBound, env))
+  const listed = listing(await run(tool, ["-Z1", path], listingBytes, env));
+  // Info-ZIP's native table supplies entry types and declared sizes.
+  const table = (await run(tool, ["-Z", "-l", path], listingBytes, env))
     .toString("utf8")
     .split(/\r?\n/)
     .filter((line) => /^\S{10}\s+\d+\.\d+\s+\S+\s+\d+\s/.test(line));
   assert.equal(table.length, listed.length, "Uninspectable ZIP entry types");
+  const files = new Map<string, number>();
+  const directories = new Map<string, number>();
   for (const [index, line] of table.entries()) {
+    const name = listed[index];
+    assert.ok(name);
     assert.ok(line.startsWith("-") || line.startsWith("d"), "ZIP links/special members rejected");
-    assert.equal(line.startsWith("d"), listed[index]?.endsWith("/"));
+    assert.equal(line.startsWith("d"), name.endsWith("/"));
     const fields = line.trim().split(/\s+/);
     assert.ok(!/^[BT]/.test(fields[4] ?? ""), "Encrypted ZIP member rejected");
+    const size = Number(fields[3]);
+    assert.ok(Number.isSafeInteger(size) && size >= 0, "Uninspectable ZIP entry size");
+    if (name.endsWith("/")) directories.set(name, size);
+    else files.set(name, size);
   }
-  const selected = table[listed.indexOf(member)]?.trim().split(/\s+/);
-  assert.ok(selected && Number(selected[3]) <= memberBound, "ZIP member byte bound");
-  const bytes = await run(tool, ["-p", path, member], memberBound, env);
-  assert.equal(bytes.length, Number(selected[3]), "ZIP selected length mismatch");
-  return { names, bytes };
+  return {
+    files,
+    directories,
+    async read(member: string, bound: number) {
+      literalMember(member);
+      const size = files.get(member);
+      assert.ok(size !== undefined && size <= bound, "ZIP member byte bound");
+      const bytes = await run(tool, ["-p", path, member], bound, env);
+      assert.equal(bytes.length, size, "ZIP selected length mismatch");
+      return bytes;
+    },
+  };
+}
+
+export interface ArtifactZipSelectionPolicy {
+  maximumEntries: number;
+  maximumListedBytes: number;
+  maximumReadBytes: number;
+  memberLimit(name: string): number | undefined;
+}
+
+/** Directory-upload inventory. Ignored files are never decompressed. */
+export async function openArtifactZipSelection(path: string, policy: ArtifactZipSelectionPolicy) {
+  assert.notEqual(process.platform, "win32", "Directory artifact reader requires Info-ZIP");
+  const { files, directories, read } = await posixInventory(
+    path,
+    await zipRunner(path, true),
+    512 * 1024,
+  );
+  assert.ok(files.size + directories.size <= policy.maximumEntries, "ZIP inventory count bound");
+  const parents = new Set<string>();
+  let listedBytes = 0;
+  for (const [name, size] of files) {
+    const limit = policy.memberLimit(name);
+    assert.ok(limit !== undefined, "Unexpected directory artifact member");
+    assert.ok(size <= limit, "Directory artifact member byte bound");
+    listedBytes += size;
+    const parts = name.split("/");
+    parts.pop();
+    while (parts.length > 0) {
+      parents.add(`${parts.join("/")}/`);
+      parts.pop();
+    }
+  }
+  assert.ok(listedBytes <= policy.maximumListedBytes, "ZIP inventory byte bound");
+  for (const [name, size] of directories)
+    assert.ok(size === 0 && parents.has(name), "Unexpected directory artifact directory");
+  const normalizedFiles = new Set([...files.keys()].map((name) => name.toLowerCase()));
+  for (const name of parents) {
+    const key = name.slice(0, -1).toLowerCase();
+    assert.ok(!normalizedFiles.has(key), "Colliding ZIP file/directory paths");
+    normalizedFiles.add(key);
+  }
+  let remaining = policy.maximumReadBytes;
+  return {
+    has: (name: string) => files.has(name),
+    async read(name: string) {
+      const size = files.get(name);
+      assert.ok(size !== undefined, `Required recovery member missing: ${name}`);
+      assert.ok(size <= remaining, "ZIP aggregate read byte bound");
+      remaining -= size;
+      return read(name, Math.max(size, 1));
+    },
+  };
 }

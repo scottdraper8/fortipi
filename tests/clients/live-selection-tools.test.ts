@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { FortiPiClient } from "../../packages/fortipi-client/dist/node.js";
 import { protocol } from "../../packages/fortipi-client/test/fixtures/wire.ts";
+import { type Approval, canonicalJson } from "../../packages/fortipi-contract/dist/index.js";
 import { sha256 } from "../../scripts/verify-release-gates.ts";
 import {
   parseSelectionExport,
@@ -121,7 +122,7 @@ function fixture() {
       type: "conversation",
       conversation: { agentId: "agent", conversationId: "conversation" },
       through: 6,
-      piEntryThrough: 4,
+      piEntryThrough: "4",
     },
     {
       type: "message",
@@ -222,6 +223,77 @@ test("raw exported cached attempt distinguishes a valid refusal from coercion, m
     assert.throws(() => rawNativeDispatch({ ...fixture().dispatch, arguments: { command } }));
 });
 
+function exportedApproval(conversationId = "conversation", agentId = "agent") {
+  const approval: Approval = {
+    approvalId: "synthetic-approval",
+    jobId: "synthetic-job",
+    agentId,
+    conversationId,
+    requestingPrincipalId: "synthetic-client",
+    operation: {
+      operationId: "synthetic-operation",
+      operationDigest: "a".repeat(64),
+      tool: "shell",
+      arguments: { command: "cat notes.txt" },
+      workspaceId: "workspace",
+      baseRevision: "r0",
+      target: a,
+      trust: "host",
+      capabilities: ["shell"],
+      policyVersion: 1,
+      grantVersion: 1,
+      expiresAt: 1200,
+    },
+    version: 2,
+    state: "approved",
+    decidedBy: "synthetic-approver",
+    decidedAt: 1000,
+  };
+  return { type: "approval", approval };
+}
+
+test("an original export counts only scoped approval rows without projecting their payloads", () => {
+  const f = fixture();
+  const parse = () => parseSelectionExport(f.bytes(), "agent", "conversation", []);
+  const baseline = parse();
+  assert.deepEqual(baseline.approvalDigests, []);
+  assert.deepEqual(baseline.jobs, []);
+  const row = exportedApproval();
+  f.rows.push(row);
+  const original = parse();
+  assert.deepEqual(original, {
+    ...baseline,
+    approvalDigests: [sha256(canonicalJson(row.approval))],
+  });
+  row.approval.operation.arguments = { command: "cat alternate.txt" };
+  const changed = parse();
+  assert.deepEqual(changed, {
+    ...baseline,
+    approvalDigests: [sha256(canonicalJson(row.approval))],
+  });
+  assert.notDeepEqual(changed.approvalDigests, original.approvalDigests);
+  for (const foreign of [
+    exportedApproval("foreign"),
+    exportedApproval("conversation", "foreign"),
+  ]) {
+    f.rows.push(foreign);
+    assert.throws(parse);
+    f.rows.pop();
+  }
+});
+
+test("selection export requires a canonical positive safe decimal Pi bookmark from the Worker", () => {
+  const f = fixture();
+  const cut = f.rows[1];
+  assert.ok(cut);
+  const parse = () => parseSelectionExport(f.bytes(), "agent", "conversation", []);
+  assert.equal(parse().piEntryThrough, 4);
+  for (const malformed of [4, null, "04", "4e0", "4\n", " 4", "+4", "4.0", "9007199254740992"]) {
+    cut.piEntryThrough = malformed;
+    assert.throws(parse);
+  }
+});
+
 test("actual installed SDK public binary path verifies complete scoped export bytes, hash and cut", async () => {
   let fault = "",
     observedScope: unknown;
@@ -234,6 +306,7 @@ test("actual installed SDK public binary path verifies complete scoped export by
       return;
     }
     assert.equal(request.headers.authorization, `Bearer ${token}`);
+    const bytes = f.bytes();
     if (request.url === "/v1/admin/exports") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -249,8 +322,8 @@ test("actual installed SDK public binary path verifies complete scoped export by
             {
               artifactId: "artifact",
               endpoint: "/v1/admin/artifacts/artifact",
-              size: f.bytes().length,
-              sha256: sha256(f.bytes()),
+              size: bytes.length,
+              sha256: sha256(bytes),
               scope: {
                 kind: "agent",
                 agentId: "agent",
@@ -263,10 +336,6 @@ test("actual installed SDK public binary path verifies complete scoped export by
       return;
     }
     assert.equal(request.url, "/v1/admin/artifacts/artifact");
-    const bytes =
-      fault === "cut"
-        ? Buffer.from(f.bytes().toString().replace('"piEntryThrough":4', '"piEntryThrough":2'))
-        : f.bytes();
     response.setHeader("content-type", "application/octet-stream");
     response.setHeader("content-length", bytes.length);
     response.setHeader("x-content-sha256", fault === "hash" ? "0".repeat(64) : sha256(bytes));
@@ -283,12 +352,27 @@ test("actual installed SDK public binary path verifies complete scoped export by
     });
     const first = await selectionExport(client, "agent", "conversation", [token]);
     assert.equal(first.transcript.calls.length, 2);
+    assert.deepEqual(first.transcript.approvalDigests, []);
+    const approval = exportedApproval();
+    f.rows.push(approval);
+    const second = await selectionExport(client, "agent", "conversation", [token]);
+    assert.deepEqual(second.transcript, {
+      ...first.transcript,
+      approvalDigests: [sha256(canonicalJson(approval.approval))],
+    });
     assert.deepEqual(observedScope, {
       ...selectionExportScope("agent", "conversation"),
       actions: [],
     });
-    for (fault of ["scope", "hash", "cut"])
+    for (fault of ["scope", "hash"])
       await assert.rejects(selectionExport(client, "agent", "conversation", [token]));
+    fault = "";
+    const cut = f.rows[1];
+    assert.ok(cut);
+    cut.piEntryThrough = "2";
+    await assert.rejects(selectionExport(client, "agent", "conversation", [token]), {
+      message: "Selection public tool witness unavailable or inconsistent",
+    });
   } finally {
     await new Promise<void>((accept, reject) =>
       server.close((error) => (error ? reject(error) : accept())),

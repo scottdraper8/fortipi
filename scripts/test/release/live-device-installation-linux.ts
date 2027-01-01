@@ -272,9 +272,11 @@ async function worker(binding: Boundary) {
     ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? ""),
   );
   const calls = await installReadSeam(binding);
-  const { installLiveDeviceCandidate, loadLiveDeviceInstallation } = await import(
-    "../../live-device-installation.ts"
-  );
+  const {
+    installLiveDeviceCandidate,
+    loadLiveDeviceInstallation,
+    stageInstalledOrdinaryProviderConfig,
+  } = await import("../../live-device-installation.ts");
   const { canonicalJson, saveJson, sha256 } = await import("../../verify-release-gates.ts");
   const work = await realpath(await mkdtemp(join(tmpdir(), "fortipi-device-install-case-")));
   const targetPath = join(work, "target.json"),
@@ -403,6 +405,63 @@ async function worker(binding: Boundary) {
   assert.equal(sha256(await readFile(descriptor)), sha256(originalDescriptor));
   assert.equal(sha256(await readFile(binding.candidatePath)), binding.candidateSha256);
   assert.ok(calls() >= 2);
+  phase = "installed-ordinary-provider-config";
+  const priorVersionId = "11111111-2222-3333-4444-555555555555";
+  const priorVersion = {
+    id: priorVersionId,
+    resources: {
+      bindings: [
+        { name: "FORTIPI_ADMIN_TOKEN", type: "secret_text" },
+        { name: "SYNTHETIC_EXISTING_BINDING", type: "secret_text" },
+      ],
+    },
+  };
+  const ordinaryPath = join(loaded.preparedVerifier.preparedDirectory, "wrangler.json");
+  const ordinaryBefore = await readFile(ordinaryPath);
+  const receiptPath = join(loaded.preparedVerifier.preparedDirectory, "prepare-receipt.json");
+  const receiptBefore = await readFile(receiptPath);
+  await assert.rejects(
+    stageInstalledOrdinaryProviderConfig(
+      { ...loaded.preparedVerifier },
+      priorVersionId,
+      priorVersion,
+    ),
+    { message: "Verified installed preparation required" },
+  );
+  assert.ok(!Object.hasOwn(process.env, "FORTIPI_ADMIN_TOKEN"));
+  process.env.FORTIPI_ADMIN_TOKEN = "";
+  try {
+    await assert.rejects(
+      stageInstalledOrdinaryProviderConfig(loaded.preparedVerifier, priorVersionId, priorVersion),
+      {
+        message: "Ordinary provider preparation cannot receive application authority",
+      },
+    );
+  } finally {
+    delete process.env.FORTIPI_ADMIN_TOKEN;
+  }
+  const staged = await stageInstalledOrdinaryProviderConfig(
+    loaded.preparedVerifier,
+    priorVersionId,
+    priorVersion,
+  );
+  assert.equal(staged.preparedSha256, sha256(ordinaryBefore));
+  const effective = await readFile(staged.effectiveConfig);
+  assert.equal(sha256(effective), staged.effectiveSha256);
+  assert.equal(
+    effective.toString(),
+    `${canonicalJson({
+      ...JSON.parse(ordinaryBefore.toString()),
+      secrets: { required: ["FORTIPI_ADMIN_TOKEN", "SYNTHETIC_EXISTING_BINDING"] },
+    })}\n`,
+  );
+  await staged.verifyStaged();
+  await assert.rejects(
+    stageInstalledOrdinaryProviderConfig(loaded.preparedVerifier, priorVersionId, priorVersion),
+  );
+  assert.deepEqual(await readFile(ordinaryPath), ordinaryBefore);
+  assert.deepEqual(await readFile(receiptPath), receiptBefore);
+  await staged.verifyStaged();
   process.stdout.write(
     `${JSON.stringify({
       kind,
@@ -427,6 +486,7 @@ async function worker(binding: Boundary) {
       targetPrepare: true,
       privateDescriptor: true,
       freshProcessReload: true,
+      ordinaryProviderConfig: true,
       tamperCanaries: 5,
       restored: true,
     })}\n`,
@@ -474,6 +534,7 @@ async function namespace(binding: Boundary, framePath: string) {
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_REPOSITORY: "scottdraper8/fortipi",
     GITHUB_REPOSITORY_ID: "1453249080",
+    GITHUB_SERVER_URL: "https://github.com",
     GITHUB_SHA: binding.sourceCommit,
     GITHUB_REF: "refs/heads/main",
     GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -658,6 +719,7 @@ async function controller(directory: string) {
       "targetPrepare",
       "privateDescriptor",
       "freshProcessReload",
+      "ordinaryProviderConfig",
       "restored",
     ])
       assert.equal(proof[key], true);

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { x as extract } from "tar";
 import { parse, stringify } from "yaml";
 import { canonicalJson } from "../../packages/fortipi-contract/src/canonical-json.ts";
 import { checkPins, type SupplyChain } from "../../scripts/check-pins.ts";
+import { installedPatchFixtureMembers } from "../../scripts/dependency-patches.ts";
 import {
   CompatibilityPreparationFailure,
   retainCompatibilityReport,
@@ -304,20 +305,16 @@ test("expired source observation and absent ignored inputs require bound fresh r
     await writeFile(path, archive.stdout);
     await extract({ file: path, cwd: directory });
     await rm(path);
-    // ONLY reviewed patch members are copied as validator input facts; no package is executed.
-    const patches = JSON.parse(await readFile(resolve(root, "patches/review.json"), "utf8"));
-    for (const [id, patch] of Object.entries(patches) as [
-      string,
-      { files: Record<string, unknown> },
-    ][]) {
-      const name = id.slice(0, id.lastIndexOf("@"));
-      for (const member of Object.keys(patch.files)) {
-        const relative = `apps/worker/node_modules/${name}/${member}`,
-          target = resolve(directory, relative);
-        await mkdir(resolve(target, ".."), { recursive: true });
-        await copyFile(resolve(root, relative), target);
-      }
+    // Only verified patch members are materialized; Wrangler's children stay transitive.
+    for (const { destination, bytes } of await installedPatchFixtureMembers(root)) {
+      const target = resolve(directory, destination);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, bytes, { flag: "wx" });
     }
+    for (const child of ["@cloudflare/workers-utils", "miniflare"])
+      await assert.rejects(lstat(resolve(directory, "apps/worker/node_modules", child)), {
+        code: "ENOENT",
+      });
     const policyPath = resolve(directory, "tools/unstale/supply-chain.json");
     const policy = JSON.parse(await readFile(policyPath, "utf8")) as SupplyChain;
     policy.advisory.checkedAt = new Date(Date.now() - 25 * 3600000).toISOString();

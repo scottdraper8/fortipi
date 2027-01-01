@@ -24,7 +24,10 @@ import {
   parseSupplyChainFindings,
   probeStaleReleaseAgeExemption,
 } from "../../scripts/check-security-overrides.ts";
-import type { DependencyPatch } from "../../scripts/dependency-patches.ts";
+import {
+  type DependencyPatch,
+  installedPatchFixtureMembers,
+} from "../../scripts/dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "../../scripts/pnpm-executable.ts";
 import {
   governedUnstaleFindings,
@@ -515,18 +518,17 @@ async function copyReviewedPatchInputs(root: string, installed: boolean): Promis
   await mkdir(resolve(root, "patches"), { recursive: true });
   await copyFile(resolve(repository, "patches/review.json"), resolve(root, "patches/review.json"));
   const patches = await json<Record<string, DependencyPatch>>(repository, "patches/review.json");
-  for (const [id, patch] of Object.entries(patches)) {
+  for (const patch of Object.values(patches)) {
     const target = resolve(root, patch.path);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(resolve(repository, patch.path), target);
-    if (!installed) continue;
-    const name = id.slice(0, id.lastIndexOf("@"));
-    for (const file of Object.keys(patch.files)) {
-      const local = `apps/worker/node_modules/${name}/${file}`;
-      await mkdir(dirname(resolve(root, local)), { recursive: true });
-      await copyFile(resolve(repository, local), resolve(root, local));
-    }
   }
+  if (installed)
+    for (const { destination, bytes } of await installedPatchFixtureMembers(repository)) {
+      const target = resolve(root, destination);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, bytes, { flag: "wx" });
+    }
 }
 
 async function fixture(change: (root: string) => Promise<void>, rejection?: RegExp): Promise<void> {
@@ -578,13 +580,12 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   const raw = JSON.parse(
     await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
   ) as unknown;
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
+  const policyTime = new Date("2026-12-31T12:00:00Z");
+  const policy = parseSecurityPolicy(raw, policyTime);
+  assert.throws(() => parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z")), /not active yet/);
   const unknownTopField = structuredClone(raw) as Record<string, unknown>;
   unknownTopField.unreviewed = true;
-  assert.throws(
-    () => parseSecurityPolicy(unknownTopField, new Date("2026-12-09T12:00:00Z")),
-    /unknown fields/,
-  );
+  assert.throws(() => parseSecurityPolicy(unknownTopField, policyTime), /unknown fields/);
   const syntheticOverride = structuredClone(raw) as { overrides: Array<Record<string, unknown>> };
   syntheticOverride.overrides.push({
     selector: "miniflare@5.20261123.1-beta>ws",
@@ -599,10 +600,7 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
     verification: ["node scripts/check-security-overrides.ts --check"],
     unreviewed: true,
   });
-  assert.throws(
-    () => parseSecurityPolicy(syntheticOverride, new Date("2026-12-09T12:00:00Z")),
-    /unknown fields/,
-  );
+  assert.throws(() => parseSecurityPolicy(syntheticOverride, policyTime), /unknown fields/);
   const parsedFindings = parseSupplyChainFindings({ advisory: { findings: [] } });
   assert.deepEqual(parsedFindings, {});
   checkGovernedFindings(policy, parsedFindings);
@@ -612,7 +610,7 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   );
   const lock = await readFile(resolve(repository, "pnpm-lock.yaml"), "utf8");
   checkSecurityLock(policy, lock);
-  assert.deepEqual(await loadSecurityPolicy(repository, new Date("2026-12-09T12:00:00Z")), policy);
+  assert.deepEqual(await loadSecurityPolicy(repository, policyTime), policy);
   assert.deepEqual(githubRequestHeaders(undefined), {
     accept: "application/vnd.github+json",
     "user-agent": "fortipi-security-policy",
@@ -625,6 +623,78 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   assert.equal(advisoryRangeAllows("7.30.2", ">= 7.0.0, < 7.30.4"), true);
   assert.equal(advisoryRangeAllows("7.30.5", ">= 7.0.0, < 7.30.4"), false);
   assert.throws(() => advisoryRangeAllows("7.30.2", "workspace:*"), /Unsupported advisory/);
+});
+
+test("published advisory interval lists distinguish affected versions from fixed releases", () => {
+  const ranges = ">= 2.0.0 < 5.2.10, >= 6.0.0 < 6.2.9, >= 7.0.0 < 7.5.16, >= 8.0.0 < 8.23.4";
+  for (const [version, affected] of [
+    ["1.9.9", false],
+    ["2.0.0", true],
+    ["5.2.9", true],
+    ["5.2.10", false],
+    ["5.9.0", false],
+    ["6.0.0", true],
+    ["6.2.9", false],
+    ["7.0.0", true],
+    ["7.5.16", false],
+    ["8.0.0", true],
+    ["8.23.1", true],
+    ["8.23.3", true],
+    ["8.23.4", false],
+    ["9.0.0", false],
+  ] as const) {
+    assert.equal(advisoryRangeAllows(version, ranges), affected, version);
+  }
+  const open = "< 5.2.9, >= 6.0.0 < 6.2.8, >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2";
+  assert.equal(advisoryRangeAllows("0.0.0", open), true);
+  assert.equal(advisoryRangeAllows("5.2.9", open), false);
+  assert.equal(advisoryRangeAllows("8.23.1", open), true);
+  assert.equal(advisoryRangeAllows("8.23.2", open), false);
+  const lower = ">= 5.0.0 < 5.2.9, >= 6.0.0 < 6.2.8, >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2";
+  assert.equal(advisoryRangeAllows("4.9.0", lower), false);
+  assert.equal(advisoryRangeAllows("5.0.0", lower), true);
+  assert.equal(advisoryRangeAllows("8.23.1", lower), true);
+  assert.equal(advisoryRangeAllows("8.23.2", lower), false);
+  const legacy = ">= 7.0.0, < 7.30.4 || 8.0.1";
+  assert.equal(advisoryRangeAllows("7.30.2", legacy), true);
+  assert.equal(advisoryRangeAllows("8.0.1", legacy), true);
+  assert.equal(advisoryRangeAllows("7.30.5", legacy), false);
+});
+
+test("advisory matching validates every branch before deciding range membership", () => {
+  for (const range of [
+    "8.23.1 || workspace:*",
+    ">= 9.0.0, invalid",
+    ">= 8.0.0 < 8.23.4,",
+    ">= 8.0.0 < 8.23.4, < 9.0.0",
+    ">= 8.0.0 < 8.23.4, >= 8.22.0 < 9.0.0",
+    ">= 8.0.0 < 9.0.0, >= 7.0.0 < 8.0.0",
+    ">= 8.0.0 < 8.0.0, >= 9.0.0 < 10.0.0",
+    ">= 8.0.0 <= 8.23.4, >= 9.0.0 < 10.0.0",
+    ">= 08.0.0 < 8.23.4, >= 9.0.0 < 10.0.0",
+    "< 0.0.0, >= 2.0.0 < 3.0.0",
+  ]) {
+    assert.throws(() => advisoryRangeAllows("8.23.1", range), /Unsupported advisory/);
+  }
+  const prerelease = "1.2.3-rc.1";
+  const stableInterval = ">= 2.0.0 < 3.0.0";
+  for (const range of [
+    stableInterval,
+    `${prerelease} || ${stableInterval}`,
+    `${stableInterval} || ${prerelease}`,
+  ]) {
+    assert.throws(() => advisoryRangeAllows(prerelease, range), /Unsupported advisory/);
+  }
+  assert.equal(advisoryRangeAllows(prerelease, prerelease), true);
+  for (const bound of [`> ${prerelease}`, ">= 01.2.3", "< 9007199254740992.0.0"]) {
+    for (const range of [`${bound} || ${stableInterval}`, `${stableInterval} || ${bound}`]) {
+      assert.throws(() => advisoryRangeAllows("1.2.3", range), /Unsupported advisory/);
+    }
+  }
+  const mixed = `1.2.3 || ${stableInterval}`;
+  assert.equal(advisoryRangeAllows("1.2.3", mixed), true);
+  assert.equal(advisoryRangeAllows("2.0.0", mixed), true);
+  assert.equal(advisoryRangeAllows("3.0.0", mixed), false);
 });
 
 test("release-age stale probe distinguishes required and unnecessary exemptions", async () => {
@@ -972,11 +1042,8 @@ test("only exact recurring Zod finding shapes qualify for live authority validat
     assert.equal(rejectedZodFindingShape(output), false);
 });
 
-test("unstale summaries require exact checked governed finding evidence", async () => {
-  const raw = JSON.parse(
-    await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
-  ) as { exceptions: unknown[] };
-  raw.exceptions.push({
+test("unstale summaries require exact checked governed finding evidence", () => {
+  const summaryException = {
     identity: "tar@7.5.23",
     allowedEdges: ["node-gyp@13.1.0>tar@7.5.23"],
     advisories: ["GHSA-25mm-r35j-6hgm"],
@@ -992,8 +1059,11 @@ test("unstale summaries require exact checked governed finding evidence", async 
       safeVersion: "8.1.0",
     },
     verification: ["node scripts/check-security-overrides.ts --check"],
-  });
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
+  };
+  const policy = parseSecurityPolicy(
+    { format: 1, overrides: [], exceptions: [summaryException], resolutions: [] },
+    new Date("2026-12-09T12:00:00Z"),
+  );
   const exception = policy.exceptions[0];
   assert.ok(exception);
   const evidence = Object.fromEntries(
@@ -1197,6 +1267,10 @@ test("public Unstale coverage cannot inherit model setup, credentials or a re-en
     GITHUB_TOKEN: "synthetic-not-a-token",
     NODE_AUTH_TOKEN: "synthetic-not-a-token",
     CODEX_HOME: "/foreign-codex",
+    HTTP_PROXY: "http://ambient.invalid:8080",
+    HTTPS_PROXY: "http://ambient.invalid:8080",
+    ALL_PROXY: "http://ambient.invalid:8080",
+    NO_PROXY: "*",
   });
   assert.equal(env.HOME, "/synthetic-home", "Do not repurpose the caller's home");
   assert.equal(env.PATH, "/public/bin");
@@ -1204,6 +1278,53 @@ test("public Unstale coverage cannot inherit model setup, credentials or a re-en
   assert.equal(env.CI, "true");
   assert.equal(env.UNSTALE_EDGE_INFERENCE, "0");
   assert.equal(env.UNSTALE_CONFIG_DIR, resolve(repository, ".unstale/tool-config"));
-  for (const key of ["OPENAI_API_KEY", "GITHUB_TOKEN", "NODE_AUTH_TOKEN", "CODEX_HOME"])
+  for (const key of [
+    "OPENAI_API_KEY",
+    "GITHUB_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "CODEX_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+  ])
     assert.equal(env[key], undefined);
+});
+
+test("public Unstale coverage accepts only an explicit canonical loopback CONNECT proxy", () => {
+  const proxy = "http://127.0.0.1:49173";
+  const input = {
+    PATH: "/public/bin",
+    FORTIPI_UNSTALE_COVERAGE_PROXY: proxy,
+    HTTPS_PROXY: "http://ambient.invalid:8888",
+    NO_PROXY: "*",
+  };
+  assert.deepEqual(unstaleEnvironment(input), {
+    ...unstaleEnvironment({ PATH: input.PATH }),
+    HTTPS_PROXY: proxy,
+  });
+  assert.equal(
+    unstaleEnvironment({ FORTIPI_UNSTALE_COVERAGE_PROXY: "http://127.0.0.1:65535" }).HTTPS_PROXY,
+    "http://127.0.0.1:65535",
+  );
+  for (const invalid of [
+    "",
+    "http://localhost:49173",
+    "http://127.0.0.2:49173",
+    "http://127.0.0.1:80",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1:049173",
+    "https://127.0.0.1:49173",
+    "http://127.0.0.1:49173/",
+    "http://127.0.0.1:49173?no=1",
+    "http://127.0.0.1:49173#section",
+    "http://synthetic:only@127.0.0.1:49173",
+    "http://127.0.0.1:49173@foreign.invalid",
+    ` ${proxy}`,
+    `${proxy}\n`,
+  ]) {
+    assert.throws(() => unstaleEnvironment({ FORTIPI_UNSTALE_COVERAGE_PROXY: invalid }), {
+      message: "Expected a canonical private loopback CONNECT proxy for public Unstale coverage",
+    });
+  }
 });

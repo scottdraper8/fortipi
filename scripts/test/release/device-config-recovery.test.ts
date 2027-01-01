@@ -1,0 +1,927 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { applicationRecoveryProofFile } from "../../application-recovery-proof.ts";
+import { repository } from "../../build-workspaces.ts";
+import { operatorFreeDecision } from "../../operator-free-plan.ts";
+import { originalLiveLayout } from "../../original-live-rollout.ts";
+import * as recovery from "../../post-cutover-deploy-recovery.ts";
+import {
+  recoveryProviderVersionSha256,
+  verifyPhaseFWrangler,
+} from "../../post-cutover-recovery-evidence.ts";
+import * as prepare from "../../prepare-release.ts";
+import * as gates from "../../verify-release-gates.ts";
+import {
+  completedLiveArchive,
+  continuedCanary,
+  discard,
+  fixtureEnvironment,
+  httpFixture,
+  recoveryCanary,
+  temporary,
+} from "./fixtures.ts";
+import { fixturePreparation, fixturePreparedVerifier } from "./prepared-fixture.ts";
+import { fixtureIntent, fixtureTerminalReceipt } from "./recovery-receipt-fixture.ts";
+
+const { canonicalJson, inventory, object, readJson, regularBytes, saveJson, sha256 } = gates;
+const bindingVar = "FORTIPI_POST_CUTOVER_RECOVERY_BINDING";
+const configVar = "FORTIPI_POST_CUTOVER_RECOVERY_CONFIG_SHA256";
+const v0 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const v1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const d0 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const d1 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const account = "a".repeat(32);
+const recoveredReceiptFile = "post-cutover-recovery-receipt.json";
+
+const controlled = process.argv.includes("--controlled-device-config");
+if (!controlled) {
+  test("controlled real preparation, phase F evidence and provider canary boundary", async () => {
+    await promisify(execFile)(
+      process.execPath,
+      [
+        "--experimental-test-module-mocks",
+        fileURLToPath(import.meta.url),
+        "--controlled-device-config",
+      ],
+      {
+        env: prepare.childEnvironment(),
+        timeout: 45_000,
+      },
+    );
+  });
+} else {
+  test("V0 and V1 preserve exactly the two authenticated markers despite omission-by-default upload", async (t) => {
+    fixtureEnvironment(t, {
+      CLOUDFLARE_ACCOUNT_ID: account,
+      CLOUDFLARE_API_TOKEN: "synthetic-provider-only",
+    });
+    const root = await temporary("fortipi-device-config-");
+    t.after(() => discard(root));
+    const isolated = await mkdtemp(
+      resolve(repository, "packages/fortipi-cli/dist/controlled-config-"),
+    );
+    t.after(() => discard(isolated));
+    const { c, target, mod, operatorPath } = await fixturePreparation(isolated, root, account);
+    const prepared = resolve(root, "ordinary");
+    const effective = resolve(root, "effective");
+    const cliPrepare = await mod.prepare(operatorPath, prepared);
+    await mod.prepare(operatorPath, effective);
+    const candidateSha256 = sha256("controlled candidate");
+    const preparedVerifier = fixturePreparedVerifier(
+      { candidateSha256, preparedDirectory: prepared, target },
+      mod,
+    );
+    const history = await fixtureIntent(c, target, candidateSha256);
+    const { intent } = history;
+    const ordinaryPath = resolve(prepared, "wrangler.json");
+    const ordinaryBytes = await regularBytes(ordinaryPath);
+    const effectivePath = resolve(effective, "wrangler.json");
+    await assert.rejects(
+      recovery.prepareRecoveryWrangler({
+        prepared: effective,
+        intent,
+        candidate: { ...c, assetManifestSha256: sha256("wrong assets") },
+        phase: "f",
+        verifyPrepared: mod.verifyPrepared,
+      }),
+    );
+    assert.deepEqual(await regularBytes(effectivePath), ordinaryBytes);
+    const decoration = await recovery.prepareRecoveryWrangler({
+      prepared: effective,
+      intent,
+      candidate: c,
+      phase: "f",
+      verifyPrepared: mod.verifyPrepared,
+    });
+    const ordinary = object(JSON.parse(ordinaryBytes.toString("utf8")));
+    const decorated = object(await readJson(effectivePath));
+    const vars = object(decorated.vars);
+    assert.equal(decoration.ordinaryWranglerSha256, sha256(ordinaryBytes));
+    assert.equal(decoration.effectiveWranglerSha256, sha256(await regularBytes(effectivePath)));
+    assert.notEqual(decoration.effectiveWranglerSha256, decoration.ordinaryWranglerSha256);
+    const withoutSelfMarker = structuredClone(decorated);
+    delete object(withoutSelfMarker.vars)[configVar];
+    assert.equal(vars[configVar], sha256(canonicalJson(withoutSelfMarker)));
+    assert.deepEqual(
+      object(ordinary.vars),
+      Object.fromEntries(
+        Object.entries(vars).filter(([name]) => name !== bindingVar && name !== configVar),
+      ),
+    );
+    const runtime = object(object(target.operator).runtime);
+    const durable = object(ordinary.durable_objects).bindings as Record<string, unknown>[];
+    const worker = object(object(target.operator).deployment);
+    const cli = {
+      workerName: worker.name,
+      origin: worker.origin,
+      targets: [worker.origin],
+      workerVersionId: v0,
+      sourceCommit: c.sourceCommit,
+      packageVersion: c.version,
+      assetManifestSha256: c.assetManifestSha256,
+      configSha256: cliPrepare.configSha256,
+    };
+    const script = `/workers/scripts/${worker.name}`;
+    const version = (id: string, variables: Record<string, unknown>, annotation = "") => ({
+      id,
+      annotations: { "workers/tag": annotation },
+      resources: {
+        script: {
+          etag: "identical fixture module",
+          named_handlers: ["ControlPlane", "AgentSession", "WorkspaceObject", "WorkspaceProxy"].map(
+            (name) => ({ name }),
+          ),
+        },
+        script_runtime: {
+          compatibility_date: ordinary.compatibility_date,
+          compatibility_flags: ordinary.compatibility_flags,
+          migration_tag: "v5-v0.1-release-control",
+          exports: Object.fromEntries(
+            durable.map(({ class_name }) => [
+              String(class_name),
+              { type: "durable-object", storage: "sqlite" },
+            ]),
+          ),
+        },
+        bindings: [
+          ...durable.map((row, i) => ({
+            type: "durable_object_namespace",
+            namespace_id: String(i + 1).repeat(32),
+            ...row,
+          })),
+          { type: "ai", name: "AI" },
+          { type: "secret_text", name: "FORTIPI_ADMIN_TOKEN" },
+          ...Object.entries(variables).map(([name, value]) =>
+            typeof value === "string"
+              ? { type: "plain_text", name, text: value }
+              : { type: "json", name, json: value },
+          ),
+        ] as Record<string, unknown>[],
+      },
+    });
+    const initial = version(v0, vars);
+    const proof = {
+      ...decoration,
+      providerConfigSha256: decoration.configSha256,
+      providerVersionSha256: recoveryProviderVersionSha256(
+        initial,
+        v0,
+        String(vars[bindingVar]),
+        String(vars[configVar]),
+      ),
+    };
+    const phaseF = verifyPhaseFWrangler(ordinaryBytes, intent, proof);
+    const candidatePath = resolve(root, "candidate.json");
+    const dev = await import("../../live-device-installation.ts");
+    const installPath = resolve(root, "installation.json");
+    const consumer = resolve(root, "consumer");
+    const cliRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-cli`);
+    const contractRoot = resolve(consumer, "node_modules", `@${c.scope}/fortipi-contract`);
+    const fakeBin = resolve(cliRoot, "dist/fixture-wrangler.js");
+    const cliBin = resolve(cliRoot, "dist/bin.js");
+    await mkdir(dirname(cliBin), { recursive: true });
+    await mkdir(contractRoot, { recursive: true });
+    await writeFile(resolve(contractRoot, "package.json"), "{}\n", { mode: 0o400 });
+    await writeFile(cliBin, "// Fixture only.\n", { mode: 0o400 });
+    await writeFile(fakeBin, "// Execution intercepted at the verified bin port.\n", {
+      mode: 0o400,
+    });
+    await writeFile(
+      resolve(cliRoot, "dist/wrangler.js"),
+      `export const wranglerBin = async () => ${JSON.stringify(fakeBin)};\nexport const wranglerEnvironment = () => ({});\n`,
+      { mode: 0o400 },
+    );
+    for (const dir of [
+      dirname(cliBin),
+      cliRoot,
+      contractRoot,
+      dirname(cliRoot),
+      resolve(consumer, "node_modules"),
+    ]) {
+      await chmod(dir, 0o500);
+      t.after(() => chmod(dir, 0o700).catch(() => {}));
+    }
+    for (const pkg of c.packages) {
+      if (pkg.sourceName === "fortipi-cli") pkg.entries = await inventory(cliRoot);
+      if (pkg.sourceName === "fortipi-contract") pkg.entries = await inventory(contractRoot);
+    }
+    await saveJson(installPath, { cliBin, consumer });
+    const observed: {
+      before?: gates.DeploymentIdentity;
+      uploaded?: ReturnType<typeof version>;
+      active: string;
+      beforeReplaced: boolean;
+      effects: string[][];
+      fault: string;
+    } = {
+      active: v0,
+      beforeReplaced: false,
+      effects: [],
+      fault: "",
+    };
+    const uploadedVersion = () => observed.uploaded;
+    let applicationReads = 0;
+    let versionLists = 0;
+    let uploadedVersionLists = 0;
+    const providerReads: string[] = [];
+    const launchFrontiers: string[][] = [];
+    const rolloutPath = `${script}/deployments`;
+    const historicalVersionPath = `${script}/versions/${v0}`;
+    let terminal: recovery.PostCutoverRecoveryReceipt | undefined;
+    let liveArchive: Awaited<ReturnType<typeof completedLiveArchive>> | undefined;
+    let verifying:
+      | {
+          directory: string;
+          fault: "unchanged" | "version" | "deployment" | "split" | "unavailable";
+          historicalAuthenticated: boolean;
+          lateRollout: boolean;
+        }
+      | undefined;
+    const server = await httpFixture(async (req, res) => {
+      assert.equal(req.method, "GET");
+      const endpoint = (req.url ?? "").replace(`/client/v4/accounts/${account}`, "");
+      if (endpoint.startsWith("/workers/")) providerReads.push(endpoint);
+      const responding = (result: unknown) => res.end(JSON.stringify({ success: true, result }));
+      if (endpoint === "/health") res.end(JSON.stringify({ status: "ok", protocolVersion: "1.0" }));
+      else if (endpoint === "/v1/admin/configuration") {
+        applicationReads++;
+        assert.equal(req.headers.authorization, "Bearer controlled-application-only-credential");
+        res.end(JSON.stringify(runtime));
+      } else if (endpoint === "/workers/subdomain")
+        responding({ subdomain: new URL(String(worker.origin)).hostname.split(".")[1] });
+      else if (endpoint === `${script}/subdomain`) responding({ enabled: true });
+      else if (endpoint === rolloutPath && verifying?.lateRollout) {
+        await assert.rejects(lstat(verifying.directory), { code: "ENOENT" });
+        const { fault } = verifying;
+        if (fault === "unavailable") {
+          res.writeHead(503).end();
+          return;
+        }
+        responding({
+          deployments: [
+            {
+              id: fault === "deployment" ? d0 : d1,
+              strategy: "percentage",
+              versions:
+                fault === "split"
+                  ? [
+                      { version_id: v1, percentage: 90 },
+                      { version_id: v0, percentage: 10 },
+                    ]
+                  : [{ version_id: fault === "version" ? v0 : v1, percentage: 100 }],
+            },
+          ],
+        });
+      } else if (endpoint === rolloutPath)
+        responding({
+          deployments: [
+            {
+              id:
+                observed.active === v0 &&
+                !observed.beforeReplaced &&
+                !(observed.uploaded && observed.fault === "rollout drift")
+                  ? d0
+                  : d1,
+              strategy: "percentage",
+              versions: [{ version_id: observed.active, percentage: 100 }],
+            },
+          ],
+        });
+      else if (endpoint === `${script}/versions?per_page=100`) {
+        if (observed.uploaded) {
+          if (
+            ++uploadedVersionLists === 3 &&
+            observed.fault === "rollout changed during deploy list"
+          )
+            observed.beforeReplaced = true;
+        } else if (
+          ++versionLists === 3 &&
+          observed.fault === "rollout changed during upload list"
+        ) {
+          observed.beforeReplaced = true;
+        }
+        // Changing the active rollout does not change the returned version-list order.
+        responding({ items: (observed.uploaded ? [v1, v0] : [v0]).map((id) => ({ id })) });
+      } else if (endpoint === historicalVersionPath) {
+        if (verifying?.historicalAuthenticated) {
+          assert.equal(verifying.lateRollout, false);
+          verifying.lateRollout = true;
+        }
+        const baseline = structuredClone(initial);
+        if (observed.fault === "V0 missing")
+          baseline.resources.bindings = baseline.resources.bindings.filter(
+            ({ name }) => name !== bindingVar,
+          );
+        if (observed.fault === "V0 version digest")
+          baseline.resources.bindings.push({
+            name: "DRIFT",
+            type: "plain_text",
+            text: "unexpected",
+          });
+        responding(baseline);
+      } else if (endpoint === `${script}/versions/${v1}`) responding(observed.uploaded);
+      else if (endpoint === "/workers/durable_objects/namespaces?page=1&per_page=1000")
+        responding(
+          durable.map(({ class_name }, i) => ({
+            script: worker.name,
+            class: class_name,
+            id: (observed.uploaded && observed.fault === "namespace" ? "9" : String(i + 1)).repeat(
+              32,
+            ),
+            use_sqlite: true,
+          })),
+        );
+      else assert.fail("Unexpected controlled read");
+    });
+    t.after(server.close);
+    const loopbackFetch = fetch;
+    let writeRequests = 0;
+    t.mock.method(globalThis, "fetch", (input: string, init?: RequestInit) => {
+      if ((init?.method ?? "GET") !== "GET" || init?.body !== undefined) writeRequests++;
+      assert.equal(writeRequests, 0);
+      const { hostname, protocol } = new URL(input);
+      if (protocol === "http:" && hostname === "127.0.0.1") return loopbackFetch(input, init);
+      if (hostname === "api.github.com" || hostname === "fixture.blob.core.windows.net") {
+        assert.ok(liveArchive);
+        return liveArchive.transport(input, init);
+      }
+      assert.ok(
+        hostname === "api.cloudflare.com" || hostname === new URL(String(worker.origin)).hostname,
+      );
+      return server.transport(input, init);
+    });
+    await t.test(
+      "phase F completes with ordinary identity only after effective byte verification",
+      async (app) => {
+        fixtureEnvironment(app, {});
+        const decision = operatorFreeDecision();
+        assert.ok(decision);
+        const observation: recovery.RecoveryProviderPhaseObservation = {
+          schemaVersion: 2,
+          phase: "f",
+          state: "phase-f-provider-observed",
+          workerName: String(cli.workerName),
+          workerVersionId: v0,
+          deploymentId: d0,
+          recoveryId: intent.recoveryId,
+          ordinaryWranglerSha256: proof.ordinaryWranglerSha256,
+          effectiveWranglerSha256: proof.effectiveWranglerSha256,
+          providerConfigSha256: proof.providerConfigSha256,
+          providerVersionSha256: proof.providerVersionSha256,
+          preparedDirectory: effective,
+          target: { ...target, accountBindingSha256: decision.accountBindingSha256 },
+          cli: {
+            ...cli,
+            workerName: String(cli.workerName),
+            origin: String(cli.origin),
+            targets: [String(cli.origin)],
+          },
+          recordedAt: new Date().toISOString(),
+        };
+        const input = {
+          candidate: c,
+          candidateSha256,
+          observation,
+          adminToken: "controlled-application-only-credential",
+        };
+        await assert.rejects(
+          recovery.completeRecoveryProviderPhase({
+            ...input,
+            observation: {
+              ...observation,
+              effectiveWranglerSha256: sha256("different effective bytes"),
+            },
+          }),
+        );
+        assert.equal(applicationReads, 0);
+        const completed = await recovery.completeRecoveryProviderPhase(input);
+        assert.equal(completed.configSha256, sha256(ordinaryBytes));
+        assert.equal(completed.runtimeConfigSha256, cli.configSha256);
+        assert.equal(applicationReads, 1);
+      },
+    );
+    // Only this controlled test replaces candidate, checkout and historical authority.
+    // The package-backed clean-source and original ZIP suites still run independently.
+    t.mock.module(new URL("../../verify-release-gates.ts", import.meta.url), {
+      cache: true,
+      exports: {
+        ...gates,
+        async privilegedCheckout(value: unknown) {
+          assert.equal(value, c);
+        },
+      },
+    });
+    let adapterCwd: string | undefined;
+    let verifyLaunches = 0;
+    const adapterLaunches: string[][] = [];
+    t.mock.module(new URL("../../prepare-release.ts", import.meta.url), {
+      cache: true,
+      exports: {
+        ...prepare,
+        async loadWorkflowCandidate(path: string) {
+          assert.equal(path, candidatePath);
+          return { candidate: c, hash: candidateSha256 };
+        },
+        async execute(
+          binary: string,
+          [bin, ...args]: string[],
+          cwd: string,
+          env: NodeJS.ProcessEnv,
+          timeout: number,
+        ) {
+          if (verifying) verifyLaunches++;
+          assert.equal(verifyLaunches, 0);
+          assert.equal(binary, process.execPath);
+          assert.equal(bin, fakeBin);
+          assert.equal(cwd, adapterCwd ?? prepared);
+          assert.deepEqual(env, {});
+          assert.equal(timeout, 120_000);
+          if (adapterCwd) {
+            adapterLaunches.push(args);
+            return { code: 0, timedOut: false };
+          }
+          launchFrontiers.push(providerReads.slice(-2));
+          observed.effects.push(args);
+          if (args[1] === "upload") {
+            assert.deepEqual(args.slice(0, 5), [
+              "versions",
+              "upload",
+              "--config",
+              ordinaryPath,
+              "--tag",
+            ]);
+            // Model Wrangler 4.172.1 without keep_vars: absent plain-text variables disappear.
+            const [flag1, binding, flag2, config] = args.slice(6);
+            assert.equal(args.length, 10);
+            assert.deepEqual(
+              [flag1, binding, flag2, config],
+              [
+                "--var",
+                `${bindingVar}:${vars[bindingVar]}`,
+                "--var",
+                `${configVar}:${vars[configVar]}`,
+              ],
+            );
+            const explicit = Object.fromEntries(
+              [binding, config].map((arg) => String(arg).split(":")),
+            );
+            const uploaded = version(v1, { ...object(ordinary.vars), ...explicit }, args[5]);
+            const bindings = uploaded.resources.bindings;
+            const marker = bindings.find(({ name }) => name === configVar);
+            assert.ok(marker);
+            if (observed.fault === "V1 omitted")
+              uploaded.resources.bindings = bindings.filter((row) => row !== marker);
+            if (observed.fault === "V1 changed") marker.text = "changed";
+            if (observed.fault === "V1 duplicate") bindings.push({ ...marker });
+            if (observed.fault === "other binding")
+              bindings.push({ name: "OTHER", type: "plain_text", text: "drift" });
+            if (observed.fault === "module") uploaded.resources.script.etag = "drift";
+            if (observed.fault === "runtime")
+              uploaded.resources.script_runtime.migration_tag = "drift";
+            if (observed.fault === "secret name")
+              bindings.push({ name: "OTHER_SECRET", type: "secret_text" });
+            observed.uploaded = uploaded;
+          } else {
+            assert.deepEqual(args, [
+              "versions",
+              "deploy",
+              `${v1}@100%`,
+              "--config",
+              ordinaryPath,
+              "--durable-objects-code-update-mode",
+              "immediate",
+              "--yes",
+            ]);
+            observed.active = v1;
+          }
+          return { code: 0, timedOut: false };
+        },
+      },
+    });
+    let replaceDescriptor = false;
+    t.mock.module(new URL("../../live-device-installation.ts", import.meta.url), {
+      exports: {
+        ...dev,
+        async loadLiveDeviceInstallation(path: string) {
+          assert.equal(path, installPath);
+          const installed = { cliBin, consumer, prepared, candidate: c };
+          if (replaceDescriptor) {
+            // Model replacement after the loader has selected the in-memory install.
+            await saveJson(path, { cliBin, consumer: resolve(root, "different-consumer") }, false);
+          }
+          return {
+            candidatePath,
+            target,
+            loaded: { candidate: c, hash: candidateSha256 },
+            installed,
+            preparedVerifier,
+            context: { operation: verifying ? "verify" : "recover" },
+          };
+        },
+      },
+    });
+    t.mock.module(new URL("../../post-cutover-deploy-recovery.ts", import.meta.url), {
+      exports: {
+        ...recovery,
+        async authenticatePerformedRecoveryPhaseF() {
+          return { receipt: { intent, phases: { f: observed.before } }, phaseF: proof };
+        },
+        async authenticatePostCutoverRecoveryArtifacts({ receipt }: { receipt: unknown }) {
+          assert.ok(verifying && terminal);
+          assert.equal(verifying.historicalAuthenticated, false);
+          assert.deepEqual(receipt, terminal);
+          assert.ok(providerReads.includes(rolloutPath));
+          verifying.historicalAuthenticated = true;
+          return proof;
+        },
+      },
+    });
+    const { installedRecoveryWrangler, observeLiveRecoveryProvider } = await import(
+      "../../live-recovery-evidence.ts"
+    );
+    const paid = structuredClone(cliPrepare.operator);
+    const paidDeploymentId = "d".repeat(64);
+    paid.deployment.deploymentId = paidDeploymentId;
+    Object.assign(paid.runtime.infrastructure, {
+      profile: "verified",
+      accountPlan: "paid",
+      capabilities: [
+        {
+          capability: "loader",
+          state: "available",
+          accountPlan: "paid",
+          deploymentId: paidDeploymentId,
+          observedAt: 1,
+        },
+      ],
+    });
+    paid.runtime.execution = {
+      kind: "cloud-js",
+      backendId: "js",
+      modules: [],
+      egress: [],
+      onInterrupt: "fail",
+    };
+    const paidOperator = resolve(root, "paid-operator.json");
+    const paidPrepared = resolve(root, "paid-prepared");
+    await saveJson(paidOperator, paid);
+    await mod.prepare(paidOperator, paidPrepared);
+    assert.deepEqual(
+      object(await readJson(resolve(paidPrepared, "wrangler.json"))).worker_loaders,
+      [{ binding: "LOADER" }],
+    );
+    for (const mode of ["ordinary Free", "ordinary paid", "recovered Free"]) {
+      await t.test(`installed launch adapter admits only exact ${mode} argv`, async (app) => {
+        fixtureEnvironment(app, {});
+        const cwd = mode === "ordinary paid" ? paidPrepared : prepared;
+        adapterCwd = cwd;
+        adapterLaunches.length = 0;
+        app.after(() => {
+          adapterCwd = undefined;
+        });
+        const operationId = "1".repeat(32);
+        const recovered = mode === "recovered Free";
+        const port = await installedRecoveryWrangler(
+          { cliBin, consumer, candidate: c, prepared: cwd },
+          operationId,
+          recovered ? phaseF : undefined,
+        );
+        const request = (args: string[]) => ({ args, cwd, deploymentAuth: true });
+        const config = resolve(cwd, "wrangler.json");
+        const markers = [
+          "--var",
+          `${bindingVar}:${vars[bindingVar]}`,
+          "--var",
+          `${configVar}:${vars[configVar]}`,
+        ];
+        const upload = [
+          "versions",
+          "upload",
+          "--config",
+          config,
+          "--tag",
+          `fortipi-recovery-${operationId}`,
+        ];
+        const allowedUpload = recovered ? [...upload, ...markers] : upload;
+        const deploy = [
+          "versions",
+          "deploy",
+          `${v1}@100%`,
+          "--config",
+          config,
+          "--durable-objects-code-update-mode",
+          "immediate",
+          "--yes",
+        ];
+        await port.run(request(allowedUpload));
+        await port.run(request(deploy), v1);
+        const replace = (args: string[], at: number, value: string) => args.with(at, value);
+        for (const args of [
+          [...allowedUpload, "--keep-vars"],
+          [...allowedUpload, "--config", resolve(root, "other.json")],
+          [...allowedUpload, "--var", "UNRELATED:value"],
+          [...allowedUpload, "--env", "other"],
+          replace(allowedUpload, 3, resolve(root, "other.json")),
+          replace(allowedUpload, 5, `fortipi-recovery-${"2".repeat(32)}`),
+          ...(recovered
+            ? [
+                upload,
+                [...upload, ...markers.slice(0, 2)],
+                [...upload, ...markers.slice(0, 2), ...markers.slice(0, 2)],
+                replace(allowedUpload, 7, `${bindingVar}:${"0".repeat(64)}`),
+                replace(allowedUpload, 9, `${configVar}:${"0".repeat(64)}`),
+              ]
+            : [[...upload, ...markers]]),
+          deploy,
+        ])
+          await assert.rejects(
+            port.run(request(args)),
+            /Unsupported installed Wrangler recovery command/,
+          );
+        for (const args of [
+          [...deploy, "--no-yes"],
+          [...deploy, "--config", resolve(root, "other.json")],
+          [...deploy, `${v0}@100%`],
+          replace(deploy, 2, `${v1}@99%`),
+          replace(deploy, 2, `${v0}@100%`),
+          replace(deploy, 6, "gradual"),
+          deploy.slice(0, -1),
+          allowedUpload,
+        ])
+          await assert.rejects(
+            port.run(request(args), v1),
+            /Unsupported installed Wrangler recovery command/,
+          );
+        await assert.rejects(port.run({ ...request(deploy), cwd: root }, v1));
+        await assert.rejects(port.run({ ...request(allowedUpload), deploymentAuth: false }));
+        assert.deepEqual(adapterLaunches, [allowedUpload, deploy]);
+      });
+    }
+    const { observeDeployment } = await import("../../deploy-smoke.ts");
+    const { recoverProvider } = await import("../../platform-recovery.ts");
+    const read = async (path: string) =>
+      object(await (await server.transport(`${server.origin}${path}`)).json()).result;
+    const before = await observeDeployment(
+      c,
+      candidateSha256,
+      target,
+      prepared,
+      cli,
+      read,
+      server.transport,
+    );
+    assert.equal(before.configSha256, proof.ordinaryWranglerSha256);
+    const deploymentPath = resolve(root, "deployment.json");
+    await saveJson(deploymentPath, before);
+    await saveJson(`${deploymentPath}.cli.json`, cli);
+    observed.before = before;
+    for (const [i, fault] of [
+      "rollout changed during upload list",
+      "rollout changed during deploy list",
+      "",
+      "V0 missing",
+      "V0 version digest",
+      "V1 omitted",
+      "V1 changed",
+      "V1 duplicate",
+      "other binding",
+      "module",
+      "runtime",
+      "namespace",
+      "secret name",
+      "rollout drift",
+    ].entries()) {
+      observed.fault = fault;
+      observed.active = v0;
+      observed.beforeReplaced = false;
+      delete observed.uploaded;
+      observed.effects = [];
+      versionLists = 0;
+      uploadedVersionLists = 0;
+      providerReads.length = 0;
+      launchFrontiers.length = 0;
+      const finalReads = [`${script}/versions?per_page=100`, `${script}/deployments`];
+      const directory = resolve(root, `case-${i}`);
+      const operationId = String(i + 1).padStart(32, "0");
+      const checkpointDirectory = resolve(directory, "application-recovery");
+      const path = resolve(checkpointDirectory, "application-before.json");
+      const checkpoint = recoveryCanary(before);
+      const checkpointSha256 = await saveJson(path, checkpoint);
+      const record = {
+        path,
+        mode: 0o600,
+        size: (await regularBytes(path)).length,
+        sha256: checkpointSha256,
+      };
+      await saveJson(resolve(directory, "prepared-recovery.json"), {
+        schemaVersion: 1,
+        operationId,
+        deployment: before,
+        before: record,
+      });
+      const run = () =>
+        observeLiveRecoveryProvider({
+          candidatePath,
+          installationPath: installPath,
+          deploymentPath,
+          proofsPath: resolve(root, "unused-proofs.json"),
+          directory,
+        });
+      if (fault) {
+        await assert.rejects(run, /Platform recovery unavailable/, fault);
+        assert.equal(
+          observed.effects.length,
+          fault.startsWith("V0 ") || fault === "rollout changed during upload list" ? 0 : 1,
+          fault,
+        );
+        if (fault.startsWith("rollout changed during")) {
+          assert.equal(observed.active, v0);
+          assert.equal(observed.beforeReplaced, true);
+          assert.deepEqual(providerReads.slice(-2), finalReads);
+        }
+        continue;
+      }
+      replaceDescriptor = true;
+      try {
+        await run();
+        assert.equal(
+          object(await readJson(installPath)).consumer,
+          resolve(root, "different-consumer"),
+        );
+      } finally {
+        replaceDescriptor = false;
+        await saveJson(installPath, { cliBin, consumer }, false);
+      }
+      const saved = object(
+        object(await readJson(resolve(directory, "provider-checkpoint.json"))).perform,
+      );
+      const result = object(saved.transition);
+      assert.deepEqual(result.before, before);
+      assert.equal(object(result.after).workerVersionId, v1);
+      assert.equal(object(result.after).deploymentId, d1);
+      assert.equal(object(result.after).configSha256, before.configSha256);
+      assert.equal(observed.effects.length, 2);
+      assert.deepEqual(launchFrontiers, [finalReads, finalReads]);
+      const journalDirectory = resolve(directory, "provider-recovery");
+      const files = await inventory(journalDirectory);
+      const request = {
+        candidatePath,
+        candidateSha256,
+        sourceCommit: c.sourceCommit,
+        preparedDirectory: prepared,
+        target,
+        before,
+        operationId,
+        checkpointDirectory,
+        journalDirectory,
+        beforeCheckpoint: record,
+      };
+      const ports = { read, publicTransport: server.transport, preparedVerifier };
+      const verify = () =>
+        recoverProvider(
+          {
+            ...request,
+            mode: "verify-existing",
+            retainedTransitionSha256: String(saved.transitionSha256),
+          },
+          ports,
+        );
+      assert.deepEqual((await verify()).transition, result);
+      const resumed = await recoverProvider({ ...request, mode: "perform", phaseF }, ports);
+      assert.deepEqual(resumed.transition, result);
+      const retained = resumed.transition.after;
+      const layout = originalLiveLayout;
+      const original = resolve(root, "proofs/live");
+      const afterPath = resolve(checkpointDirectory, "application-after.json");
+      await saveJson(afterPath, continuedCanary(checkpoint, record.sha256, v1, retained.checkedAt));
+      await mkdir(resolve(original, layout.journal), { recursive: true });
+      for (const name of layout.journalNames)
+        await copyFile(resolve(journalDirectory, name), resolve(original, layout.journal, name), 1);
+      const beforeMember = resolve(original, layout.claims, layout.beforePath);
+      const afterMember = resolve(original, layout.claims, layout.afterPath);
+      await mkdir(dirname(beforeMember), { recursive: true });
+      await copyFile(record.path, beforeMember, 1);
+      await copyFile(afterPath, afterMember, 1);
+      const afterRecord = (await inventory(checkpointDirectory, "application-recovery")).find(
+        ({ path }) => path === layout.afterPath,
+      );
+      assert.ok(afterRecord);
+      const applicationProofPath = `${layout.journal}/${applicationRecoveryProofFile}`;
+      await saveJson(resolve(original, applicationProofPath), {
+        schemaVersion: 1,
+        sourceCommit: c.sourceCommit,
+        candidateSha256,
+        operationId,
+        transitionSha256: resumed.transitionSha256,
+        before: { ...record, path: layout.beforePath },
+        after: afterRecord,
+      });
+      terminal = fixtureTerminalReceipt(history, before, phaseF);
+      await saveJson(resolve(original, recoveredReceiptFile), terminal);
+      const members = await inventory(original);
+      const proofRecord = members.find(({ path }) => path === applicationProofPath);
+      assert.ok(proofRecord);
+      const gate: gates.GateReceipt = {
+        schemaVersion: 1,
+        kind: "live",
+        candidateSha256,
+        sourceCommit: c.sourceCommit,
+        scope: c.scope,
+        producer: terminal.producer,
+        checkedAt: retained.checkedAt,
+        deployments: [retained],
+        platforms: [],
+        claims: [{ id: "platform-recovery", outcome: "pass", result: proofRecord }],
+        files: members,
+      };
+      await saveJson(resolve(original, "gate.json"), gate);
+      for (const name of [...members.map(({ path }) => path), "gate.json"])
+        await chmod(resolve(original, name), 0o644);
+      const archive = await completedLiveArchive(original, gate, false);
+      t.after(() => archive.close());
+      liveArchive = archive;
+      const originalFiles = await inventory(original);
+      const proofsPath = resolve(root, "proofs.json");
+      await saveJson(proofsPath, {
+        schemaVersion: 1,
+        candidateArtifact: {},
+        proofs: [{ artifact: archive.reference, directory: original }],
+      });
+      const retainedPath = resolve(root, "retained-deployment.json");
+      await saveJson(retainedPath, retained);
+      const retainedCli = { ...cli, workerVersionId: v1 };
+      await saveJson(`${retainedPath}.cli.json`, retainedCli);
+      for (const fault of ["unchanged", "version", "deployment", "split", "unavailable"] as const)
+        await t.test(`verify-existing final V1 rollout: ${fault}`, async (verifyTest) => {
+          const directory = resolve(root, `verify-${fault}`);
+          verifying = { directory, fault, historicalAuthenticated: false, lateRollout: false };
+          verifyTest.after(() => {
+            verifying = undefined;
+          });
+          providerReads.length = 0;
+          const downloads = archive.downloads();
+          const run = () =>
+            observeLiveRecoveryProvider({
+              candidatePath,
+              installationPath: installPath,
+              deploymentPath: retainedPath,
+              proofsPath,
+              directory,
+            });
+          if (fault === "unchanged") {
+            await run();
+            const saved = object(await readJson(resolve(directory, "provider-checkpoint.json")));
+            assert.equal(saved.mode, "verify-existing");
+            assert.deepEqual(saved.original, retained);
+            assert.deepEqual(object(saved.current), {
+              ...retained,
+              checkedAt: object(saved.current).checkedAt,
+            });
+            assert.deepEqual(saved.currentReceipt, retainedCli);
+            const evidence = object(saved.verifyExisting);
+            assert.deepEqual(evidence.evidence, archive.reference);
+            assert.equal(
+              object(evidence.operation).operationEvidenceSha256,
+              resumed.transitionSha256,
+            );
+            const copies = await inventory(
+              resolve(directory, "application-recovery"),
+              "application-recovery",
+            );
+            assert.deepEqual(copies, [afterRecord, { ...record, path: layout.beforePath }]);
+          } else {
+            await assert.rejects(
+              run,
+              fault === "unavailable"
+                ? /Cloudflare metadata HTTP 503/
+                : /Recovered canary rollout changed or unavailable/,
+            );
+            await assert.rejects(lstat(directory), { code: "ENOENT" });
+          }
+          assert.equal(verifying.lateRollout, true);
+          assert.equal(archive.downloads(), downloads + 1);
+          assert.deepEqual(
+            providerReads.filter((path) => path === rolloutPath),
+            [rolloutPath, rolloutPath],
+          );
+          assert.deepEqual(providerReads.slice(-2), [historicalVersionPath, rolloutPath]);
+          assert.deepEqual(await inventory(original), originalFiles);
+          assert.equal(writeRequests, 0);
+          assert.equal(verifyLaunches, 0);
+          assert.equal(observed.effects.length, 2);
+        });
+      const marker = uploadedVersion()?.resources.bindings.find(({ name }) => name === configVar);
+      assert.ok(marker);
+      marker.text = "drift after rollout";
+      await assert.rejects(verify, /Platform recovery unavailable/);
+      assert.deepEqual(await inventory(journalDirectory), files);
+      assert.equal(observed.effects.length, 2);
+      assert.deepEqual(await regularBytes(ordinaryPath), ordinaryBytes);
+    }
+  });
+}

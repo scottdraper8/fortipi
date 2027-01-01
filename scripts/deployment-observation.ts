@@ -219,16 +219,14 @@ function projectedText(value: unknown, max: number): string | undefined {
     ? value
     : undefined;
 }
-/** Closed provider projection. Unknown fields, preview objects and credentials are dropped. */
-export function projectCutoverProvider(
-  workerName: string,
-  deploymentsBody: unknown,
-  versionBody: unknown,
-  inventoryBody: unknown,
-): CutoverProviderProjection | undefined {
-  const name = projectedText(workerName, 63);
-  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return;
-  const rollouts = data(resultOf(deploymentsBody) ?? data(deploymentsBody));
+/** Project only the IDs of the current one-version, 100% rollout. */
+export function projectUnsplitRollout(deploymentsBody: unknown) {
+  return projectUnwrappedUnsplitRollout(resultOf(deploymentsBody) ?? deploymentsBody);
+}
+
+/** Project the current rollout from an unwrapped provider result only. */
+export function projectUnwrappedUnsplitRollout(deploymentsBody: unknown) {
+  const rollouts = data(deploymentsBody);
   const deployments = list(rollouts?.deployments, 999);
   const active = data(deployments?.[0]);
   const versions = list(active?.versions, 8)?.map(data);
@@ -248,6 +246,136 @@ export function projectCutoverProvider(
     !uuid.test(workerVersionId)
   )
     return;
+  return { deploymentId, workerVersionId };
+}
+
+type OrdinarySecretBinding = Readonly<{ name: string; type: "secret_text" }>;
+const ordinaryBindingLimit = 999;
+
+function versionMetadataRecord(value: unknown): value is object {
+  if (!value || typeof value !== "object" || types.isProxy(value) || Array.isArray(value))
+    return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function ownMetadataValue(value: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+}
+
+function isVersionId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 36 && uuid.test(value);
+}
+
+/** Project name/type metadata from an unwrapped exact-version GET result, not an upload. */
+export function projectOrdinarySecretMetadata(
+  version: unknown,
+  expectedVersionId: unknown,
+  requireModelOAuthKey: unknown,
+): readonly OrdinarySecretBinding[] | undefined {
+  if (
+    !isVersionId(expectedVersionId) ||
+    typeof requireModelOAuthKey !== "boolean" ||
+    !versionMetadataRecord(version) ||
+    ownMetadataValue(version, "id") !== expectedVersionId
+  )
+    return;
+  const resources = ownMetadataValue(version, "resources");
+  if (!versionMetadataRecord(resources)) return;
+  const bindings = ownMetadataValue(resources, "bindings");
+  if (types.isProxy(bindings) || !Array.isArray(bindings)) return;
+  const length = bindings.length;
+  if (length > ordinaryBindingLimit || Reflect.ownKeys(bindings).length !== length + 1) return;
+
+  const kinds = new Map<string, string>();
+  const secrets: OrdinarySecretBinding[] = [];
+  for (let index = 0; index < length; index++) {
+    const row = ownMetadataValue(bindings, String(index));
+    if (!versionMetadataRecord(row)) return;
+    const name = projectedText(ownMetadataValue(row, "name"), 128);
+    const type = projectedText(ownMetadataValue(row, "type"), 128);
+    if (
+      !name ||
+      name.trim() !== name ||
+      !type ||
+      !/^[a-z][a-z0-9_]*$/.test(type) ||
+      kinds.has(name)
+    )
+      return;
+    kinds.set(name, type);
+    if (type === "secret_text") {
+      // The two own data fields already checked must be the only keys, regardless of values.
+      if (Reflect.ownKeys(row).length !== 2) return;
+      secrets.push({ name, type });
+    } else if (type.includes("secret")) return;
+  }
+  if (
+    kinds.get("FORTIPI_ADMIN_TOKEN") !== "secret_text" ||
+    (requireModelOAuthKey && kinds.get("FORTIPI_MODEL_AUTH_KEY") !== "secret_text")
+  )
+    return;
+  return secrets.sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+}
+
+type OrdinarySecretMetadataComparison =
+  | { matches: true }
+  | {
+      matches: false;
+      code:
+        | "invalid_version_pair"
+        | "invalid_before_metadata"
+        | "invalid_after_metadata"
+        | "binding_set_changed";
+    };
+
+/** The caller owns authorization, Worker scope and rollout checks. A match says nothing about values. */
+export function compareOrdinarySecretMetadata(
+  before: unknown,
+  after: unknown,
+  expectedBeforeVersionId: unknown,
+  expectedAfterVersionId: unknown,
+  requireModelOAuthKey: unknown,
+): OrdinarySecretMetadataComparison {
+  if (
+    !isVersionId(expectedBeforeVersionId) ||
+    !isVersionId(expectedAfterVersionId) ||
+    expectedBeforeVersionId === expectedAfterVersionId
+  )
+    return { matches: false, code: "invalid_version_pair" };
+  const prior = projectOrdinarySecretMetadata(
+    before,
+    expectedBeforeVersionId,
+    requireModelOAuthKey,
+  );
+  if (!prior) return { matches: false, code: "invalid_before_metadata" };
+  const next = projectOrdinarySecretMetadata(after, expectedAfterVersionId, requireModelOAuthKey);
+  if (!next) return { matches: false, code: "invalid_after_metadata" };
+  if (
+    prior.length !== next.length ||
+    prior.some((row, index) => {
+      const other = next[index];
+      return !other || row.name !== other.name || row.type !== other.type;
+    })
+  )
+    return { matches: false, code: "binding_set_changed" };
+  return { matches: true };
+}
+
+/** Closed provider projection. Unknown fields, preview objects and credentials are dropped. */
+export function projectCutoverProvider(
+  workerName: string,
+  deploymentsBody: unknown,
+  versionBody: unknown,
+  inventoryBody: unknown,
+): CutoverProviderProjection | undefined {
+  const name = projectedText(workerName, 63);
+  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return;
+  const rollout = projectUnsplitRollout(deploymentsBody);
+  if (!rollout) return;
+  const { deploymentId, workerVersionId } = rollout;
   const version = data(resultOf(versionBody) ?? data(versionBody));
   const resources = data(version?.resources);
   const runtime = data(resources?.script_runtime);

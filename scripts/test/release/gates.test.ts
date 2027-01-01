@@ -643,20 +643,73 @@ test("workflow operations refuse a missing artifact reference before opening can
       backend: "free",
       operator,
     };
-    for (const kind of ["target", "targets"] as const) {
-      const value = kind === "target" ? target : [{ target }];
-      const path = resolve(directory, `${kind}.json`);
-      const descriptor = await execute(
+    for (const kind of ["target", "targets"] as const)
+      for (const accepted of [true, false]) {
+        const submitted = accepted ? target : { ...target, slot: "unrecognized" };
+        const value = kind === "target" ? submitted : [{ target: submitted }];
+        const path = resolve(directory, `${kind}-${accepted}.json`);
+        const descriptor = await execute(
+          process.execPath,
+          ["scripts/prepare-release.ts", "descriptor", "--out", path, "--kind", kind],
+          repository,
+          childEnvironment({
+            [kind === "target" ? "TARGET_REFERENCE" : "TARGETS_REFERENCE"]: JSON.stringify(
+              value,
+              null,
+              2,
+            ),
+          }),
+        );
+        assert.equal(descriptor.timedOut, false);
+        assert.equal(descriptor.code, accepted ? 0 : 1, `${kind} descriptor validation`);
+        if (accepted) assert.deepEqual(await readJson(path), value);
+        else await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" });
+      }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("descriptor CLI accepts bounded formatted image JSON without weakening data validation", async () => {
+  const directory = await temporary("fortipi-image-descriptor-");
+  try {
+    const image = {
+      sourceCommit: source,
+      runId: 21,
+      runAttempt: 1,
+      artifactId: 40,
+      artifactDigest: `sha256:${"b".repeat(64)}`,
+      metadataSha256: "c".repeat(64),
+    };
+    const compact = JSON.stringify(image);
+    const formatted = `\r\n${JSON.stringify(image, null, "\t").replaceAll("\n", "\r\n")}\r\n`;
+    const atLimit = " ".repeat(60_000 - compact.length) + compact;
+    const rows = [
+      { name: "compact", text: compact, valid: true },
+      { name: "formatted", text: formatted, valid: true },
+      { name: "bounded", text: atLimit, valid: true },
+      { name: "oversized", text: `${atLimit} `, valid: false },
+      { name: "appended", text: `${formatted}{}`, valid: false },
+      { name: "control", text: '{"note":"raw\nline"}', valid: false },
+      { name: "array", text: `[${formatted}]`, valid: false },
+      {
+        name: "forbidden-key",
+        text: JSON.stringify({ ...image, nested: { token: "fixture-placeholder" } }, null, 2),
+        valid: false,
+      },
+    ];
+    for (const { name, text, valid } of rows) {
+      const path = resolve(directory, `${name}.json`);
+      const result = await execute(
         process.execPath,
-        ["scripts/prepare-release.ts", "descriptor", "--out", path, "--kind", kind],
+        ["scripts/prepare-release.ts", "descriptor", "--kind", "image", "--out", path],
         repository,
-        childEnvironment({
-          [kind === "target" ? "TARGET_REFERENCE" : "TARGETS_REFERENCE"]: JSON.stringify(value),
-        }),
+        childEnvironment({ IMAGE_REFERENCE: text }),
       );
-      assert.equal(descriptor.timedOut, false);
-      assert.equal(descriptor.code, 0, `${kind} descriptor CLI must finish validation`);
-      assert.deepEqual(await readJson(path), value);
+      assert.equal(result.timedOut, false, name);
+      assert.equal(result.code, valid ? 0 : 1, name);
+      if (valid) assert.equal(await readFile(path, "utf8"), `${canonicalJson(image)}\n`, name);
+      else await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" }, name);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -1059,6 +1112,9 @@ test("current readiness uses completed per-slot job and actual archive while its
         jobs: [
           {
             name: "readiness (cloud-js)",
+            run_id: fault === "job run" ? 21 : 20,
+            run_attempt: fault === "job attempt" ? 1 : 2,
+            head_sha: fault === "job source" ? "b".repeat(40) : source,
             status: "completed",
             conclusion: fault === "skipped" ? "skipped" : "success",
             started_at: new Date(now - 10000).toISOString(),
@@ -1116,6 +1172,21 @@ test("current readiness uses completed per-slot job and actual archive while its
       ),
       [d],
     );
+    for (const wrong of ["job run", "job attempt", "job source"]) {
+      fault = wrong;
+      await assert.rejects(
+        verifyCurrentReadiness(
+          c,
+          hash,
+          path,
+          ref,
+          githubRequest(undefined, server.transport),
+          "readiness",
+          now,
+        ),
+        new RegExp(`Current readiness ${wrong} differs`),
+      );
+    }
     fault = "skipped";
     await assert.rejects(
       verifyCurrentReadiness(

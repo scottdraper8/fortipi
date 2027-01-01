@@ -45,6 +45,7 @@ import {
   httpFixture,
   temporary,
 } from "./fixtures.ts";
+import { fixturePreparedVerifier } from "./prepared-fixture.ts";
 
 // These source fixtures exercise local archives and mocked provider ports.
 // Isolate their test worker from the hosting workflow's candidate-reader context.
@@ -340,6 +341,7 @@ async function fixture(fault = "") {
   const ports: RecoveryPorts = {
     read,
     publicTransport: server.transport,
+    preparedVerifier: fixturePreparedVerifier(input),
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -684,6 +686,7 @@ function readonlyFactory(stale = false) {
           return historical.ports.read(path);
         },
         publicTransport: historical.ports.publicTransport,
+        preparedVerifier: historical.ports.preparedVerifier,
       };
       Object.defineProperty(ports, "wrangler", {
         get() {

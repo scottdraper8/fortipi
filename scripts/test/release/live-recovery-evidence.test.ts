@@ -2,10 +2,22 @@
 // and provider effects are synthetic; package/prepare/history/file operations are real.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeSync } from "node:fs";
-import { chmod, copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { EventEmitter, once } from "node:events";
+import { writeFileSync, writeSync } from "node:fs";
+import fs, {
+  chmod,
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  writeFile,
+} from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
-import { after, before, mock, test } from "node:test";
+import { after, before, mock, type TestContext, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type {
@@ -43,6 +55,7 @@ import {
   type CandidateManifest,
   canonicalJson,
   type DeploymentIdentity,
+  type FileRecord,
   type GateReceipt,
   integratedClaims,
   inventory,
@@ -63,6 +76,7 @@ import {
   httpFixture,
   temporary,
 } from "./fixtures.ts";
+import { fixturePreparedVerifier } from "./prepared-fixture.ts";
 
 // The outer fixture prepares local candidate bytes before it enters explicit workflow frames.
 const hostedWorkflow = process.env.GITHUB_ACTIONS;
@@ -178,7 +192,7 @@ async function prepareConfiguration() {
     accountBindingSha256: sha256("a".repeat(32)),
     operator,
   };
-  prepared = resolve(root, "prepared");
+  prepared = resolve(root, "target-prepared");
   observePhase("prepare");
   const result = await execute(
     process.execPath,
@@ -405,6 +419,7 @@ async function fixture(fault = "") {
   const ports: RecoveryPorts = {
     read,
     publicTransport: server.transport,
+    preparedVerifier: fixturePreparedVerifier(input),
     wrangler: {
       async run(request) {
         // Both write intents must be real, durable and exclusive before entering this effect port.
@@ -1075,10 +1090,13 @@ async function controlled() {
         }
       });
     }
-    const successful = async (input: Parameters<typeof runLiveRecoveryEvidence>[0]) => {
+    const successful = async (
+      input: Parameters<typeof runLiveRecoveryEvidence>[0],
+      observer: Parameters<typeof runLiveRecoveryEvidence>[1] = observeAwait,
+    ) => {
       failures.length = 0;
       try {
-        return await runLiveRecoveryEvidence(input, observeAwait);
+        return await runLiveRecoveryEvidence(input, observer);
       } catch (error) {
         process.stderr.write(
           `${JSON.stringify({ diagnostic: "controlled-recovery-assertion", failures: failures.slice(-4) })}\n`,
@@ -1154,7 +1172,20 @@ async function controlled() {
     invocation = "initial-perform";
     observePhase("outer-perform");
     observeAwait("outer", "enter");
-    const result = await successful({ ...common, out });
+    const descriptorBytes = await regularBytes(installationPath);
+    const replacement = {
+      ...object(JSON.parse(descriptorBytes.toString("utf8"))),
+      consumer: resolve(root, "other-consumer"),
+    };
+    let descriptorReplaced = false;
+    const result = await successful({ ...common, out }, (step, event) => {
+      observeAwait(step, event);
+      if (step === "candidate-load" && event === "exit") {
+        writeFileSync(installationPath, `${canonicalJson(replacement)}\n`);
+        descriptorReplaced = true;
+      }
+    }).finally(() => writeFile(installationPath, descriptorBytes));
+    assert.ok(descriptorReplaced, "The Wrangler check must use the already loaded installation");
     observeAwait("post-child", "exit");
     observeAwait("outer", "exit");
     assert.equal(
@@ -1373,9 +1404,179 @@ function reportChildTrace(stdout: unknown) {
   }
 }
 
+async function installedMemberFixture(t: TestContext, entries: FileRecord[]) {
+  const consumer = await temporary("fortipi-installed-member-");
+  t.after(() => discard(consumer));
+  const c = candidate();
+  const pkg = c.packages.find(({ sourceName }) => sourceName === "fortipi-contract");
+  assert.ok(pkg);
+  pkg.entries = entries;
+  const modules = resolve(consumer, "node_modules");
+  const scope = resolve(modules, `@${c.scope}`);
+  const contract = resolve(scope, "fortipi-contract");
+  await mkdir(contract, { recursive: true });
+  for (const file of entries)
+    await writeFile(resolve(contract, file.path), "data", { mode: 0o444 });
+  for (const dir of [contract, scope, modules]) await chmod(dir, 0o555);
+  const { installedRecoveryWrangler } = await import("../../live-recovery-evidence.ts");
+  // Refusal fixtures deliberately have no CLI package or provider port.
+  return {
+    contract,
+    verify: () =>
+      installedRecoveryWrangler(
+        {
+          candidate: c,
+          consumer,
+          prepared: consumer,
+          cliBin: resolve(scope, "fortipi-cli/dist/bin.js"),
+        },
+        "0".repeat(32),
+      ),
+  };
+}
+
+const installedRecord = (path: string): FileRecord => ({
+  path,
+  mode: 0o644,
+  size: 4,
+  sha256: sha256("data"),
+});
+
 if (process.argv.includes("--controlled-recovery")) {
   await controlled();
 } else {
+  test("installed members drain held descriptors and refuse in traversal order", {
+    timeout: 10_000,
+  }, async (t) => {
+    const entries = ["first", "fast", "c", "d", "e", "f", "g", "h", "next"].map(installedRecord);
+    const [first] = entries;
+    assert.ok(first);
+    first.sha256 = sha256("else");
+    const fixture = await installedMemberFixture(t, entries);
+    const open = fs.open;
+    const events = new EventEmitter();
+    const release = Promise.withResolvers<void>();
+    const visited = new Set<string>();
+    const closed = new Set<string>();
+    const hook = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+      const handle = await open(...args);
+      const path = String(args[0]);
+      if (dirname(path) !== fixture.contract) return handle;
+      visited.add(path);
+      const close = handle.close.bind(handle);
+      t.mock.method(handle, "close", async () => {
+        await close();
+        closed.add(path);
+        if (path === resolve(fixture.contract, "fast")) events.emit("fast-closed");
+      });
+      const read = handle.read.bind(handle);
+      if (path === resolve(fixture.contract, "first")) {
+        t.mock.method(handle, "read", async (...args: Parameters<typeof handle.read>) => {
+          events.emit("held");
+          await release.promise;
+          return read(...args);
+        });
+      } else if (path === resolve(fixture.contract, "fast")) {
+        t.mock.method(handle, "read", async () => {
+          throw new Error("Faster later refusal");
+        });
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    const both = Promise.all([
+      once(events, "held", { signal: t.signal }),
+      once(events, "fast-closed", { signal: t.signal }),
+    ]);
+    let settled = false;
+    const outcome = fixture
+      .verify()
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await both;
+      await setImmediate();
+      assert.equal(settled, false, "A later refusal must not outrun an open earlier descriptor");
+    } finally {
+      release.resolve();
+      await outcome;
+      hook.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const error = await outcome;
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Installed artifact digest/);
+    assert.equal(visited.size, 8);
+    assert.ok(!visited.has(resolve(fixture.contract, "next")));
+    assert.deepEqual(closed, visited, "Every started descriptor must close before refusal");
+  });
+
+  test("installed member checks attest expected mode, exact size, digest and the opened descriptor", async (t) => {
+    const member = installedRecord("member");
+    const entries = [member, installedRecord("same-bytes")];
+    const fixture = await installedMemberFixture(t, entries);
+    const path = resolve(fixture.contract, member.path);
+    await chmod(path, 0o644);
+    await assert.rejects(fixture.verify(), /Writable installed artifact/);
+    await chmod(path, 0o444);
+    entries[0] = { ...member, mode: 0o755 };
+    await assert.rejects(fixture.verify(), /Installed artifact executable mode/);
+    entries[0] = member;
+    const replaceBytes = async (data: string) => {
+      await chmod(path, 0o644);
+      await writeFile(path, data);
+      await chmod(path, 0o444);
+    };
+    await replaceBytes("longer");
+    await assert.rejects(fixture.verify(), /Installed artifact size/);
+    await replaceBytes("else");
+    const changed = await lstat(path);
+    assert.equal(changed.mode & 0o777, 0o444);
+    assert.equal(changed.size, member.size);
+    await assert.rejects(fixture.verify(), /Installed artifact digest/);
+    await replaceBytes("data");
+
+    for (const fault of ["identity", "open-mode", "read-mode"] as const) {
+      const open = fs.open;
+      let readStarted = false;
+      const hook = t.mock.method(
+        fs,
+        "open",
+        async (...[name, ...options]: Parameters<typeof fs.open>) => {
+          if (name !== path) return open(name, ...options);
+          const target = fault === "identity" ? resolve(fixture.contract, "same-bytes") : path;
+          const handle = await open(target, ...options);
+          if (fault === "open-mode") await handle.chmod(0o644);
+          const read = handle.read.bind(handle);
+          t.mock.method(handle, "read", async (...args: Parameters<typeof handle.read>) => {
+            readStarted = true;
+            const result = await read(...args);
+            if (fault === "read-mode" && result.bytesRead) await handle.chmod(0o644);
+            return result;
+          });
+          return handle;
+        },
+      );
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          fixture.verify(),
+          fault === "identity" ? /Artifact changed during open/ : /Writable installed artifact/,
+        );
+        assert.equal(readStarted, fault === "read-mode", "Attest the opened handle before hashing");
+      } finally {
+        hook.mock.restore();
+        syncBuiltinESMExports();
+        await chmod(path, 0o444);
+      }
+    }
+  });
+
   test("trusted outer recovery preserves original receipts and child byte closure across perform/readonly verification", {
     timeout: liveRecoveryChildDeadlineMs + 20000,
   }, async () => {

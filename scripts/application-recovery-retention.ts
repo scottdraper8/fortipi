@@ -4,6 +4,7 @@ import { validateApplicationRecoveryCheckpoints } from "./application-recovery-c
 import type { ApplicationRecoveryProof } from "./application-recovery-coordinator.ts";
 import type { ProviderTransition } from "./platform-recovery.ts";
 import {
+  type ArtifactReference,
   assertDeployment,
   assertGate,
   type CandidateManifest,
@@ -43,7 +44,11 @@ export async function validateRecoveryRetention(input: {
   factsPath: string;
   proofsPath: string;
   request: GitHubRequest;
-}): Promise<void> {
+}): Promise<{
+  bytes: Buffer;
+  evidence: ArtifactReference | undefined;
+  performedPredecessor?: DeploymentIdentity;
+}> {
   assertGate(input.child);
   assert.equal(input.child.kind, "live");
   assert.equal(input.child.candidateSha256, input.candidateSha256);
@@ -53,7 +58,7 @@ export async function validateRecoveryRetention(input: {
   const directory = resolve(input.claimsDirectory);
   assert.ok(isAbsolute(input.factsPath));
   assert.ok(input.factsPath !== directory && !input.factsPath.startsWith(`${directory}${sep}`));
-  const facts = (await canonicalFile(input.factsPath)).value;
+  const { bytes, value: facts } = await canonicalFile(input.factsPath);
   assert.ok(facts.mode === "perform" || facts.mode === "verify-existing");
   assert.equal(facts.mode, input.kind === "live" ? "perform" : "verify-existing");
   closed(facts, [
@@ -112,6 +117,7 @@ export async function validateRecoveryRetention(input: {
 
   let root = directory;
   let prefix = "";
+  let evidence: ArtifactReference | undefined;
   if (facts.mode === "verify-existing") {
     const bundle = await readProofBundle(input.proofsPath);
     const matches = bundle.proofs.filter(
@@ -142,6 +148,7 @@ export async function validateRecoveryRetention(input: {
       sha256(gate.bytes),
     );
     await verifyPayload(proof.directory, proof.receipt.files, ["gate.json"]);
+    evidence = proof.artifact;
     root = proof.directory;
     prefix = "claims/";
     assert.deepEqual(stable(facts.childStartupObservation), stable(input.deployment));
@@ -210,4 +217,9 @@ export async function validateRecoveryRetention(input: {
   assert.equal(operation.operationEvidenceSha256, proof.transitionSha256);
   assert.deepEqual(operation.before, transition.before);
   assert.deepEqual(operation.after, transition.after);
+  return {
+    bytes,
+    evidence,
+    ...(facts.mode === "perform" ? { performedPredecessor: transition.before } : {}),
+  };
 }

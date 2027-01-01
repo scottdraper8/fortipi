@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, lstat, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { mock, test } from "node:test";
 import { promisify } from "node:util";
@@ -22,6 +22,7 @@ import type {
   DevicePhaseArtifact,
   DevicePhaseReadInput,
 } from "../../device-phase-artifacts.ts";
+import * as phaseReaders from "../../device-phase-artifacts.ts";
 import type { LiveDeviceOwnership } from "../../live-device-allocation.ts";
 import type {
   LiveDeviceCustodyEnvelope,
@@ -29,10 +30,19 @@ import type {
 } from "../../live-device-custody.ts";
 import { openLiveDeviceRole } from "../../live-device-custody.ts";
 import { cutoverReceiptFromCustody } from "../../live-infrastructure-identity.ts";
+import type * as recovery from "../../post-cutover-deploy-recovery.ts";
 import { childEnvironment } from "../../prepare-release.ts";
 import { releaseWorkspaceRequestId } from "../../release-resource-identities.ts";
 import * as gates from "../../verify-release-gates.ts";
-import { candidate, temporary } from "./fixtures.ts";
+import {
+  candidate,
+  continuedCanary,
+  directoryArchive,
+  httpFixture,
+  recoveryCanary,
+  temporary,
+} from "./fixtures.ts";
+import { fixtureIntent, fixtureTerminalReceipt } from "./recovery-receipt-fixture.ts";
 
 const hash = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const copy = <T>(value: T): T => structuredClone(value);
@@ -46,7 +56,7 @@ const bytesRecord = (path: string, bytes: Buffer) => ({
 const account = "a".repeat(32);
 const admin = "synthetic-device-admin-1010".repeat(3);
 const providerToken = "synthetic-provider-only-canary";
-const origin = "https://device-coordinator.invalid";
+const origin = "https://device-test.coordinator-fixture.workers.dev";
 const worker0 = "11111111-1111-4111-8111-111111111111";
 const worker1 = "22222222-2222-4222-8222-222222222222";
 const deployment0 = "33333333-3333-4333-8333-333333333333";
@@ -256,7 +266,15 @@ async function controlled(which: string) {
   const originalFetch = globalThis.fetch;
   const c = candidate(),
     candidateHash = hash(encoded(c));
-  const operator = { deployment: { name: "device-test", origin } };
+  const operator = gates.object(
+    await gates.readJson(
+      resolve(
+        import.meta.dirname,
+        "../../../packages/fortipi-cli/templates/operator-config.example.json",
+      ),
+    ),
+  );
+  Object.assign(gates.object(operator.deployment), { name: "device-test", origin });
   const target = {
     schemaVersion: 1 as const,
     accountBindingSha256: hash(account),
@@ -281,13 +299,14 @@ async function controlled(which: string) {
     capabilities: { plan: "free", loaders: false, containers: false },
     backend: "free",
     imageDigest: null,
-    checkedAt: new Date().toISOString(),
+    checkedAt: new Date(Date.now() - 1000).toISOString(),
   };
   const v1 = {
     ...v0,
     deploymentId: deployment1,
     workerVersionId: worker1,
     versions: [{ versionId: worker1, percentage: 100 }],
+    checkedAt: new Date().toISOString(),
   };
   const cli = {
     workerName: "device-test",
@@ -296,8 +315,8 @@ async function controlled(which: string) {
     workerVersionId: worker0,
     sourceCommit: c.sourceCommit,
     assetManifestSha256: c.assetManifestSha256,
-    backend: "free",
-    imageDigest: null,
+    packageVersion: c.version,
+    configSha256: v0.runtimeConfigSha256,
   };
   const events: string[] = [];
   const artifacts = new Map<number, DevicePhaseArtifact>();
@@ -308,7 +327,7 @@ async function controlled(which: string) {
   const revokeRequests: { requestId: string; credential: CredentialRef }[] = [];
   let runId = 101,
     job: CurrentDeviceJobContext["job"] = "initial",
-    operation: "deploy" | "verify" = "deploy",
+    operation: "deploy" | "verify" | "recover" = "deploy",
     current = v0;
   let out = resolve(root, "perform"),
     journalPath = resolve(out, "ownership/ownership.json"),
@@ -331,7 +350,32 @@ async function controlled(which: string) {
     readonlyCalls = 0,
     workspaceDescribeCalls = 0,
     nextArtifact = 1000;
-  let originalGate: { bytes: Buffer; reference: gates.ArtifactReference; at: number } | undefined;
+  let originalGate: { reference: gates.ArtifactReference; at: number } | undefined;
+  let terminal: recovery.PostCutoverRecoveryReceipt | undefined;
+  let terminalReference: gates.ArtifactReference | undefined;
+  let historyFault = "";
+  let selectionHistory: Record<string, unknown> | undefined;
+  let originalSelectionCleanup: gates.ArtifactReference | undefined;
+  const zips = new Map<number, Awaited<ReturnType<typeof directoryArchive>>>();
+  const server = await httpFixture((req, res) => {
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers.authorization, undefined);
+    const id = Number(req.url?.split("/").at(-2));
+    const archive = zips.get(id);
+    assert.ok(archive && req.url?.endsWith("/zip"));
+    res.end(
+      historyFault === "terminal ZIP" && id === terminalReference?.artifactId
+        ? Buffer.from("not the terminal archive")
+        : archive.bytes,
+    );
+  });
+  const zipRequest = gates.githubRequest(undefined, server.transport);
+  const zipReference = async (prefix: string, dir: string) => {
+    const archive = await directoryArchive(dir);
+    const ref = reference(prefix, archive.bytes);
+    zips.set(ref.artifactId, archive);
+    return ref;
+  };
   const context = (): CurrentDeviceJobContext => ({
     job,
     operation,
@@ -398,6 +442,7 @@ async function controlled(which: string) {
       return resolve(import.meta.dirname, "../../../packages/fortipi-client/dist/node.js");
     },
   } as unknown as Installed;
+  const jobStarts = new Map<string, string>();
   const authority = async (input: {
     loaded: { candidate: gates.CandidateManifest; hash: string };
     context: CurrentDeviceJobContext;
@@ -407,12 +452,16 @@ async function controlled(which: string) {
     assert.equal(input.loaded.hash, candidateHash);
     assert.deepEqual(input.context, context());
     authSerial++;
+    const key = `${runId}/${job}`;
+    const startedAt = jobStarts.get(key) ?? new Date().toISOString();
+    jobStarts.set(key, startedAt);
     return {
       producer: producer(),
       checkedAt: new Date().toISOString(),
       job: {
         id:
-          job === "initial"
+          (runId === 101 ? 0 : 200) +
+          (job === "initial"
             ? 11
             : job === "a"
               ? 12
@@ -420,12 +469,12 @@ async function controlled(which: string) {
                 ? 13
                 : job === "cleanup"
                   ? 14
-                  : 15,
+                  : 15),
         name: jobNames[job],
         runnerId: 111,
         runnerName: `runner-${job}`,
         labels: ["ubuntu-24.04"],
-        startedAt: new Date().toISOString(),
+        startedAt,
         completedAt: null,
       },
     };
@@ -451,6 +500,14 @@ async function controlled(which: string) {
         .map((key) => [key, Reflect.get(phase.metadata, `${key}Reference`)]),
     );
     assert.deepEqual(input.expectedLinks, actualLinks);
+    const name = input.phase === "initial" ? "device-initial.json" : "device-phase.json";
+    const bounds = Object.fromEntries(
+      [name, ...Object.keys(phase.payloads)].map((path) => [path, 1_048_576]),
+    );
+    const archive = await zipRequest.verifyArtifactMembers(input.reference, bounds);
+    assert.deepEqual(archive.members[name], Buffer.from(phase.metadataBase64, "base64"));
+    for (const [path, entry] of Object.entries(phase.payloads))
+      assert.deepEqual(archive.members[path], Buffer.from(entry.base64, "base64"));
     events.push(`phase-auth:${input.context.mode}:${input.phase}`);
     return copy(phase);
   };
@@ -547,16 +604,18 @@ async function controlled(which: string) {
           assert.ok(artifactAuth && originalGate);
           assert.deepEqual(ref, originalGate.reference);
           events.push("original-live-producer");
-          return Buffer.from(originalGate.bytes);
+          return zipRequest.verifyArtifact(ref, member);
         }
+        if (ref.artifactId === terminalReference?.artifactId)
+          return zipRequest.verifyArtifact(ref, member);
         assert.equal(member, "deployment.json");
-        const phase = find(ref);
-        return Buffer.from(phase.payloads["deployment.json"]?.base64 ?? "", "base64");
+        return zipRequest.verifyArtifact(ref, member);
       },
       async verifyArtifactMembers(
         ref: gates.ArtifactReference,
         bounds: Readonly<Record<string, number>>,
       ) {
+        if (zips.has(ref.artifactId)) return zipRequest.verifyArtifactMembers(ref, bounds);
         assert.deepEqual(bounds, { "custody.json": 65536 });
         const row = records.get(ref.artifactId);
         assert.ok(row);
@@ -576,6 +635,11 @@ async function controlled(which: string) {
         const current = context();
         return {
           installed,
+          preparedVerifier: {
+            async read() {
+              events.push("prepared-rechecked");
+            },
+          },
           target,
           candidatePath: resolve(root, "candidate.json"),
           loaded,
@@ -599,24 +663,12 @@ async function controlled(which: string) {
       assertSelectionEvidence(value: unknown) {
         const history = gates.object(value);
         assert.equal(history.controlledSelectionHistory, 1010);
-        assert.deepEqual(history.cutover, cutover);
+        if (terminal && operation !== "deploy") assert.deepEqual(history.recovery, terminal);
+        else assert.deepEqual(history.cutover, cutover);
         const resources = gates.object(history.resources);
         assert.equal(resources.agentRequestId, "ec36514c-d539-41a2-aeeb-3e2c12ea9c6d");
         assert.equal(resources.agentId, "agent");
         assert.equal(resources.workspaceId, "selection-workspace");
-      },
-    },
-  });
-  mock.module(new URL("../../../packages/fortipi-cli/dist/assets.js", import.meta.url), {
-    exports: {
-      async verifyPrepared(path: string) {
-        assert.equal(path, installed.prepared);
-        events.push("prepared-rechecked");
-        return {
-          sourceCommit: c.sourceCommit,
-          assetManifestSha256: c.assetManifestSha256,
-          operator,
-        };
       },
     },
   });
@@ -629,8 +681,33 @@ async function controlled(which: string) {
   });
   mock.module(new URL("../../device-phase-artifacts.ts", import.meta.url), {
     exports: {
+      ...phaseReaders,
       currentDeviceJobContext: context,
       authorizeCurrentDeviceJob: authority,
+      async authenticateHistoricalOperateArtifact(input: {
+        reference: gates.ArtifactReference;
+        producer: gates.Producer;
+      }) {
+        assert.ok(originalGate);
+        assert.deepEqual(input.reference, originalGate.reference);
+        assert.equal(input.producer.runId, 101);
+        return {
+          producer: input.producer,
+          job: {
+            id: 15,
+            startedAt: new Date(originalGate.at - 1).toISOString(),
+            completedAt: new Date(originalGate.at).toISOString(),
+          },
+        };
+      },
+      async readSelectionCleanupArtifact(input: {
+        reference: gates.ArtifactReference;
+        context: { historical: gates.Producer };
+      }) {
+        assert.deepEqual(input.reference, originalSelectionCleanup);
+        assert.equal(input.context.historical.runId, 101);
+        return { body: { state: "complete" } };
+      },
       readDevicePhaseArtifact: readPhase,
       deviceTargetIdentitySha256: (value: gates.DeploymentIdentity) =>
         hash(gates.canonicalJson(stable(value))),
@@ -704,8 +781,18 @@ async function controlled(which: string) {
           actualAccount === account && actualHash === hash(account) && token === providerToken,
         );
         events.push("provider-read-port");
-        return async () => {
-          throw Error("Unexpected direct provider API call");
+        return async (path: string) => {
+          assert.equal(operation, "verify");
+          assert.equal(path, "/workers/scripts/device-test/deployments");
+          return {
+            deployments: [
+              {
+                id: historyFault === "rollout" ? deployment0 : deployment1,
+                strategy: "percentage",
+                versions: [{ version_id: worker1, percentage: 100 }],
+              },
+            ],
+          };
         };
       },
       async observeDeployment(
@@ -726,11 +813,24 @@ async function controlled(which: string) {
       },
     },
   });
-  mock.module(new URL("../../application-recovery-retention.ts", import.meta.url), {
+  const recoveryModule = await import("../../post-cutover-deploy-recovery.ts");
+  mock.module(new URL("../../post-cutover-deploy-recovery.ts", import.meta.url), {
     exports: {
-      async validateRecoveryRetention(input: { deployment: gates.DeploymentIdentity }) {
-        assert.deepEqual(stable(input.deployment), stable(v1));
-        events.push("original-recovery-auth");
+      ...recoveryModule,
+      // The fixed pre-release incident is outside this fixture. Authenticate the
+      // actual terminal ZIP and use the production F checkpoint reader.
+      async authenticatePostCutoverRecoveryArtifacts({
+        receipt,
+      }: {
+        receipt: recovery.PostCutoverRecoveryReceipt;
+      }) {
+        assert.ok(terminalReference);
+        const bytes = await request.verifyArtifact(
+          terminalReference,
+          "post-cutover-recovery/post-cutover-recovery-receipt.json",
+        );
+        assert.deepEqual(bytes, encoded(receipt));
+        return recoveryModule.readAuthenticatedPhaseFCheckpoint(receipt, request);
       },
     },
   });
@@ -1046,7 +1146,7 @@ async function controlled(which: string) {
     await gates.saveJson(
       selectionPath,
       {
-        history: {
+        history: (operation === "verify" && selectionHistory) || {
           controlledSelectionHistory: 1010,
           cutover,
           resources: {
@@ -1062,7 +1162,9 @@ async function controlled(which: string) {
       },
       false,
     );
-    await gates.saveJson(resolve(root, "cutover-receipt.json"), cutover, false);
+    if (operation === "verify" && terminal)
+      await gates.saveJson(resolve(root, "post-cutover-recovery-receipt.json"), terminal, false);
+    else await gates.saveJson(resolve(root, "cutover-receipt.json"), cutover, false);
     await gates.saveJson(deploymentPath, current, false);
     await gates.saveJson(
       `${deploymentPath}.cli.json`,
@@ -1085,9 +1187,9 @@ async function controlled(which: string) {
     const metadataName = phase === "initial" ? "device-initial.json" : "device-phase.json";
     const metadataBytes = await readFile(resolve(directory, metadataName));
     const metadata = JSON.parse(metadataBytes.toString("utf8"));
-    const ref = reference(
+    const ref = await zipReference(
       phase === "initial" ? "deployment-initial" : `device-${phase}`,
-      metadataBytes,
+      directory,
     );
     const payloads: DevicePhaseArtifact["payloads"] = Object.fromEntries(
       await Promise.all(
@@ -1113,7 +1215,7 @@ async function controlled(which: string) {
         job: {
           id: metadata.jobId,
           name: jobNames[phase],
-          runnerId: 111,
+          runnerId: phase === "a" ? 112 : phase === "b" ? 113 : 111,
           runnerName: `runner-${phase}`,
           labels: ["ubuntu-24.04"],
           startedAt: metadata.checkedAt,
@@ -1140,7 +1242,95 @@ async function controlled(which: string) {
       ref = reference("device-custody", bytes);
     records.set(ref.artifactId, { bytes, reference: ref });
     references.set(ref.artifactName, ref);
-    await coordinator.finalizeInitialDevices({ installationPath, out, custodyId: ref.artifactId });
+    const finalize = () =>
+      coordinator.finalizeInitialDevices({ installationPath, out, custodyId: ref.artifactId });
+    if (operation === "verify" && terminal) {
+      const handoffPath = resolve(out, "original-live-input.json");
+      const handoff = gates.object(await gates.readJson(handoffPath));
+      const restore = () => gates.saveJson(handoffPath, handoff, false);
+      for (const changes of [
+        { jobId: 11 },
+        { reference: { ...gates.object(handoff.reference), runAttempt: 2 } },
+        {
+          reference: {
+            ...gates.object(handoff.reference),
+            candidateSha256: hash("other candidate"),
+          },
+        },
+      ]) {
+        await gates.saveJson(handoffPath, { ...handoff, ...changes }, false);
+        await assert.rejects(finalize());
+        await restore();
+      }
+      records.set(ref.artifactId, {
+        reference: ref,
+        bytes: encoded({ schemaVersion: 1, roles: { swapped: true } }),
+      });
+      await assert.rejects(finalize());
+      records.set(ref.artifactId, { reference: ref, bytes });
+      historyFault = "terminal ZIP";
+      await assert.rejects(finalize(), /archive digest mismatch/);
+      historyFault = "";
+      await assert.rejects(lstat(resolve(out, "initial/device-initial.json")), { code: "ENOENT" });
+    }
+    await finalize();
+    if (which.startsWith("recovered") && operation === "deploy") {
+      // Model the distinct, already-performed recover initial job. Never run recovery effects.
+      const metaPath = resolve(out, "initial/device-initial.json");
+      const metadata = gates.object(await gates.readJson(metaPath));
+      const related = await fixtureIntent(c, target, candidateHash, producer());
+      const phaseF = {
+        schemaVersion: which === "recovered-legacy" ? 1 : 2,
+        phase: "f",
+        state: "phase-f-provider-observed",
+        recoveryId: related.intent.recoveryId,
+        workerName: v0.workerName,
+        workerVersionId: worker0,
+        deploymentId: deployment0,
+        preparedDirectory: installed.prepared,
+        target,
+        cli,
+        recordedAt: related.intent.recordedAt,
+        ordinaryWranglerSha256: v0.configSha256,
+        effectiveWranglerSha256: hash("effective"),
+        providerConfigSha256: hash("provider config"),
+        providerVersionSha256: hash("provider version"),
+      };
+      terminal = fixtureTerminalReceipt(related, v0, { ...phaseF, binding: hash("binding") });
+      const f = terminal.checkpoints.find(({ state }) => state === "phase-f-observed");
+      assert.ok(f);
+      const fDir = resolve(root, "phase-f");
+      await gates.saveJson(resolve(fDir, "phase-f-checkpoint.json"), phaseF);
+      f.artifact = await zipReference("post-cutover-recovery-phase-f", fDir);
+      const directory = resolve(root, "terminal");
+      await gates.saveJson(
+        resolve(directory, "post-cutover-recovery/post-cutover-recovery-receipt.json"),
+        terminal,
+      );
+      terminalReference = await zipReference("post-cutover-recovery-terminal", directory);
+      const selectionFile = resolve(out, "initial/selection.json");
+      const selection = gates.object(await gates.readJson(selectionFile));
+      selectionHistory = gates.object(selection.history);
+      delete selectionHistory.cutover;
+      Object.assign(selectionHistory, {
+        recovery: terminal,
+        cleanup: { state: "complete" },
+        reviewedTarget: target,
+      });
+      await gates.saveJson(selectionFile, selection, false);
+      delete metadata.cutover;
+      await gates.saveJson(
+        metaPath,
+        {
+          ...metadata,
+          recovery: terminal,
+          files: (await gates.inventory(resolve(out, "initial"))).filter(
+            ({ path }) => path !== "device-initial.json",
+          ),
+        },
+        false,
+      );
+    }
     return publishPhase("initial");
   };
   const runPhase = async (phase: "a" | "b") => {
@@ -1159,51 +1349,171 @@ async function controlled(which: string) {
       loaded: { candidate: c, hash: candidateHash },
       context: context(),
       deployment: current,
+      proofsPath,
     });
   };
-  async function proofBundle(data: observer.DeviceEvidenceData) {
+  async function proofBundle(
+    result: Awaited<ReturnType<typeof coordinator.authenticateDeviceEvidence>>,
+  ) {
+    const { devices } = result;
     const directory = resolve(root, "original-live");
-    const claim = resolve(directory, "claims/claim.json");
-    await gates.saveJson(claim, { observation: "synthetic retained live claim" });
-    const claimRecord = bytesRecord("claim.json", await readFile(claim));
+    const claims = resolve(directory, "claims");
+    const save = (path: string, value: unknown) => gates.saveJson(resolve(directory, path), value);
+    const beforePath = "application-recovery/application-before.json";
+    const afterPath = "application-recovery/application-after.json";
+    const before = recoveryCanary(v0);
+    const beforeHash = await save(`claims/${beforePath}`, before);
+    await save(`claims/${afterPath}`, continuedCanary(before, beforeHash, worker1, v1.checkedAt));
+    const operationId = "f".repeat(32);
+    const journal = "claims/provider-recovery";
+    const intentSha256 = await save(`${journal}/intent.json`, {
+      schemaVersion: 1,
+      candidateSha256: candidateHash,
+      sourceCommit: c.sourceCommit,
+      targetSha256: hash(gates.canonicalJson(target)),
+      assetManifestSha256: v0.assetManifestSha256,
+      preparedConfigSha256: v0.configSha256,
+      before: v0,
+      operationId,
+      beforeCheckpointSha256: beforeHash,
+      requestedStrategy: "immediate",
+      strategyReadBack: false,
+    });
+    await save(`${journal}/upload-attempt.json`, { intentSha256 });
+    await save(`${journal}/deployment-attempt.json`, {
+      intentSha256,
+      versionId: worker1,
+      requestedStrategy: "immediate",
+    });
+    const common = {
+      operationId,
+      before: v0,
+      after: v1,
+      requestedStrategy: "immediate",
+      strategyReadBack: false,
+      reset: "inferred-from-provider-contract",
+      incarnation: "not-observed",
+      eviction: "not-observed",
+      physicalHostLoss: "not-observed",
+    };
+    const transitionSha256 = await save(`${journal}/transition.json`, {
+      ...common,
+      schemaVersion: 1,
+      phase: "provider-confirmed",
+      intentSha256,
+      candidateSha256: candidateHash,
+      beforeCheckpointSha256: beforeHash,
+      requiresApplicationVerification: true,
+    });
+    const checkpoint = async (path: string) =>
+      bytesRecord(path, await readFile(resolve(claims, path)));
+    const proof = {
+      schemaVersion: 1,
+      sourceCommit: c.sourceCommit,
+      candidateSha256: candidateHash,
+      operationId,
+      transitionSha256,
+      before: await checkpoint(beforePath),
+      after: await checkpoint(afterPath),
+    };
+    const proofSha256 = await save(`${journal}/application-recovery.json`, proof);
+    const originalDeploymentSha256 = await save(`${journal}/original-deployment.json`, v0);
+    const originalCliSha256 = await save(`${journal}/original-deployment.cli.json`, cli);
+    await save("deployment.cli.json", cli);
+    const currentReceiptSha256 = await save("deployment.provider-version.json", {
+      ...cli,
+      workerVersionId: worker1,
+    });
+    await save("deployment.json", v1);
+    const childClaims: gates.GateReceipt["claims"] = [];
+    await save("claims/platform-recovery.json", {
+      id: "platform-recovery",
+      outcome: "pass",
+      identity: { deployments: [v0] },
+      observation: {
+        mode: "perform",
+        operation: {
+          ...common,
+          status: "operation-confirmed",
+          operationEvidenceSha256: transitionSha256,
+        },
+      },
+    });
+    childClaims.push({
+      id: "platform-recovery",
+      outcome: "pass",
+      result: await checkpoint("platform-recovery.json"),
+    });
+    if (terminal) {
+      originalSelectionCleanup = reference("selection-cleanup", encoded({ state: "complete" }));
+      await save("claims/selection-acceptance.json", {
+        observation: {
+          initialReference: devices.references.initial,
+          cleanupReference: originalSelectionCleanup,
+        },
+      });
+      childClaims.push({
+        id: "selection-acceptance",
+        outcome: "pass",
+        result: await checkpoint("selection-acceptance.json"),
+      });
+      await save("post-cutover-recovery-receipt.json", terminal);
+    } else await save("cutover-receipt.json", cutover);
     const child: gates.GateReceipt = {
       schemaVersion: 1,
       kind: "live",
       sourceCommit: c.sourceCommit,
       candidateSha256: candidateHash,
       scope: c.scope,
-      producer: { ...producer(), runId: 101 },
+      producer: producer(),
       checkedAt: new Date().toISOString(),
-      deployments: [v1],
+      deployments: [v0],
       platforms: [],
-      claims: [{ id: "platform-recovery", outcome: "pass", result: claimRecord }],
-      files: [claimRecord],
+      claims: childClaims,
+      files: await gates.inventory(claims),
     };
-    await gates.saveJson(resolve(directory, "claims/gate.json"), child);
-    await gates.saveJson(resolve(directory, "device-phases/device-evidence.json"), data);
-    const files = await gates.inventory(directory);
+    const childGateSha256 = await save("claims/gate.json", child);
+    await save("recovery-link.json", {
+      schemaVersion: 1,
+      sourceCommit: c.sourceCommit,
+      candidateSha256: candidateHash,
+      mode: "perform",
+      original: v0,
+      childStartupObservation: v0,
+      current: v1,
+      childGateSha256,
+      originalDeploymentSha256,
+      originalCliSha256,
+      currentReceiptSha256,
+      receiptProvenance: "provider-confirmed-version; not a second CLI invocation",
+      operationId,
+      transitionSha256,
+      proofSha256,
+      before: proof.before,
+      after: proof.after,
+      transitionBefore: v0,
+      transitionAfter: v1,
+    });
+    await coordinator.retainDevicePhaseBytes(resolve(directory, "device-phases"), result);
     const outer: gates.GateReceipt = {
       ...child,
-      claims: [
-        {
-          id: "platform-recovery",
-          outcome: "pass",
-          result: { ...claimRecord, path: "claims/claim.json" },
-        },
-      ],
-      files,
+      deployments: [v1],
+      files: await gates.inventory(directory),
+      claims: childClaims.map((claim) => ({
+        ...claim,
+        result: { ...claim.result, path: `claims/${claim.result.path}` },
+      })),
     };
-    await gates.saveJson(resolve(directory, "gate.json"), outer);
-    originalGate = {
-      bytes: encoded(outer),
-      reference: reference("live", encoded(outer)),
-      at: Date.now(),
-    };
+    await save("gate.json", outer);
+    for (const path of [...outer.files.map(({ path }) => path), "gate.json"])
+      await chmod(resolve(directory, path), 0o644);
+    originalGate = { reference: await zipReference("live", directory), at: Date.now() };
     await gates.saveJson(proofsPath, {
       schemaVersion: 1,
-      candidateArtifact: reference("candidate", encoded(c)),
+      candidateArtifact: {},
       proofs: [{ artifact: originalGate.reference, directory }],
     });
+    return { directory, beforePath, afterPath };
   }
   function assertCustody(initial: DevicePhaseArtifact, destinations: readonly string[]) {
     const ownership = initial.payloads["ownership.json"]?.data as LiveDeviceOwnership;
@@ -1254,7 +1564,7 @@ async function controlled(which: string) {
   }
   try {
     await prepareDeployment();
-    if (which === "golden") {
+    if (which === "golden" || which.startsWith("recovered")) {
       const initial = await initialize();
       assertCustody(initial, ["client", "a", "b"]);
       const journalBytes = await readFile(journalPath),
@@ -1276,6 +1586,7 @@ async function controlled(which: string) {
       await runPhase("a");
       await runPhase("b");
       await cleanup();
+      if (terminal) operation = "recover";
       const performed = await collect();
       observer.assertDeviceEvidenceData(performed.devices, v0);
       historical = copy(performed.devices);
@@ -1295,7 +1606,8 @@ async function controlled(which: string) {
       }
       const originalDataBytes = encoded(performed.devices),
         effectCount = sideEffects;
-      await proofBundle(historical);
+      const retainedOriginal = await proofBundle(performed);
+      const originalFiles = await gates.inventory(retainedOriginal.directory);
       runId = 201;
       operation = "verify";
       current = v1;
@@ -1303,22 +1615,75 @@ async function controlled(which: string) {
       journalPath = resolve(out, "ownership/ownership.json");
       issued.clear();
       const mintCount = mintRequests.length;
+      const revokedCount = revokeRequests.length;
+      if (terminal) await rm(resolve(root, "cutover-receipt.json"));
+      if (which === "recovered-legacy") {
+        await assert.rejects(initialize(), /Versioned phase F Wrangler proof required/);
+        await assert.rejects(lstat(journalPath), { code: "ENOENT" });
+        assert.equal(sideEffects, effectCount);
+        assert.equal(mintRequests.length, mintCount);
+        assert.equal(revokeRequests.length, revokedCount);
+        assert.deepEqual(await gates.inventory(retainedOriginal.directory), originalFiles);
+        return;
+      }
       const verifyInitial = await initialize();
+      assert.deepEqual(verifyInitial.metadata.recovery, terminal);
+      if (terminal) {
+        assert.equal(verifyInitial.metadata.cutover, undefined);
+        assert.equal(verifyInitial.metadata.recovery?.producer.runId, 101);
+        assert.equal(verifyInitial.metadata.producer.runId, 201);
+        assert.notEqual(verifyInitial.metadata.jobId, terminal.producerJobId);
+      }
       assertCustody(verifyInitial, []);
       const fresh = mintRequests.slice(mintCount);
       assert.equal(fresh.length, 0);
       await runPhase("a");
       await runPhase("b");
       await cleanup();
+      setJob("operate");
+      const observedPath = resolve(root, "observed.json");
+      const observe = () =>
+        coordinator.observeInitialDeployment({ installationPath, proofsPath, out: observedPath });
+      if (terminal) {
+        const checkpoint = resolve(
+          retainedOriginal.directory,
+          "claims",
+          retainedOriginal.beforePath,
+        );
+        const downloaded = await readFile(checkpoint);
+        await writeFile(checkpoint, Buffer.concat([downloaded, Buffer.from("\n")]));
+        const providerReads = events.filter((event) => event === "provider-read-port").length;
+        await assert.rejects(observe());
+        assert.equal(
+          events.filter((event) => event === "provider-read-port").length,
+          providerReads,
+        );
+        await writeFile(checkpoint, downloaded);
+        historyFault = "rollout";
+        await assert.rejects(observe(), /Device rollout changed/);
+        await assert.rejects(lstat(observedPath), { code: "ENOENT" });
+        historyFault = "";
+      }
+      await observe();
+      assert.deepEqual(
+        stable((await gates.readJson(observedPath)) as gates.DeploymentIdentity),
+        stable(v1),
+      );
       const verified = await collect();
       assert.deepEqual(encoded(verified.devices), originalDataBytes);
       assert.equal(sideEffects, effectCount);
+      assert.equal(revokeRequests.length, revokedCount);
       assert.equal(readonlyCalls, 0);
+      if (terminal) assert.deepEqual(verified.originalLiveReference, originalGate?.reference);
+      assert.deepEqual(await gates.inventory(retainedOriginal.directory), originalFiles);
+      for (const path of [retainedOriginal.beforePath, retainedOriginal.afterPath])
+        assert.equal(
+          (await lstat(resolve(retainedOriginal.directory, "claims", path))).mode & 0o777,
+          0o644,
+        );
       assert.ok(verified.phases.every((phase) => phase.reference.runId === 201));
       assert.ok(Object.values(verified.devices.references).every((ref) => ref.runId === 101));
-      assert.ok(
-        events.includes("original-live-producer") && events.includes("original-recovery-auth"),
-      );
+      assert.ok(events.includes("original-live-producer"));
       assert.ok(events.includes("custody-auth:201"));
       assert.equal(
         events.filter((event) => event === "custody-auth:101").length,
@@ -1432,6 +1797,8 @@ async function controlled(which: string) {
     process.env = originalEnvironment;
     globalThis.fetch = originalFetch;
     mock.restoreAll();
+    await server.close();
+    await Promise.all([...zips.values()].map((archive) => archive.close()));
     await rm(root, { recursive: true, force: true });
   }
 }
@@ -1440,21 +1807,22 @@ const argument = process.argv.indexOf("--coordinator-case");
 if (argument !== -1) {
   await controlled(process.argv[argument + 1] ?? "");
 } else {
-  for (const name of ["golden", "authority", "journal"])
+  for (const name of ["golden", "recovered", "recovered-legacy", "authority", "journal"])
     test(`controlled device coordinator ${name}`, { timeout: 30000 }, async () => {
       const result = await promisify(execFile)(
         process.execPath,
         ["--experimental-test-module-mocks", import.meta.filename, "--coordinator-case", name],
         { env: childEnvironment(), timeout: 25000, maxBuffer: 100000 },
       );
-      assert.ok(
-        result.stdout.includes(
-          name === "golden"
-            ? "exact retained bytes"
-            : name === "authority"
-              ? "preceded key access"
-              : "fail closed",
-        ),
-      );
+      if (name !== "recovered-legacy")
+        assert.ok(
+          result.stdout.includes(
+            name === "golden" || name === "recovered"
+              ? "exact retained bytes"
+              : name === "authority"
+                ? "preceded key access"
+                : "fail closed",
+          ),
+        );
     });
 }

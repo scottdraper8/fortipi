@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { Attribution, LicensePolicy } from "../tools/unstale/review-attributions.ts";
 import {
   archive,
@@ -16,6 +16,8 @@ import { type DependencyPatch, dependencyPatches, patchStatus } from "./dependen
 import {
   assertTrustedRuntimeClosure,
   assertTrustedRuntimePlan,
+  isReviewedRuntimeSdkMember,
+  packedMode,
   type RuntimeClosure,
   type RuntimeFileRecord,
   type RuntimePhysicalPlan,
@@ -394,16 +396,7 @@ export async function reviewRuntimeConveyance(
     assert.equal(file.size, original.size);
     assert.equal(file.sha256, original.sha256);
     assert.ok(source.manifest);
-    const bin = source.manifest.bin;
-    const bins =
-      typeof bin === "string" ? [bin] : bin && typeof bin === "object" ? Object.values(bin) : [];
-    assert.equal(
-      file.mode,
-      original.mode & 0o111 ||
-        bins.some((path) => typeof path === "string" && posix.normalize(path) === local)
-        ? 0o755
-        : 0o644,
-    );
+    assert.equal(file.mode, packedMode(original, source.manifest));
     assert.ok(
       !/\.(?:node(?:\.wasm)?|dylib|dll|so(?:\.\d+)*|exe)$/i.test(local),
       `Native bundle member: ${file.path}`,
@@ -420,15 +413,7 @@ export async function reviewRuntimeConveyance(
       );
     }
     if (!runtimePathIsConveyable(file.path)) {
-      assert.equal(source.id, "@anthropic-ai/sdk@0.129.0", `Blocked runtime path: ${file.path}`);
-      assert.equal(
-        source.archiveSha256,
-        "dafba131471d2fe98faddbaed7fb8d590efa334dff881fdee6a0d8a6e1e2dfb2",
-      );
-      assert.match(
-        local,
-        /^(?:src\/)?lib\/credentials\/(?:credential-chain|identity-token|oidc-federation|token-cache|types|user-oauth)\.(?:js|mjs|d\.ts|d\.mts|ts)(?:\.map)?$/,
-      );
+      assert.ok(isReviewedRuntimeSdkMember(source, local), `Blocked runtime path: ${file.path}`);
       permittedBlockedFiles.push({ ...file });
     }
     const component = components.get(source.id);

@@ -2,23 +2,24 @@ import assert from "node:assert/strict";
 import { basename, dirname, resolve } from "node:path";
 import { repository } from "./build-workspaces.ts";
 import {
+  bindPublicationJournalBytes,
   childEnvironment,
   execute,
   loadWorkflowCandidate,
-  type PublicationJournal,
+  publicationJournalMaximumBytes,
   verifyProvenance,
 } from "./prepare-release.ts";
 import {
+  type CandidateManifest,
   cliArgs,
+  digest,
   freshness,
   type GitHubRequest,
   githubRequest,
   integer,
-  inventory,
   object,
   privilegedCheckout,
   REPOSITORY,
-  readJson,
   readProofBundle,
   records,
   regularBytes,
@@ -39,6 +40,181 @@ export function releaseChecksums(files: { name: string; sha256: string }[]): Buf
   );
 }
 
+const publicationMetadataBounds = {
+  "journal.json": publicationJournalMaximumBytes,
+  "provenance.json": 65_536,
+  "verified-bundles.json": 8_000_000,
+  "registry-evidence-inventory.json": 8_000_000,
+};
+const publicationMetadataReadLimit = Object.values(publicationMetadataBounds).reduce(
+  (total, limit) => total + limit,
+  0,
+);
+const mib = 1024 * 1024;
+const registryPathPrefix = "registry-evidence/";
+type FinalizationRequest = GitHubRequest &
+  Pick<ReturnType<typeof githubRequest>, "openArtifactSelection">;
+
+/** Read-only publication evidence for the finalization asset plan. */
+export async function readFinalizationPublicationAssets(
+  source: { candidate: CandidateManifest; hash: string },
+  journalPath: string,
+  { runId, runAttempt }: { runId: number; runAttempt: number },
+  request: FinalizationRequest,
+  clock = Date.now,
+) {
+  assert.equal(basename(journalPath), "journal.json", "Expected fixed publication journal name");
+  integer(runId);
+  integer(runAttempt);
+  const { candidate, hash } = source;
+  const artifacts = object(
+    await request(`/repos/${REPOSITORY}/actions/runs/${runId}/artifacts?per_page=100&page=1`),
+  );
+  assert.ok(
+    Array.isArray(artifacts.artifacts) &&
+      artifacts.artifacts.length === artifacts.total_count &&
+      artifacts.artifacts.length <= 100,
+  );
+  const publication = artifacts.artifacts
+    .map(object)
+    .filter(
+      (a) =>
+        a.name ===
+        `publication-${candidate.sourceCommit}-${candidate.scope}-${runId}-${runAttempt}`,
+    );
+  assert.equal(publication.length, 1);
+  const published = publication[0];
+  assert.ok(published);
+  assert.equal(published.expired, false);
+  assert.equal(object(published.workflow_run).id, runId);
+  assert.equal(object(published.workflow_run).head_sha, candidate.sourceCommit);
+  const jobs = object(
+    await request(
+      `/repos/${REPOSITORY}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100&page=1`,
+    ),
+  );
+  assert.ok(
+    Array.isArray(jobs.jobs) && jobs.jobs.length === jobs.total_count && jobs.jobs.length <= 100,
+  );
+  const publishers = jobs.jobs.map(object).filter((j) => j.name === "publish");
+  assert.equal(publishers.length, 1, "Missing or ambiguous publisher job");
+  const publisher = object(publishers[0]);
+  assert.equal(publisher.run_id, runId, "Publisher job run differs");
+  assert.equal(publisher.run_attempt, runAttempt, "Publisher job attempt differs");
+  assert.equal(publisher.head_sha, candidate.sourceCommit, "Publisher job source differs");
+  assert.equal(publisher.conclusion, "success");
+  assert.equal(publisher.status, "completed");
+  const createdAt = Date.parse(string(published.created_at));
+  const expiresAt = Date.parse(string(published.expires_at));
+  const startedAt = Date.parse(string(publisher.started_at));
+  const completedAt = Date.parse(string(publisher.completed_at));
+  const observedAt = clock();
+  assert.ok(
+    startedAt <= createdAt && createdAt <= completedAt && completedAt <= observedAt,
+    "Publication artifact is outside the completed publisher job window",
+  );
+  assert.ok(expiresAt > observedAt, "Original publication archive expired");
+
+  const artifactDigest = string(published.digest);
+  assert.match(artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  const reference = {
+    runId,
+    runAttempt,
+    artifactId: integer(published.id),
+    artifactName: string(published.name),
+    artifactDigest,
+    candidateSha256: hash,
+  };
+  const archiveEvidencePaths = new Set<string>();
+  assert.ok(request.openArtifactSelection, "Bounded publication archive reader unavailable");
+  const archive = await request.openArtifactSelection(reference, 128 * mib, {
+    maximumEntries: 1500,
+    maximumListedBytes: 256 * mib,
+    maximumReadBytes: publicationMetadataReadLimit,
+    memberLimit(name) {
+      if (Object.hasOwn(publicationMetadataBounds, name))
+        return publicationMetadataBounds[name as keyof typeof publicationMetadataBounds];
+      if (!name.startsWith(registryPathPrefix)) return undefined;
+      archiveEvidencePaths.add(name.slice(registryPathPrefix.length));
+      return 32 * mib;
+    },
+  });
+  async function snapshot(name: keyof typeof publicationMetadataBounds): Promise<Buffer> {
+    const bytes = await archive.read(name);
+    assert.ok(
+      bytes.length > 0 && bytes.length <= publicationMetadataBounds[name],
+      `Publication metadata outside byte bound: ${name}`,
+    );
+    return Buffer.from(bytes);
+  }
+  let journal: Buffer, provenanceBytes: Buffer, bundles: Buffer, registryInventoryBytes: Buffer;
+  try {
+    journal = await snapshot("journal.json");
+    provenanceBytes = await snapshot("provenance.json");
+    bundles = await snapshot("verified-bundles.json");
+    registryInventoryBytes = await snapshot("registry-evidence-inventory.json");
+  } finally {
+    await archive.close();
+  }
+  const provenance = object(JSON.parse(provenanceBytes.toString("utf8")));
+  assert.equal(provenance.schemaVersion, 1);
+  assert.equal(provenance.candidateSha256, hash);
+  assert.equal(provenance.sourceCommit, candidate.sourceCommit);
+  assert.equal(provenance.publicationRunId, runId);
+  assert.equal(provenance.publicationRunAttempt, runAttempt);
+  const checkedAt = string(provenance.checkedAt);
+  const checkedTime = Date.parse(checkedAt);
+  // GitHub's artifact creation observation has second precision.
+  assert.ok(
+    checkedTime >= startedAt && checkedTime <= createdAt + 999 && checkedTime <= completedAt,
+    "Provenance check is outside the original publisher-to-artifact window",
+  );
+  function assertFresh() {
+    const now = clock();
+    assert.ok(
+      now >= completedAt && now < expiresAt,
+      "Original publication archive expired or not yet complete",
+    );
+    freshness(checkedAt, 0.25, now);
+  }
+  assertFresh();
+  assert.equal(sha256(bundles), digest(provenance.bundlesSha256), "Retained bundle SHA differs");
+  const savedBundles = object(JSON.parse(bundles.toString("utf8")));
+  assert.equal(savedBundles.schemaVersion, 1);
+  assert.equal(savedBundles.candidateSha256, hash);
+  const verified = verifyProvenance({ verified: savedBundles.packages }, candidate);
+  assert.deepEqual(verified, provenance.verifiedPackages, "Retained provenance records differ");
+  bindPublicationJournalBytes(journal, source, string(provenance.journalSha256), verified);
+
+  const registryInventory = object(JSON.parse(registryInventoryBytes.toString("utf8")));
+  assert.equal(registryInventory.schemaVersion, 1);
+  assert.equal(registryInventory.candidateSha256, hash);
+  records(registryInventory.files);
+  assert.deepEqual(
+    archiveEvidencePaths,
+    new Set(registryInventory.files.map((file) => file.path)),
+    "Original publication archive payload differs from retained inventory",
+  );
+  const registryDirectory = resolve(dirname(journalPath), "registry-evidence");
+  await verifyPayload(registryDirectory, registryInventory.files);
+  assertFresh();
+  return {
+    assertFresh,
+    metadata: (
+      [
+        ["provenance.json", provenanceBytes],
+        ["verified-bundles.json", bundles],
+        ["journal.json", journal],
+      ] as const
+    ).map(([name, bytes]) => ({ name, bytes: async () => bytes, sha256: sha256(bytes) })),
+    registryEvidence: registryInventory.files.map((file) => ({
+      name: `registry-evidence__${file.path.replaceAll("/", "__")}`,
+      bytes: () => regularBytes(resolve(registryDirectory, file.path), file.size),
+      sha256: file.sha256,
+    })),
+  };
+}
+
 /** Reconcile existing tags/releases/assets; never move a tag or overwrite an asset. */
 export async function collectReleaseAssets(
   candidatePath: string,
@@ -46,7 +222,7 @@ export async function collectReleaseAssets(
   journalPath: string,
   confirmation: string,
   readinessDirectory: string,
-  request: GitHubRequest = githubRequest(process.env.GITHUB_TOKEN),
+  request: FinalizationRequest = githubRequest(process.env.GITHUB_TOKEN),
   transport: typeof fetch = fetch,
 ): Promise<void> {
   const { candidate, hash, directory } = await loadWorkflowCandidate(candidatePath);
@@ -75,98 +251,16 @@ export async function collectReleaseAssets(
     300000,
   );
   assert.equal(gate.code, 0, "Required release gates unavailable");
-  const journal = (await readJson(journalPath)) as PublicationJournal;
-  assert.equal(journal.candidateSha256, hash);
-  assert.equal(journal.packages.length, 5);
-  for (const pkg of candidate.packages)
-    assert.ok(
-      journal.packages.some(
-        (p) =>
-          p.name === pkg.name &&
-          p.version === pkg.version &&
-          p.sha256 === pkg.sha256 &&
-          p.state === "available",
-      ),
-      "Partial publication cannot finalize",
-    );
-  const provenance = object(await readJson(resolve(dirname(journalPath), "provenance.json")));
-  assert.equal(provenance.candidateSha256, hash);
-  assert.equal(provenance.sourceCommit, candidate.sourceCommit);
-  freshness(string(provenance.checkedAt), 0.25);
-  const bundles = await regularBytes(resolve(dirname(journalPath), "verified-bundles.json"));
-  assert.equal(sha256(bundles), provenance.bundlesSha256);
-  const savedBundles = object(JSON.parse(bundles.toString("utf8")));
-  assert.equal(savedBundles.candidateSha256, hash);
-  assert.deepEqual(
-    verifyProvenance({ verified: savedBundles.packages }, candidate),
-    provenance.verifiedPackages,
+  const publication = await readFinalizationPublicationAssets(
+    { candidate, hash },
+    journalPath,
+    {
+      runId: Number(process.env.GITHUB_RUN_ID),
+      runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+    },
+    request,
   );
-  const runId = integer(Number(process.env.GITHUB_RUN_ID));
-  const runAttempt = integer(Number(process.env.GITHUB_RUN_ATTEMPT));
-  assert.equal(provenance.publicationRunId, runId);
-  assert.equal(provenance.publicationRunAttempt, runAttempt);
-  const artifacts = object(
-    await request(`/repos/${REPOSITORY}/actions/runs/${runId}/artifacts?per_page=100&page=1`),
-  );
-  assert.ok(Array.isArray(artifacts.artifacts) && Number(artifacts.total_count) <= 100);
-  const publication = artifacts.artifacts
-    .map(object)
-    .filter(
-      (a) =>
-        a.name ===
-        `publication-${candidate.sourceCommit}-${candidate.scope}-${runId}-${runAttempt}`,
-    );
-  assert.equal(publication.length, 1);
-  const published = publication[0];
-  assert.ok(published);
-  assert.equal(published.expired, false);
-  assert.equal(object(published.workflow_run).id, runId);
-  assert.equal(object(published.workflow_run).head_sha, candidate.sourceCommit);
-  const jobs = object(
-    await request(
-      `/repos/${REPOSITORY}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100&page=1`,
-    ),
-  );
-  assert.ok(Array.isArray(jobs.jobs) && Number(jobs.total_count) <= 100);
-  const publisher = jobs.jobs.map(object).filter((j) => j.name === "publish");
-  assert.equal(publisher.length, 1);
-  assert.equal(publisher[0]?.conclusion, "success");
-  assert.equal(publisher[0]?.status, "completed");
-  assert.ok(
-    Date.parse(string(published.created_at)) >= Date.parse(string(publisher[0]?.started_at)) &&
-      Date.parse(string(published.created_at)) <= Date.parse(string(publisher[0]?.completed_at)),
-  );
-  for (const name of [
-    "journal.json",
-    "provenance.json",
-    "verified-bundles.json",
-    "registry-evidence-inventory.json",
-  ]) {
-    const original = await request.verifyArtifact(
-      {
-        runId,
-        runAttempt,
-        artifactId: integer(published.id),
-        artifactName: string(published.name),
-        artifactDigest: string(published.digest),
-        candidateSha256: hash,
-      },
-      name,
-    );
-    assert.ok(original);
-    assert.equal(
-      sha256(original),
-      sha256(await regularBytes(resolve(dirname(journalPath), name))),
-      "Publication result differs from completed publisher",
-    );
-  }
   const { candidateArtifact, proofs } = await readProofBundle(proofsPath);
-  const registryInventory = object(
-    await readJson(resolve(dirname(journalPath), "registry-evidence-inventory.json")),
-  );
-  assert.equal(registryInventory.candidateSha256, hash);
-  records(registryInventory.files);
-  await verifyPayload(resolve(dirname(journalPath), "registry-evidence"), registryInventory.files);
   const outputs = [
     ...candidate.files.map((f) => ({
       name: f.path.replaceAll("/", "__"),
@@ -174,13 +268,7 @@ export async function collectReleaseAssets(
       sha256: f.sha256,
     })),
     { name: "candidate.json", bytes: () => regularBytes(candidatePath), sha256: hash },
-    ...(await Promise.all(
-      ["provenance.json", "verified-bundles.json", basename(journalPath)].map(async (name) => {
-        const path = resolve(dirname(journalPath), name);
-        const bytes = await regularBytes(path);
-        return { name, bytes: async () => bytes, sha256: sha256(bytes) };
-      }),
-    )),
+    ...publication.metadata,
     {
       name: "evidence-producers.json",
       bytes: async () =>
@@ -206,12 +294,7 @@ export async function collectReleaseAssets(
         bytes: () => regularBytes(resolve(proof.directory, file.path)),
         sha256: file.sha256,
       });
-  for (const file of await inventory(resolve(dirname(journalPath), "registry-evidence")))
-    outputs.push({
-      name: `registry-evidence__${file.path.replaceAll("/", "__")}`,
-      bytes: () => regularBytes(resolve(dirname(journalPath), "registry-evidence", file.path)),
-      sha256: file.sha256,
-    });
+  outputs.push(...publication.registryEvidence);
   const checksumBytes = releaseChecksums(outputs);
   outputs.push({
     name: "SHA256SUMS",
@@ -233,11 +316,13 @@ export async function collectReleaseAssets(
     { directory: readinessDirectory, phase: "final-readiness" },
     request,
   );
-  if (!refs.some((r) => object(r).ref === `refs/tags/${candidate.tag}`))
+  if (!refs.some((r) => object(r).ref === `refs/tags/${candidate.tag}`)) {
+    publication.assertFresh();
     await request(`${base}/git/refs`, "POST", {
       ref: `refs/tags/${candidate.tag}`,
       sha: candidate.sourceCommit,
     });
+  }
   await trustedMain(candidate, request);
   const releases: Record<string, unknown>[] = [];
   for (let page = 1; page <= 20; page++) {
@@ -248,7 +333,8 @@ export async function collectReleaseAssets(
     assert.ok(page < 20, "Release pagination bound");
   }
   let release = releases.find((r) => r.tag_name === candidate.tag);
-  if (!release)
+  if (!release) {
+    publication.assertFresh();
     release = object(
       await request(`${base}/releases`, "POST", {
         tag_name: candidate.tag,
@@ -259,6 +345,7 @@ export async function collectReleaseAssets(
         body: `FortiPi ${candidate.version}; source ${candidate.sourceCommit}; immutable candidate SHA-256 ${hash}. See retained evidence and notices.`,
       }),
     );
+  }
   const id = integer(release.id);
   const assets: Record<string, unknown>[] = [];
   for (let page = 1; page <= 20; page++) {
@@ -297,16 +384,16 @@ export async function collectReleaseAssets(
     );
     const bytes = await output.bytes();
     assert.equal(sha256(bytes), output.sha256);
-    const response: Response = await transport(
-      `https://uploads.github.com${base}/releases/${id}/assets?name=${encodeURIComponent(output.name)}`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
-        body: new Uint8Array(bytes),
-        redirect: "error",
-        signal: AbortSignal.timeout(120000),
-      },
-    );
+    const url = `https://uploads.github.com${base}/releases/${id}/assets?name=${encodeURIComponent(output.name)}`;
+    const init: RequestInit = {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(bytes),
+      redirect: "error",
+      signal: AbortSignal.timeout(120000),
+    };
+    publication.assertFresh();
+    const response = await transport(url, init);
     assert.ok(response.ok, `Release asset upload HTTP ${response.status}`);
     const saved = object(await response.json());
     assert.equal(saved.name, output.name);
@@ -334,7 +421,10 @@ export async function collectReleaseAssets(
     300000,
   );
   assert.equal(finalGate.code, 0);
-  if (release.draft === true) await request(`${base}/releases/${id}`, "PATCH", { draft: false });
+  if (release.draft === true) {
+    publication.assertFresh();
+    await request(`${base}/releases/${id}`, "PATCH", { draft: false });
+  }
   await saveJson(resolve(dirname(journalPath), "release.json"), {
     schemaVersion: 1,
     candidateSha256: hash,

@@ -532,7 +532,7 @@ jobs:
           run_install: false
           cache: false
       - run: node scripts/install-dependencies.ts
-      - run: node node_modules/typescript/bin/tsc -p packages/fortipi-contract/tsconfig.json
+      - run: node scripts/build-workspaces.ts build:evidence
       - run: node scripts/verify-release-gates.ts dispatch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -558,14 +558,14 @@ jobs:
         run:
           node scripts/deploy-smoke.ts prepare-readiness --candidate "$RUNNER_TEMP/candidate/candidate.json" --proofs
           "$RUNNER_TEMP/proofs.json" --targets "$RUNNER_TEMP/targets.json" --directory "$RUNNER_TEMP/installed-target"
-          --out "$RUNNER_TEMP/readiness-context.json"
+          --out "$RUNNER_TEMP/installed-target/readiness-context.json"
       - name: Read current rollout/configuration using only this protected slot
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run:
-          node scripts/deploy-smoke.ts readiness --context "$RUNNER_TEMP/readiness-context.json" --out
+          node scripts/deploy-smoke.ts readiness --context "$RUNNER_TEMP/installed-target/readiness-context.json" --out
           "$RUNNER_TEMP/readiness.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -619,7 +619,7 @@ jobs:
           run_install: false
           cache: false
       - run: node scripts/install-dependencies.ts
-      - run: node node_modules/typescript/bin/tsc -p packages/fortipi-contract/tsconfig.json
+      - run: node scripts/build-workspaces.ts build:evidence
       - run: node scripts/verify-release-gates.ts dispatch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -645,14 +645,14 @@ jobs:
         run:
           node scripts/deploy-smoke.ts prepare-readiness --candidate "$RUNNER_TEMP/candidate/candidate.json" --proofs
           "$RUNNER_TEMP/proofs.json" --targets "$RUNNER_TEMP/targets.json" --directory "$RUNNER_TEMP/installed-target"
-          --out "$RUNNER_TEMP/readiness-context.json"
+          --out "$RUNNER_TEMP/installed-target/readiness-context.json"
       - name: Read current rollout/configuration using only this protected slot
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run:
-          node scripts/deploy-smoke.ts readiness --context "$RUNNER_TEMP/readiness-context.json" --out
+          node scripts/deploy-smoke.ts readiness --context "$RUNNER_TEMP/installed-target/readiness-context.json" --out
           "$RUNNER_TEMP/readiness.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

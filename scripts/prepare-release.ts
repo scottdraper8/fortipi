@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
@@ -19,6 +19,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import { entries as tarEntries } from "tar";
 import { parse as parseYaml } from "yaml";
 import type { DeviceEvidenceData } from "../tests/clients/device-observer.ts";
@@ -61,6 +62,7 @@ import {
   assertGate,
   assertProducer,
   assertSyntheticLocalGate,
+  authenticateCurrentReadinessSet,
   type CandidateManifest,
   type CandidatePackage,
   canonicalJson,
@@ -77,8 +79,10 @@ import {
   inventory,
   object,
   type Producer,
+  type ProofInput,
   packageEntryPath,
   packageOrder,
+  parseJsonText,
   privilegedCheckout,
   REPOSITORY,
   REPOSITORY_ID,
@@ -92,7 +96,6 @@ import {
   sha512,
   string,
   trustedMain,
-  verifyCurrentReadinessSet,
   verifyPayload,
   verifyProducer,
   versionPattern,
@@ -169,23 +172,55 @@ export async function execute(
   onSpawn?: (child: ChildProcess) => void,
   onStderrChunk?: (chunk: Buffer) => void,
 ): Promise<ProcessResult & { firstLimit: "deadline" | "stdout" | null }> {
+  return prepareExecution(command, args, cwd, env, timeout, progress, onSpawn, onStderrChunk)();
+}
+function prepareExecution(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeout: number,
+  progress = false,
+  onSpawn?: (child: ChildProcess) => void,
+  onStderrChunk?: (chunk: Buffer) => void,
+) {
   if (onSpawn)
     assert.equal(command, process.execPath, "Private IPC requires the trusted Node executable");
+  const options: SpawnOptions = {
+    cwd,
+    env,
+    windowsHide: true,
+    stdio: onSpawn ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+  };
+  const reportSourceFailures =
+    progress &&
+    (command === "pnpm" || basename(command) === "pnpm.exe") &&
+    args.length === 2 &&
+    args[0] === "run" &&
+    args[1] === "test";
+  return (beforeSpawn?: () => void) => {
+    beforeSpawn?.();
+    return observeExecution(
+      spawn(command, args, options),
+      reportSourceFailures,
+      timeout,
+      progress,
+      onSpawn,
+      onStderrChunk,
+    );
+  };
+}
+function observeExecution(
+  child: ChildProcess,
+  reportSourceFailures: boolean,
+  timeout: number,
+  progress: boolean,
+  onSpawn?: (child: ChildProcess) => void,
+  onStderrChunk?: (chunk: Buffer) => void,
+): ReturnType<typeof execute> {
   return new Promise((accept, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      windowsHide: true,
-      stdio: onSpawn ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
-    });
     assert.ok(child.stdout && child.stderr);
-    if (
-      progress &&
-      (command === "pnpm" || basename(command) === "pnpm.exe") &&
-      args.length === 2 &&
-      args[0] === "run" &&
-      args[1] === "test"
-    )
+    if (reportSourceFailures)
       observeSourceTestFailures(child.stdout, (line) => {
         process.stderr.write(line);
       });
@@ -238,8 +273,17 @@ async function checked(
   timeout = 300_000,
   progress = false,
   onSpawn?: (child: ChildProcess) => void,
+  beforeSpawn?: () => void,
 ): Promise<string> {
-  const result = await execute(command, args, cwd, env, timeout, progress, onSpawn);
+  const result = await prepareExecution(
+    command,
+    args,
+    cwd,
+    env,
+    timeout,
+    progress,
+    onSpawn,
+  )(beforeSpawn);
   if (result.code !== 0 || result.timedOut)
     console.error(
       JSON.stringify({
@@ -337,13 +381,31 @@ export async function archiveInventory(
   expected?: ArchivePackage,
   authority?: object,
 ): Promise<{ entries: FileRecord[]; manifest: Record<string, unknown> }> {
+  const { entries, manifest } = await readArchiveInventory({ path }, expected, authority);
+  return { entries, manifest };
+}
+
+const archiveChunkSize = 64 * 1024;
+const maxRetainedManifestBytes = 1024 * 1024;
+
+function* archiveSnapshotChunks(bytes: Buffer) {
+  for (let offset = 0; offset < bytes.length; offset += archiveChunkSize)
+    yield bytes.subarray(offset, offset + archiveChunkSize);
+}
+
+async function readArchiveInventory(
+  source: { path: string } | { snapshot: Buffer },
+  expected?: ArchivePackage,
+  authority?: object,
+) {
+  const retainManifest = "snapshot" in source;
   authority ??= expected ? producedPackages.get(expected) : undefined;
   const plan = authority ? archivePlans.get(authority) : undefined;
-  if (authority) assert.ok(plan, "Unrecognized archive authority");
+  if (authority || retainManifest) assert.ok(plan, "Unrecognized archive authority");
   if (plan) {
     assert.equal(expected?.name, plan.name);
     assert.equal(expected?.sourceName, plan.sourceName);
-    await boundedArchive(path, authority as object);
+    if (!retainManifest) await boundedArchive(source.path, authority as object);
   }
   const byteLimit = plan?.sourceName === "fortipi-cli" ? plan.total : 200_000_000;
   // Expected inventory comes from verified staging or the retained candidate, never tar headers.
@@ -364,9 +426,15 @@ export async function archiveInventory(
   const entries: FileRecord[] = [];
   const seen = new Set<string>();
   let manifest: Record<string, unknown> | undefined;
+  let manifestBytes: Buffer | undefined;
   let total = 0;
   let headers = 0;
-  const input = createReadStream(path, { highWaterMark: 64 * 1024 });
+  const input = retainManifest
+    ? Readable.from(archiveSnapshotChunks(source.snapshot), {
+        objectMode: false,
+        highWaterMark: archiveChunkSize,
+      })
+    : createReadStream(source.path, { highWaterMark: archiveChunkSize });
   let compressed = 0;
   const boundedInput = async function* () {
     for await (const chunk of input) {
@@ -416,9 +484,12 @@ export async function archiveInventory(
           total <= byteLimit,
         "Archive byte bound",
       );
+      const isManifest = local === "package.json";
+      if (retainManifest && isManifest)
+        assert.ok(entry.size <= maxRetainedManifestBytes, "Packed manifest byte bound");
       const hash = createHash("sha256");
       let size = 0;
-      const chunks: Buffer[] | undefined = local === "package.json" ? [] : undefined;
+      const chunks: Buffer[] | undefined = isManifest ? [] : undefined;
       for await (const chunk of entry.body) {
         size += chunk.length;
         hash.update(chunk);
@@ -434,7 +505,11 @@ export async function archiveInventory(
       const mode = (entry.mode ?? 0) & 0o777;
       assert.ok((mode & 0o022) === 0, "Writable archive mode");
       entries.push({ path: local, size, mode, sha256 });
-      if (chunks) manifest = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      if (chunks) {
+        const bytes = Buffer.concat(chunks, size);
+        manifest = object(JSON.parse(bytes.toString("utf8")));
+        if (retainManifest) manifestBytes = bytes;
+      }
     }
   } finally {
     clearTimeout(timer);
@@ -446,7 +521,11 @@ export async function archiveInventory(
   }
   assert.ok(manifest, "Missing package manifest");
   if (expected) assert.equal(manifest.name, expected.name, "Archive package role differs");
-  return { entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")), manifest };
+  return {
+    entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")),
+    manifest,
+    manifestBytes,
+  };
 }
 export async function stageAndPack(
   root: string,
@@ -1496,16 +1575,57 @@ export async function loadCandidateFromAuthenticatedDigest(
   path: string,
   candidateSha256: string,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
-  return loadCandidate(path, {
-    kind: "authenticated-digest",
-    candidateSha256: digest(candidateSha256),
+  return readCandidateFromAuthenticatedDigest(path, candidateSha256);
+}
+
+/** Requires an independently authenticated candidate digest. Returns exact-name copies only after full validation. */
+export async function loadCandidateManifestsFromAuthenticatedDigest(
+  path: string,
+  candidateSha256: string,
+): Promise<
+  Readonly<{
+    candidateSha256: string;
+    readManifest: (packageName: string) => Uint8Array | undefined;
+  }>
+> {
+  const manifests = new Map<string, Buffer>();
+  const { hash } = await readCandidateFromAuthenticatedDigest(path, candidateSha256, manifests);
+  return Object.freeze({
+    candidateSha256: hash,
+    readManifest(packageName: string) {
+      const bytes = manifests.get(packageName);
+      return bytes && Uint8Array.from(bytes);
+    },
   });
+}
+
+async function readCandidateFromAuthenticatedDigest(
+  path: string,
+  candidateSha256: string,
+  manifests?: Map<string, Buffer>,
+) {
+  return readCandidate(
+    path,
+    {
+      kind: "authenticated-digest",
+      candidateSha256: digest(candidateSha256),
+    },
+    manifests,
+  );
 }
 
 export async function loadCandidate(
   path: string,
   context?: CandidateReadContext,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
+  return readCandidate(path, context);
+}
+
+async function readCandidate(
+  path: string,
+  context?: CandidateReadContext,
+  manifests?: Map<string, Buffer>,
+) {
   const loaded = await candidateMetadata(path);
   const { candidate, hash, directory } = loaded;
   const observed = async <T>(phase: string, action: () => Promise<T>): Promise<T> => {
@@ -1573,16 +1693,16 @@ export async function loadCandidate(
   await observed("candidate-package-archive", async () => {
     for (const p of candidate.packages) {
       const authority = authorities.get(p.name);
-      const bytes = await regularBytes(
-        resolve(directory, p.tarball),
-        authority ? archivePlans.get(authority)?.compressedLimit : undefined,
-      );
+      const compressedLimit = authority ? archivePlans.get(authority)?.compressedLimit : undefined;
+      if (manifests) assert.ok(compressedLimit !== undefined, "Missing archive input bound");
+      const archivePath = resolve(directory, p.tarball);
+      const bytes = await regularBytes(archivePath, compressedLimit);
       assert.equal(sha256(bytes), p.sha256);
       assert.equal(sha512(bytes), p.integrity);
-      const packed = await archiveInventory(
-        resolve(directory, p.tarball),
+      const packed = await readArchiveInventory(
+        manifests ? { snapshot: bytes } : { path: archivePath },
         p,
-        authorities.get(p.name),
+        authority,
       );
       assert.deepEqual(packed.entries, p.entries);
       assert.equal(packed.manifest.name, p.name);
@@ -1600,6 +1720,14 @@ export async function loadCandidate(
           p.entries.find((f) => f.path === "worker-assets/asset-manifest.json")?.sha256,
           candidate.assetManifestSha256,
         );
+      if (manifests) {
+        const original = p.entries.find((entry) => entry.path === "package.json");
+        const bytes = packed.manifestBytes;
+        assert.ok(original && bytes, "Missing authorized manifest bytes");
+        assert.equal(bytes.byteLength, original.size, "Packed manifest size differs");
+        assert.equal(sha256(bytes), original.sha256, "Packed manifest hash differs");
+        manifests.set(p.name, bytes);
+      }
     }
   });
   return { candidate, hash, directory };
@@ -1611,6 +1739,10 @@ export type PublicationState =
   | "accepted-but-unavailable"
   | "unknown"
   | "available";
+interface PublisherAttempt {
+  runId: number;
+  runAttempt: number;
+}
 export interface PublicationJournal {
   schemaVersion: 1;
   candidateSha256: string;
@@ -1622,8 +1754,14 @@ export interface PublicationJournal {
     sha256: string;
     state: PublicationState;
     updatedAt: string;
-    attemptedBy: { runId: number; runAttempt: number } | null;
+    attemptedBy: PublisherAttempt | null;
   }[];
+}
+function currentPublisher(): PublisherAttempt {
+  return {
+    runId: integer(Number(process.env.GITHUB_RUN_ID)),
+    runAttempt: integer(Number(process.env.GITHUB_RUN_ATTEMPT)),
+  };
 }
 export async function registryArchive(
   pkg: CandidatePackage,
@@ -1655,94 +1793,86 @@ export async function registryArchive(
 }
 /** Durable intent before effects. A retained unknown/accepted intent can only reconcile, never upload again. */
 export async function publishPackages(
-  candidate: CandidateManifest,
-  candidateHash: string,
-  directory: string,
-  journalPath: string,
-  perform: (pkg: CandidatePackage) => Promise<ProcessResult>,
-  transport: typeof fetch = fetch,
-): Promise<PublicationJournal> {
+  { candidate, hash, directory }: Awaited<ReturnType<typeof loadWorkflowCandidate>>,
+  {
+    journalPath,
+    priorJournal,
+    readinessDirectory,
+    github,
+    prepare,
+    transport = fetch,
+    clock = Date.now,
+  }: {
+    journalPath: string;
+    priorJournal?: string | undefined;
+    readinessDirectory: string;
+    github: () => GitHubRequest;
+    prepare: () => Promise<{
+      proofs: ProofInput[];
+      command: (pkg: CandidatePackage) => [string, string[], string, NodeJS.ProcessEnv, number];
+    }>;
+    transport?: typeof fetch;
+    clock?: () => number;
+  },
+): Promise<string> {
   assertCandidate(candidate);
-  assert.ok(candidate.publishable && candidate.scope !== SYNTHETIC_SCOPE);
-  digest(candidateHash);
+  digest(hash);
+  const request = github();
+  await trustedMain(candidate, request);
+  const publisher = currentPublisher();
+  const history = await publicationHistory(candidate, publisher, request);
+  const reference = priorJournal ? object(await readJson(priorJournal)) : {};
+  const previous = Object.keys(reference).length
+    ? await readPublicationJournal(candidate, hash, reference, history, request)
+    : undefined;
+  const packages = packageOrder.map((source) => {
+    const pkg = candidate.packages.find((p) => p.sourceName === `fortipi-${source}`);
+    assert.ok(pkg);
+    return pkg;
+  });
+  const reconcile = async (pkg: CandidatePackage) => {
+    const bytes = await regularBytes(resolve(directory, pkg.tarball));
+    assert.equal(sha256(bytes), pkg.sha256);
+    assert.equal(sha512(bytes), pkg.integrity);
+    return registryArchive(pkg, transport);
+  };
+  if (!previous && (history.length > 0 || publisher.runAttempt !== 1)) {
+    for (const pkg of packages)
+      assert.equal(
+        await reconcile(pkg),
+        "matching",
+        "Lost publication journal; no upload authorized",
+      );
+    throw new Error("Registry bytes match; lost publication journal cannot authorize resume");
+  }
   await mkdir(dirname(journalPath), { recursive: true, mode: 0o700 });
   const lease = await open(`${journalPath}.lock`, "wx", 0o600);
   try {
-    let journal: PublicationJournal;
-    try {
-      journal = (await readJson(journalPath)) as PublicationJournal;
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-      assert.ok(
-        Number(process.env.GITHUB_RUN_ATTEMPT ?? 1) === 1,
-        "A rerun requires its retained publication journal",
-      );
-      journal = {
-        schemaVersion: 1,
-        candidateSha256: candidateHash,
-        sourceCommit: candidate.sourceCommit,
-        scope: candidate.scope,
-        packages: candidate.packages.map((p) => ({
-          name: p.name,
-          version: p.version,
-          sha256: p.sha256,
-          state: "never-attempted",
-          updatedAt: new Date().toISOString(),
-          attemptedBy: null,
-        })),
-      };
-      await saveJson(journalPath, journal);
-    }
-    assert.equal(journal.schemaVersion, 1);
-    assert.equal(journal.candidateSha256, candidateHash);
-    assert.equal(journal.sourceCommit, candidate.sourceCommit);
-    assert.equal(journal.scope, candidate.scope);
-    assert.equal(journal.packages.length, 5);
-    assert.equal(
-      new Set(journal.packages.map((row) => row.name)).size,
-      5,
-      "Duplicate journal package",
-    );
-    for (const pkg of candidate.packages) {
-      const row = journal.packages.find((row) => row.name === pkg.name);
-      assert.ok(row);
-      assert.equal(row.version, pkg.version);
-      assert.equal(row.sha256, pkg.sha256);
-      assert.ok(
-        [
-          "never-attempted",
-          "upload-intent",
-          "accepted",
-          "accepted-but-unavailable",
-          "unknown",
-          "available",
-        ].includes(row.state),
-      );
-    }
+    const journal: PublicationJournal = previous ?? {
+      schemaVersion: 1,
+      candidateSha256: hash,
+      sourceCommit: candidate.sourceCommit,
+      scope: candidate.scope,
+      packages: candidate.packages.map((p) => ({
+        name: p.name,
+        version: p.version,
+        sha256: p.sha256,
+        state: "never-attempted",
+        updatedAt: new Date(clock()).toISOString(),
+        attemptedBy: null,
+      })),
+    };
+    let journalSha256 = await saveJson(journalPath, journal);
+    const { proofs, command } = await prepare();
     const update = async (row: PublicationJournal["packages"][number], state: PublicationState) => {
       row.state = state;
-      row.updatedAt = new Date().toISOString();
-      await saveJson(journalPath, journal, false);
+      row.updatedAt = new Date(clock()).toISOString();
+      journalSha256 = await saveJson(journalPath, journal, false);
     };
-    for (const source of packageOrder) {
-      const pkg = candidate.packages.find((p) => p.sourceName === `fortipi-${source}`);
-      assert.ok(pkg);
+    for (const pkg of packages) {
       const row = journal.packages.find((p) => p.name === pkg.name);
       assert.ok(row);
-      assert.equal(row.version, pkg.version);
-      assert.equal(row.sha256, pkg.sha256);
-      assert.ok(
-        [
-          "never-attempted",
-          "upload-intent",
-          "accepted",
-          "accepted-but-unavailable",
-          "unknown",
-          "available",
-        ].includes(row.state),
-      );
-      assert.equal(sha256(await regularBytes(resolve(directory, pkg.tarball))), pkg.sha256);
-      if ((await registryArchive(pkg, transport)) === "matching") {
+      if ((await reconcile(pkg)) === "matching") {
         await update(row, "available");
         continue;
       }
@@ -1751,15 +1881,28 @@ export async function publishPackages(
         "never-attempted",
         "Uncertain prior upload remains blocked until registry reconciliation; do not retry",
       );
-      row.attemptedBy = {
-        runId: Number(process.env.GITHUB_RUN_ID ?? 0),
-        runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 0),
-      };
+      const launch = prepareExecution(...command(pkg));
+      const authorization = await authenticateCurrentReadinessSet(
+        candidate,
+        hash,
+        proofs,
+        { directory: readinessDirectory, phase: "readiness" },
+        github(),
+        clock,
+      );
+      assert.deepEqual(currentPublisher(), publisher);
+      authorization.assertFresh(clock());
+      row.attemptedBy = publisher;
       await update(row, "upload-intent");
+      let launching = false;
       let result: ProcessResult;
       try {
-        result = await perform(pkg);
-      } catch {
+        result = await launch(() => {
+          authorization.assertFresh(clock());
+          launching = true;
+        });
+      } catch (error) {
+        if (!launching) throw error; // Expired before spawn; retain the synced intent.
         await update(row, "unknown");
         throw new Error(
           "Publication transport uncertain; retained intent prohibits another upload",
@@ -1786,7 +1929,7 @@ export async function publishPackages(
             : "Upload outcome unknown; reconcile without another upload",
         );
     }
-    return journal;
+    return journalSha256;
   } finally {
     await lease.close();
     await rm(`${journalPath}.lock`);
@@ -1801,6 +1944,77 @@ export interface VerifiedPublication {
   statementSha256: string;
   certificateSha256: string;
 }
+
+export const publicationJournalMaximumBytes = 16_384;
+
+export async function bindPublicationJournal(
+  path: string,
+  source: { candidate: CandidateManifest; hash: string },
+  journalSha256: string,
+  verified: readonly VerifiedPublication[],
+): Promise<void> {
+  assert.equal(basename(path), "journal.json", "Expected fixed publication journal name");
+  bindPublicationJournalBytes(
+    await regularBytes(path, publicationJournalMaximumBytes),
+    source,
+    journalSha256,
+    verified,
+  );
+}
+
+export function bindPublicationJournalBytes(
+  bytes: Buffer,
+  source: { candidate: CandidateManifest; hash: string },
+  journalSha256: string,
+  verified: readonly VerifiedPublication[],
+): void {
+  assert.ok(bytes.length <= publicationJournalMaximumBytes, "Publication journal byte bound");
+  assert.equal(sha256(bytes), digest(journalSha256), "Publication journal changed after sync");
+  const journal = object(JSON.parse(bytes.toString("utf8")));
+  assert.ok(
+    bytes.equals(Buffer.from(`${canonicalJson(journal)}\n`)),
+    "Noncanonical publication journal",
+  );
+  const { candidate, hash } = source;
+  assert.equal(journal.schemaVersion, 1);
+  assert.equal(journal.candidateSha256, hash);
+  assert.equal(journal.sourceCommit, candidate.sourceCommit);
+  assert.equal(journal.scope, candidate.scope);
+  assert.ok(
+    Array.isArray(journal.packages) && journal.packages.length === candidate.packages.length,
+  );
+  assert.equal(verified.length, candidate.packages.length);
+  const expectedPackages = new Map(candidate.packages.map((pkg) => [pkg.name, pkg]));
+  const records = new Map(verified.map((record) => [record.name, record]));
+  assert.equal(records.size, verified.length, "Duplicate verified package");
+  for (const raw of journal.packages) {
+    const row = object(raw);
+    const name = string(row.name);
+    const pkg = expectedPackages.get(name);
+    const record = records.get(name);
+    assert.ok(pkg && record, "Missing or duplicate publication package");
+    assert.equal(row.version, pkg.version);
+    assert.equal(row.sha256, pkg.sha256);
+    assert.equal(row.state, "available", "Publication journal package is not available");
+    assert.equal(record.version, pkg.version);
+    assert.equal(record.sha256, pkg.sha256);
+    if (row.attemptedBy !== null) {
+      const attempt = object(row.attemptedBy);
+      assert.equal(
+        integer(attempt.runId),
+        record.runId,
+        "Publication journal publisher run differs",
+      );
+      assert.equal(
+        integer(attempt.runAttempt),
+        record.runAttempt,
+        "Publication journal publisher attempt differs",
+      );
+    }
+    expectedPackages.delete(name);
+  }
+}
+
 export function verifyProvenance(
   value: unknown,
   candidate: CandidateManifest,
@@ -1812,95 +2026,119 @@ export function verifyProvenance(
     const matches: Record<string, unknown>[] = result.verified
       .map(object)
       .filter((r: Record<string, unknown>) => r.name === pkg.name && r.version === pkg.version);
-    assert.ok(matches.length > 0, `Missing verified provenance: ${pkg.name}`);
-    assert.ok(
-      matches.some(
-        (r) =>
-          Array.isArray(r.attestationBundles) &&
-          r.attestationBundles.some((raw: unknown) => {
-            const record = object(raw);
-            if (
-              !["https://slsa.dev/provenance/v1", "https://slsa.dev/provenance/v0.2"].includes(
-                String(record.predicateType),
-              )
-            )
-              return false;
-            const bundle = object(record.bundle);
-            const envelope = object(bundle.dsseEnvelope);
-            const statement = object(
-              JSON.parse(Buffer.from(string(envelope.payload, 200000), "base64").toString("utf8")),
+    let publication: VerifiedPublication | undefined;
+    for (const row of matches) {
+      if (!Array.isArray(row.attestationBundles)) continue;
+      for (const raw of row.attestationBundles) {
+        const record = object(raw);
+        if (
+          !["https://slsa.dev/provenance/v1", "https://slsa.dev/provenance/v0.2"].includes(
+            String(record.predicateType),
+          )
+        )
+          continue;
+        const bundle = object(record.bundle);
+        const envelope = object(bundle.dsseEnvelope);
+        const statementBytes = Buffer.from(string(envelope.payload, 200000), "base64");
+        const statement = object(JSON.parse(statementBytes.toString("utf8")));
+        assert.ok(Array.isArray(statement.subject));
+        assert.ok(
+          statement.subject.some((s) => {
+            const hash = object(object(s).digest);
+            return (
+              hash.sha256 === pkg.sha256 ||
+              hash.sha512 === Buffer.from(pkg.integrity.slice(7), "base64").toString("hex")
             );
-            assert.ok(Array.isArray(statement.subject));
-            assert.ok(
-              statement.subject.some((s) => {
-                const hash = object(object(s).digest);
-                return (
-                  hash.sha256 === pkg.sha256 ||
-                  hash.sha512 === Buffer.from(pkg.integrity.slice(7), "base64").toString("hex")
-                );
-              }),
-              "Provenance subject differs from retained archive",
-            );
-            const predicate = object(statement.predicate);
-            const build = object(predicate.buildDefinition ?? {});
-            const external = object(build.externalParameters ?? {});
-            const workflow = object(external.workflow ?? {});
-            const details = object(predicate.runDetails ?? {});
-            const metadata = object(details.metadata ?? {});
-            const invocation = string(metadata.invocationId);
-            const lineage = invocation.match(
-              /^https:\/\/github\.com\/scottdraper8\/fortipi\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/,
-            );
-            assert.ok(lineage, "Missing exact publishing run attempt");
-            const runId = integer(Number(lineage[1]));
-            const runAttempt = integer(Number(lineage[2]));
-            assert.equal(workflow.repository, `https://github.com/${REPOSITORY}`);
-            assert.equal(workflow.ref, `refs/heads/main`);
-            assert.equal(workflow.path, ".github/workflows/release.yml");
-            assert.ok(
-              Array.isArray(build.resolvedDependencies) &&
-                build.resolvedDependencies.some(
-                  (d) => object(object(d).digest).gitCommit === candidate.sourceCommit,
-                ),
-              "Provenance source SHA mismatch",
-            );
-            // npm/pacote already cryptographically verified these exact bundles and their certificate identity.
-            const material = object(bundle.verificationMaterial);
-            const chain = material.x509CertificateChain
-              ? object(material.x509CertificateChain).certificates
-              : undefined;
-            const certificate = object(
-              material.certificate ?? (Array.isArray(chain) ? chain[0] : undefined),
-            );
-            const parsed = new X509Certificate(
-              Buffer.from(string(certificate.rawBytes, 32768), "base64"),
-            );
-            assert.ok(
-              parsed.subjectAltName
-                ?.split(", ")
-                .includes(
-                  `URI:https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
-                ),
-              "Unexpected provenance certificate workflow identity",
-            );
-            verified.push({
-              name: pkg.name,
-              version: pkg.version,
-              sha256: pkg.sha256,
-              runId,
-              runAttempt,
-              statementSha256: sha256(Buffer.from(string(envelope.payload, 200000), "base64")),
-              certificateSha256: sha256(parsed.raw),
-            });
-            return true;
           }),
-      ),
-      `Missing source-bound verified provenance: ${pkg.name}`,
-    );
+          "Provenance subject differs from retained archive",
+        );
+        const predicate = object(statement.predicate);
+        const build = object(predicate.buildDefinition ?? {});
+        const external = object(build.externalParameters ?? {});
+        const workflow = object(external.workflow ?? {});
+        const details = object(predicate.runDetails ?? {});
+        const metadata = object(details.metadata ?? {});
+        const invocation = string(metadata.invocationId);
+        const lineage = invocation.match(
+          /^https:\/\/github\.com\/scottdraper8\/fortipi\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/,
+        );
+        assert.ok(lineage, "Missing exact publishing run attempt");
+        const runId = integer(Number(lineage[1]));
+        const runAttempt = integer(Number(lineage[2]));
+        assert.equal(workflow.repository, `https://github.com/${REPOSITORY}`);
+        assert.equal(workflow.ref, `refs/heads/main`);
+        assert.equal(workflow.path, ".github/workflows/release.yml");
+        assert.ok(
+          Array.isArray(build.resolvedDependencies) &&
+            build.resolvedDependencies.some(
+              (d) => object(object(d).digest).gitCommit === candidate.sourceCommit,
+            ),
+          "Provenance source SHA mismatch",
+        );
+        // npm/pacote already cryptographically verified these exact bundles and their certificate identity.
+        const material = object(bundle.verificationMaterial);
+        const chain = material.x509CertificateChain
+          ? object(material.x509CertificateChain).certificates
+          : undefined;
+        const certificate = object(
+          material.certificate ?? (Array.isArray(chain) ? chain[0] : undefined),
+        );
+        const parsed = new X509Certificate(
+          Buffer.from(string(certificate.rawBytes, 32768), "base64"),
+        );
+        assert.ok(
+          parsed.subjectAltName
+            ?.split(", ")
+            .includes(
+              `URI:https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
+            ),
+          "Unexpected provenance certificate workflow identity",
+        );
+        const observed = {
+          name: pkg.name,
+          version: pkg.version,
+          sha256: pkg.sha256,
+          runId,
+          runAttempt,
+          statementSha256: sha256(statementBytes),
+          certificateSha256: sha256(parsed.raw),
+        };
+        // npm reports verified bundles per installed location.
+        if (publication)
+          assert.deepEqual(observed, publication, `Ambiguous verified provenance: ${pkg.name}`);
+        else publication = observed;
+      }
+    }
+    assert.ok(publication, `Missing source-bound verified provenance: ${pkg.name}`);
+    verified.push(publication);
   }
   return verified;
 }
-async function verifyPublishingLineage(
+const publicationWorkflow = ".github/workflows/release.yml";
+const publicationActions = `/repos/${REPOSITORY}/actions`;
+
+function assertPublicationRun(
+  candidate: CandidateManifest,
+  r: Record<string, unknown>,
+  runId: number,
+): void {
+  assert.equal(r.id, runId);
+  assert.equal(r.head_sha, candidate.sourceCommit);
+  assert.equal(r.head_branch, "main");
+  assert.equal(r.event, "workflow_dispatch");
+  assert.equal(r.workflow_id, candidate.producer.workflowId);
+  assert.ok(
+    [
+      publicationWorkflow,
+      `${publicationWorkflow}@main`,
+      `${publicationWorkflow}@refs/heads/main`,
+    ].includes(string(r.path)),
+    "Unexpected publication workflow path or ref",
+  );
+  assert.equal(object(r.repository).id, REPOSITORY_ID);
+  assert.equal(object(r.head_repository).id, REPOSITORY_ID);
+}
+export async function verifyPublishingLineage(
   candidate: CandidateManifest,
   record: VerifiedPublication,
   request: GitHubRequest,
@@ -1909,16 +2147,7 @@ async function verifyPublishingLineage(
   const current = object(await request(base));
   const attempt = object(await request(`${base}/attempts/${record.runAttempt}`));
   assert.ok(Number(current.run_attempt) >= record.runAttempt);
-  for (const r of [current, attempt]) {
-    assert.equal(r.id, record.runId);
-    assert.equal(r.head_sha, candidate.sourceCommit);
-    assert.equal(r.head_branch, "main");
-    assert.equal(r.event, "workflow_dispatch");
-    assert.equal(r.workflow_id, candidate.producer.workflowId);
-    assert.equal(string(r.path).split("@")[0], ".github/workflows/release.yml");
-    assert.equal(object(r.repository).id, REPOSITORY_ID);
-    assert.equal(object(r.head_repository).id, REPOSITORY_ID);
-  }
+  for (const r of [current, attempt]) assertPublicationRun(candidate, r, record.runId);
   assert.equal(attempt.run_attempt, record.runAttempt);
   const isCurrent =
     record.runId === Number(process.env.GITHUB_RUN_ID) &&
@@ -1927,145 +2156,310 @@ async function verifyPublishingLineage(
     isCurrent || attempt.status === "completed",
     "Prior publishing attempt must be quiescent",
   );
-  let found = false;
-  for (let page = 1; page <= 20; page++) {
-    const data = object(
-      await request(`${base}/attempts/${record.runAttempt}/jobs?per_page=100&page=${page}`),
-    );
-    assert.ok(Array.isArray(data.jobs));
-    const jobs = data.jobs.map(object);
-    const job = jobs.find((j) => j.name === "publish");
-    if (job) {
-      assert.ok(job.started_at && job.conclusion !== "skipped");
-      found = true;
-    }
-    if (page * 100 >= Number(data.total_count)) break;
-    assert.ok(page < 20);
-  }
-  assert.ok(found, "Publishing job lineage unavailable");
+  const job = publisherJob(candidate, record, await publicationJobs(request, record));
+  assert.ok(job.started_at && job.conclusion !== "skipped", "Publishing job lineage unavailable");
 }
-/** Historical publisher attempts are not behavioral proof. A lost intent never authorizes another upload. */
-export async function publicationHistory(
+interface CompletedPublisher extends PublisherAttempt {
+  startedAt: number;
+  completedAt: number;
+}
+async function publicationPages(
+  route: string,
+  key: "workflow_runs" | "jobs" | "artifacts",
+  request: GitHubRequest,
+): Promise<Record<string, unknown>[]> {
+  const rows = new Map<number, Record<string, unknown>>();
+  let total: number | undefined;
+  for (let page = 1; page <= 20; page++) {
+    const separator = route.includes("?") ? "&" : "?";
+    const data = object(await request(`${route}${separator}per_page=100&page=${page}`));
+    const items = data[key];
+    const count = data.total_count;
+    assert.ok(typeof count === "number" && Number.isSafeInteger(count) && count >= 0);
+    assert.ok(key !== "workflow_runs" || count < 1000, "Filtered run history may be truncated");
+    total ??= count;
+    assert.equal(count, total, "Publication history changed during lookup");
+    assert.ok(Array.isArray(items) && items.length === Math.min(100, total - rows.size));
+    for (const value of items) {
+      const row = object(value);
+      const id = integer(row.id);
+      assert.ok(!rows.has(id), "Duplicate publication history identity");
+      rows.set(id, row);
+    }
+    if (rows.size === total) return [...rows.values()];
+  }
+  throw new Error("Publication history truncated");
+}
+async function publicationRun(
   candidate: CandidateManifest,
   request: GitHubRequest,
-): Promise<{ runId: number; runAttempt: number } | null> {
-  let latest: { runId: number; runAttempt: number } | null = null;
-  for (let page = 1; page <= 20; page++) {
-    const data = object(
-      await request(
-        `/repos/${REPOSITORY}/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&head_sha=${candidate.sourceCommit}&per_page=100&page=${page}`,
-      ),
-    );
-    assert.ok(Array.isArray(data.workflow_runs));
-    for (const value of data.workflow_runs) {
-      const run = object(value);
-      assert.equal(run.head_sha, candidate.sourceCommit);
-      assert.equal(object(run.repository).id, REPOSITORY_ID);
-      assert.equal(object(run.head_repository).id, REPOSITORY_ID);
-      const id = integer(run.id);
-      const last = integer(run.run_attempt);
-      for (let attempt = 1; attempt <= last; attempt++) {
-        assert.ok(last <= 100, "Unbounded publication attempt history");
-        let started = false;
-        for (let jobsPage = 1; jobsPage <= 20; jobsPage++) {
-          const jobs = object(
-            await request(
-              `/repos/${REPOSITORY}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100&page=${jobsPage}`,
-            ),
-          );
-          assert.ok(Array.isArray(jobs.jobs));
-          started ||= jobs.jobs
-            .map(object)
-            .some(
-              (job) =>
-                job.name === "publish" &&
-                typeof job.started_at === "string" &&
-                job.conclusion !== "skipped",
-            );
-          if (jobsPage * 100 >= Number(jobs.total_count)) break;
-          assert.ok(jobsPage < 20);
-        }
-        if (
-          started &&
-          !(
-            id === Number(process.env.GITHUB_RUN_ID) &&
-            attempt === Number(process.env.GITHUB_RUN_ATTEMPT)
-          ) &&
-          (!latest || id > latest.runId || (id === latest.runId && attempt > latest.runAttempt))
-        )
-          latest = { runId: id, runAttempt: attempt };
-      }
-    }
-    if (page * 100 >= Number(data.total_count)) break;
-    assert.ok(page < 20, "Publication history truncated");
-  }
-  return latest;
+  runId: number,
+  suffix = "",
+): Promise<Record<string, unknown>> {
+  const run = object(await request(`${publicationActions}/runs/${runId}${suffix}`));
+  assertPublicationRun(candidate, run, runId);
+  return run;
 }
-async function restorePublicationJournal(
+async function publicationJobs(request: GitHubRequest, { runId, runAttempt }: PublisherAttempt) {
+  return publicationPages(
+    `${publicationActions}/runs/${runId}/attempts/${runAttempt}/jobs`,
+    "jobs",
+    request,
+  );
+}
+function publisherJob(
+  candidate: CandidateManifest,
+  { runId, runAttempt }: PublisherAttempt,
+  jobs: Record<string, unknown>[],
+): Record<string, unknown> {
+  const publishers = jobs.filter((job) => job.name === "publish");
+  assert.equal(publishers.length, 1, "Missing or ambiguous publisher job history");
+  const job = object(publishers[0]);
+  assert.equal(job.run_id, runId);
+  assert.equal(job.run_attempt, runAttempt);
+  assert.equal(job.head_sha, candidate.sourceCommit);
+  return job;
+}
+async function authenticateActivePublisher(
+  candidate: CandidateManifest,
+  current: PublisherAttempt,
+  request: GitHubRequest,
+): Promise<number> {
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.env.GITHUB_JOB, "publish");
+  assert.equal(
+    process.env.GITHUB_WORKFLOW_REF,
+    `${REPOSITORY}/${publicationWorkflow}@refs/heads/main`,
+  );
+  assert.equal(process.env.GITHUB_WORKFLOW_SHA, candidate.sourceCommit);
+  const { runId, runAttempt } = current;
+  const run = await publicationRun(candidate, request, runId);
+  const attempt = await publicationRun(candidate, request, runId, `/attempts/${runAttempt}`);
+  for (const value of [run, attempt]) {
+    assert.equal(value.run_attempt, runAttempt, "Superseded current publisher attempt");
+    assert.equal(value.status, "in_progress", "Current publisher run is not active");
+    assert.equal(value.conclusion, null);
+  }
+  const job = publisherJob(candidate, current, await publicationJobs(request, current));
+  assert.equal(job.status, "in_progress", "Current publisher job is not active");
+  assert.equal(job.conclusion, null);
+  assert.equal(job.completed_at, null);
+  const startedAt = Date.parse(string(job.started_at));
+  assert.ok(
+    startedAt >= Date.parse(string(attempt.run_started_at)),
+    "Invalid current publisher start",
+  );
+
+  const workflowId = candidate.producer.workflowId;
+  const workflow = object(await request(`${publicationActions}/workflows/${workflowId}`));
+  assert.equal(workflow.id, workflowId);
+  assert.equal(workflow.path, publicationWorkflow);
+  assert.equal(workflow.state, "active");
+  const source = object(
+    await request(
+      `/repos/${REPOSITORY}/contents/${publicationWorkflow}?ref=${candidate.sourceCommit}`,
+    ),
+  );
+  assert.equal(source.encoding, "base64");
+  const bytes = Buffer.from(string(source.content, 4_000_000).replaceAll("\n", ""), "base64");
+  assert.equal(sha256(bytes), candidate.producer.workflowSha256, "Publisher workflow bytes differ");
+  assert.deepEqual(
+    object(parseYaml(bytes.toString("utf8"))).concurrency,
+    { group: "fortipi-release-targets", "cancel-in-progress": false },
+    "Publisher requires the pinned workflow concurrency group",
+  );
+  return startedAt;
+}
+async function assertWaitingSuccessor(
+  candidate: CandidateManifest,
+  request: GitHubRequest,
+  listed: Record<string, unknown>,
+  run: Record<string, unknown>,
+  currentStartedAt: number,
+): Promise<void> {
+  const runId = integer(run.id);
+  const attempt = await publicationRun(candidate, request, runId, "/attempts/1");
+  const createdAt = Date.parse(string(run.created_at));
+  // A queue snapshot is not evidence about older dispatches or retries. Require
+  // strictly later creation because API timestamps cannot order equal seconds.
+  assert.ok(createdAt > currentStartedAt, "Waiting run could precede the current publisher");
+  for (const value of [listed, run, attempt]) {
+    assert.equal(value.run_attempt, 1, "Waiting successor must be a first attempt");
+    assert.equal(value.status, listed.status, "Waiting successor status differs");
+    assert.equal(value.conclusion, null);
+    assert.equal(value.created_at, run.created_at);
+    assert.ok(
+      value.run_started_at === null || value.run_started_at === value.created_at,
+      "Waiting successor has a distinct start time",
+    );
+    assert.ok(Date.parse(string(value.updated_at)) >= createdAt, "Invalid waiting successor time");
+  }
+  assert.equal(
+    (await publicationJobs(request, { runId, runAttempt: 1 })).length,
+    0,
+    "Waiting successor has job history",
+  );
+}
+/** A started job counts even when the upload step is absent or skipped. */
+async function publicationHistory(
+  candidate: CandidateManifest,
+  current: PublisherAttempt,
+  request: GitHubRequest,
+): Promise<CompletedPublisher[]> {
+  const currentStartedAt = await authenticateActivePublisher(candidate, current, request);
+  const runs = await publicationPages(
+    `${publicationActions}/workflows/${candidate.producer.workflowId}/runs?branch=main&event=workflow_dispatch&head_sha=${candidate.sourceCommit}`,
+    "workflow_runs",
+    request,
+  );
+  assert.ok(
+    runs.some((run) => run.id === current.runId),
+    "Missing current publisher history",
+  );
+  const prior: CompletedPublisher[] = [];
+  for (const listed of runs) {
+    const runId = integer(listed.id);
+    assertPublicationRun(candidate, listed, runId);
+    const last = integer(listed.run_attempt);
+    assert.ok(last <= 100, "Unbounded publication attempt history");
+    const isCurrent = runId === current.runId;
+    if (isCurrent) {
+      assert.equal(last, current.runAttempt, "Superseded current publisher attempt");
+      assert.equal(listed.status, "in_progress", "Current publisher history is not active");
+    } else {
+      const run = await publicationRun(candidate, request, runId);
+      assert.equal(run.run_attempt, last, "Publication attempt changed during lookup");
+      if (listed.status === "queued" || listed.status === "pending") {
+        await assertWaitingSuccessor(candidate, request, listed, run, currentStartedAt);
+        continue;
+      }
+      assert.equal(listed.status, "completed", "Possible predecessor is not quiescent");
+      assert.equal(run.status, "completed", "Possible predecessor is not quiescent");
+    }
+    const lastPriorAttempt = isCurrent ? last - 1 : last;
+    for (let runAttempt = 1; runAttempt <= lastPriorAttempt; runAttempt++) {
+      const identity = { runId, runAttempt };
+      const job = publisherJob(candidate, identity, await publicationJobs(request, identity));
+      assert.equal(job.status, "completed", "Prior publisher must be quiescent");
+      if (job.conclusion === "skipped") {
+        // GitHub can synthesize inverted timestamps for a skipped, unassigned job.
+        assert.equal(job.runner_id, null, "Skipped publisher must be unassigned");
+        assert.equal(job.runner_name, "", "Skipped publisher must be unassigned");
+        assert.deepEqual(job.steps, [], "Skipped publisher must have an empty step array");
+        continue;
+      }
+      string(job.conclusion);
+      integer(job.runner_id);
+      const startedAt = Date.parse(string(job.started_at));
+      const completedAt = Date.parse(string(job.completed_at));
+      assert.ok(completedAt >= startedAt, "Invalid predecessor publisher times");
+      prior.push({ ...identity, startedAt, completedAt });
+    }
+  }
+  prior.sort((a, b) => a.startedAt - b.startedAt);
+  let end = -Infinity;
+  for (const p of prior) {
+    assert.ok(
+      p.startedAt > end && p.completedAt <= currentStartedAt,
+      "Ambiguous publisher ordering",
+    );
+    end = p.completedAt;
+  }
+  return prior;
+}
+async function readPublicationJournal(
   candidate: CandidateManifest,
   hash: string,
-  descriptorPath: string,
-  destination: string,
-  latest: { runId: number; runAttempt: number } | null,
+  ref: Record<string, unknown>,
+  history: CompletedPublisher[],
   request: GitHubRequest,
-): Promise<void> {
-  const ref = object(await readJson(descriptorPath));
+): Promise<PublicationJournal> {
+  const latest = history.at(-1);
   const runId = integer(ref.runId);
   const runAttempt = integer(ref.runAttempt);
-  assert.deepEqual(
-    { runId, runAttempt },
-    latest,
+  assert.ok(
+    latest?.runId === runId && latest.runAttempt === runAttempt,
     "Journal must come from the latest started publisher",
   );
   assert.equal(ref.candidateSha256, hash);
-  const record: VerifiedPublication = {
-    name: "",
-    version: candidate.version,
-    sha256: hash,
-    runId,
-    runAttempt,
-    statementSha256: hash,
-    certificateSha256: hash,
-  };
-  await verifyPublishingLineage(candidate, record, request);
-  const saved = object(
-    await request(`/repos/${REPOSITORY}/actions/artifacts/${integer(ref.artifactId)}`),
-  );
-  const name = `publication-${candidate.sourceCommit}-${candidate.scope}-${runId}-${runAttempt}`;
-  assert.equal(saved.name, name);
-  assert.equal(saved.digest, ref.artifactDigest);
+  const artifactId = integer(ref.artifactId);
+  const artifactDigest = string(ref.artifactDigest);
+  assert.match(artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  const artifactName = `publication-${candidate.sourceCommit}-${candidate.scope}-${runId}-${runAttempt}`;
+  assert.equal(ref.artifactName, artifactName);
+  const attempt = await publicationRun(candidate, request, runId, `/attempts/${runAttempt}`);
+  assert.equal(attempt.run_attempt, runAttempt);
+  assert.equal(attempt.status, "completed", "Prior publishing attempt must be quiescent");
+  const matches = (
+    await publicationPages(
+      `${publicationActions}/runs/${runId}/artifacts?name=${encodeURIComponent(artifactName)}`,
+      "artifacts",
+      request,
+    )
+  ).filter((artifact) => artifact.name === artifactName);
+  assert.equal(matches.length, 1, "Missing or duplicate exact publication artifact name");
+  assert.equal(matches[0]?.id, artifactId, "Publication artifact ID differs");
+  assert.equal(matches[0]?.digest, artifactDigest, "Publication artifact digest differs");
+  const saved = object(await request(`${publicationActions}/artifacts/${artifactId}`));
+  assert.equal(saved.id, artifactId, "Publication artifact metadata ID differs");
+  assert.equal(saved.name, artifactName);
+  assert.equal(saved.digest, artifactDigest);
   assert.equal(saved.expired, false);
   const origin = object(saved.workflow_run);
   assert.equal(origin.id, runId);
   assert.equal(origin.head_sha, candidate.sourceCommit);
+  assert.equal(origin.head_branch, "main");
   assert.equal(origin.repository_id, REPOSITORY_ID);
   assert.equal(origin.head_repository_id, REPOSITORY_ID);
-  const attempt = object(
-    await request(`/repos/${REPOSITORY}/actions/runs/${runId}/attempts/${runAttempt}`),
-  );
+  const created = Date.parse(string(saved.created_at));
   assert.ok(
-    Date.parse(string(saved.created_at)) >= Date.parse(string(attempt.run_started_at)) &&
-      Date.parse(string(saved.created_at)) <= Date.parse(string(attempt.updated_at)),
+    created >= latest.startedAt &&
+      created <= latest.completedAt &&
+      created >= Date.parse(string(attempt.run_started_at)) &&
+      created <= Date.parse(string(attempt.updated_at)),
   );
-  assert.ok(Date.parse(string(saved.expires_at)) > Date.now());
+  const expiresAt = Date.parse(string(saved.expires_at));
+  assert.ok(expiresAt > Date.now());
   const bytes = await request.verifyArtifact(
-    {
-      runId,
-      runAttempt,
-      artifactId: integer(ref.artifactId),
-      artifactName: name,
-      artifactDigest: string(ref.artifactDigest),
-      candidateSha256: hash,
-    },
+    { runId, runAttempt, artifactId, artifactName, artifactDigest, candidateSha256: hash },
     "journal.json",
   );
-  assert.ok(bytes);
-  const journal = object(JSON.parse(bytes.toString("utf8")));
+  assert.ok(bytes && expiresAt > Date.now());
+  const journal = JSON.parse(bytes.toString("utf8")) as PublicationJournal;
+  assert.equal(bytes.toString("utf8"), `${canonicalJson(journal)}\n`);
+  assert.equal(journal.schemaVersion, 1);
   assert.equal(journal.candidateSha256, hash);
   assert.equal(journal.sourceCommit, candidate.sourceCommit);
   assert.equal(journal.scope, candidate.scope);
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+  assert.equal(journal.packages.length, candidate.packages.length);
+  for (const pkg of candidate.packages) {
+    const rows = journal.packages.filter((row) => row.name === pkg.name);
+    assert.equal(rows.length, 1, "Missing/duplicate journal package");
+    const row = rows[0];
+    assert.ok(row);
+    assert.equal(row.version, pkg.version);
+    assert.equal(row.sha256, pkg.sha256);
+    assert.ok(
+      [
+        "never-attempted",
+        "upload-intent",
+        "accepted",
+        "accepted-but-unavailable",
+        "unknown",
+        "available",
+      ].includes(row.state),
+    );
+    if (row.state === "never-attempted") assert.equal(row.attemptedBy, null);
+    else if (row.state !== "available" || row.attemptedBy !== null)
+      assert.ok(
+        history.some(
+          ({ runId, runAttempt }) =>
+            row.attemptedBy?.runId === runId && row.attemptedBy?.runAttempt === runAttempt,
+        ),
+        "Journal package attempt is not an authenticated started predecessor",
+      );
+  }
+  return journal;
 }
 async function npmIdentity(
   candidate: CandidateManifest,
@@ -2120,104 +2514,100 @@ export async function publishCandidate(
   readinessDirectory: string,
   priorJournal?: string,
 ): Promise<void> {
-  const { candidate, hash, directory } = await loadWorkflowCandidate(path);
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.env.GITHUB_JOB, "publish");
+  assert.equal(basename(journalPath), "journal.json", "Expected fixed publication journal name");
+  const loaded = await loadWorkflowCandidate(path);
+  const { candidate, hash, directory } = loaded;
   assert.equal(
     confirmation,
     `publish ${candidate.tag} ${candidate.sourceCommit} ${candidate.scope}`,
   );
   await privilegedCheckout(candidate);
-  const history = await publicationHistory(candidate, githubRequest(process.env.GITHUB_TOKEN));
-  if (priorJournal && Object.keys(object(await readJson(priorJournal))).length === 0)
-    priorJournal = undefined;
-  if (priorJournal)
-    await restorePublicationJournal(
-      candidate,
-      hash,
-      priorJournal,
-      journalPath,
-      history,
-      githubRequest(process.env.GITHUB_TOKEN),
-    );
-  await checked(
-    process.execPath,
-    [
-      "scripts/verify-release-gates.ts",
-      "verify",
-      "--candidate",
-      path,
-      "--proofs",
-      proofsPath,
-      "--readiness",
-      readinessDirectory,
-      "--phase",
-      "readiness",
-    ],
-    repository,
-    childEnvironment({ GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
-    120000,
-  );
-  const token = process.env.NPM_TOKEN;
-  const { proofs } = await readProofBundle(proofsPath);
-  assert.ok(token, "npm publication credential absent");
-  await npmIdentity(candidate, token);
-  const scratch = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-publish-"));
+  let scratch: string | undefined;
   try {
-    const auth = resolve(scratch, "empty-auth");
-    await writeFile(auth, "", { flag: "wx", mode: 0o600 });
-    const pnpm = await pnpmExecutable();
-    const authEnv = publicationEnvironment(token, auth);
-    for (const key of [
-      "GITHUB_ACTIONS",
-      "GITHUB_REPOSITORY",
-      "GITHUB_REPOSITORY_ID",
-      "GITHUB_REPOSITORY_OWNER_ID",
-      "GITHUB_EVENT_NAME",
-      "GITHUB_REF",
-      "GITHUB_SHA",
-      "GITHUB_WORKFLOW_REF",
-      "GITHUB_RUN_ID",
-      "GITHUB_RUN_ATTEMPT",
-      "GITHUB_SERVER_URL",
-      "GITHUB_WORKFLOW_SHA",
-      "RUNNER_ENVIRONMENT",
-      "ACTIONS_ID_TOKEN_REQUEST_URL",
-      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-    ])
-      if (process.env[key]) authEnv[key] = process.env[key];
-    await publishPackages(candidate, hash, directory, journalPath, async (pkg) => {
-      assert.ok(
-        !history || priorJournal,
-        "An earlier publisher started: lost journal permits registry reconciliation only, never another upload",
-      );
-      await verifyCurrentReadinessSet(
-        candidate,
-        hash,
-        proofs,
-        { directory: readinessDirectory, phase: "readiness" },
-        githubRequest(process.env.GITHUB_TOKEN),
-      );
-      return execute(
-        pnpm,
-        [
-          "--ignore-workspace",
-          "--npmrc-auth-file",
-          auth,
-          "publish",
-          resolve(directory, pkg.tarball),
-          "--ignore-scripts",
-          "--access",
-          "public",
-          "--provenance",
-          "--publish-wait-timeout",
-          "600000",
-          "--no-git-checks",
-          "--json",
-        ],
-        scratch,
-        authEnv,
-        660000,
-      );
+    const journalSha256 = await publishPackages(loaded, {
+      journalPath,
+      priorJournal,
+      readinessDirectory,
+      github: () => githubRequest(process.env.GITHUB_TOKEN),
+      prepare: async () => {
+        // The full verifier checks separate compatibility and advisory deadlines at setup.
+        // The launch fence retains the prior per-upload scope: current readiness and receipt ages.
+        await checked(
+          process.execPath,
+          [
+            "scripts/verify-release-gates.ts",
+            "verify",
+            "--candidate",
+            path,
+            "--proofs",
+            proofsPath,
+            "--readiness",
+            readinessDirectory,
+            "--phase",
+            "readiness",
+          ],
+          repository,
+          childEnvironment({ GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
+          120000,
+        );
+        const token = process.env.NPM_TOKEN;
+        const { proofs } = await readProofBundle(proofsPath);
+        assert.ok(token, "npm publication credential absent");
+        await npmIdentity(candidate, token);
+        const cwd = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-publish-"));
+        scratch = cwd;
+        const auth = resolve(cwd, "empty-auth");
+        await writeFile(auth, "", { flag: "wx", mode: 0o600 });
+        const pnpm = await pnpmExecutable();
+        const authEnv = publicationEnvironment(token, auth);
+        for (const key of [
+          "GITHUB_ACTIONS",
+          "GITHUB_REPOSITORY",
+          "GITHUB_REPOSITORY_ID",
+          "GITHUB_REPOSITORY_OWNER_ID",
+          "GITHUB_EVENT_NAME",
+          "GITHUB_REF",
+          "GITHUB_SHA",
+          "GITHUB_WORKFLOW_REF",
+          "GITHUB_RUN_ID",
+          "GITHUB_RUN_ATTEMPT",
+          "GITHUB_SERVER_URL",
+          "GITHUB_WORKFLOW_SHA",
+          "RUNNER_ENVIRONMENT",
+          "ACTIONS_ID_TOKEN_REQUEST_URL",
+          "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        ])
+          if (process.env[key]) authEnv[key] = process.env[key];
+        return {
+          proofs,
+          command: (pkg) => [
+            pnpm,
+            [
+              "--ignore-workspace",
+              "--npmrc-auth-file",
+              auth,
+              "publish",
+              resolve(directory, pkg.tarball),
+              "--ignore-scripts",
+              "--access",
+              "public",
+              "--provenance",
+              "--publish-wait-timeout",
+              "600000",
+              "--no-git-checks",
+              "--json",
+            ],
+            cwd,
+            authEnv,
+            660000,
+          ],
+        };
+      },
     });
+    assert.ok(scratch);
+    const auth = resolve(scratch, "empty-auth");
     const consumer = resolve(scratch, "registry-consumer");
     await mkdir(consumer);
     const verificationDependencies = object(
@@ -2252,7 +2642,6 @@ export async function publishCandidate(
       consumer,
       env,
     );
-    await verifyRegistryConsumer(consumer, candidate, directory);
     const audit = object(
       JSON.parse(
         await checked(
@@ -2264,8 +2653,10 @@ export async function publishCandidate(
       ),
     );
     const verified = verifyProvenance(audit, candidate);
-    for (const record of verified)
-      await verifyPublishingLineage(candidate, record, githubRequest(process.env.GITHUB_TOKEN));
+    await bindPublicationJournal(journalPath, loaded, journalSha256, verified);
+    const github = githubRequest(process.env.GITHUB_TOKEN);
+    for (const record of verified) await verifyPublishingLineage(candidate, record, github);
+    await verifyRegistryConsumer(consumer, candidate, directory);
     assert.ok(Array.isArray(audit.verified));
     const bundlesSha256 = await saveJson(resolve(dirname(journalPath), "verified-bundles.json"), {
       schemaVersion: 1,
@@ -2288,6 +2679,7 @@ export async function publishCandidate(
       checkedAt: new Date().toISOString(),
       verifiedPackages: verified,
       bundlesSha256,
+      journalSha256,
       publicationRunId: Number(process.env.GITHUB_RUN_ID),
       publicationRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
     });
@@ -2309,7 +2701,7 @@ export async function publishCandidate(
       files: await inventory(resolve(dirname(journalPath), "registry-evidence")),
     });
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
 }
 export interface EvidenceRecovery {
@@ -2544,6 +2936,7 @@ export async function installCandidate(
   selection: string[] = packageOrder.map((p) => `fortipi-${p}`),
   verificationTools = false,
   context?: CandidateReadContext,
+  assertFresh?: () => void,
 ): Promise<{ consumer: string; cliBin: string; candidateSha256: string }> {
   const { candidate, hash, directory } = await loadCandidate(path, context);
   await mkdir(destination, { mode: 0o700 });
@@ -2652,6 +3045,9 @@ export async function installCandidate(
       consumer,
       childEnvironment(),
       600000,
+      false,
+      undefined,
+      assertFresh,
     );
     assert.equal(failed, false, "Candidate registry boundary rejected install request");
     const review = object(await readJson(resolve(directory, "supply-chain/inventory.json")));
@@ -2735,13 +3131,15 @@ export async function installCandidate(
     );
   }
 }
-/** Import authenticated image inputs without rebuilding or relabeling their runtime. */
+/** Image-only command: keep GitHub read authority out of local image verification subprocesses. */
 export async function prepareImage(descriptorPath: string, downloaded: string): Promise<void> {
+  const token = process.env.GITHUB_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  const request = githubRequest(token);
   const d = object(await readJson(descriptorPath));
   const source = string(d.sourceCommit);
   assert.match(source, commitPattern);
   const metadataHash = digest(d.metadataSha256);
-  const request = githubRequest(process.env.GITHUB_TOKEN);
   const base = `/repos/${REPOSITORY}`;
   const runId = integer(d.runId);
   const attempt = integer(d.runAttempt);
@@ -3076,9 +3474,7 @@ if (import.meta.main) {
                     ? "CANDIDATE_REFERENCE"
                     : undefined;
       assert.ok(variable);
-      const value = JSON.parse(string(process.env[variable], 60000));
-      if (args.kind === "targets") assert.ok(Array.isArray(value));
-      else object(value);
+      const value = parseJsonText(process.env[variable], 60_000);
       const scan = (item: unknown) => {
         if (Array.isArray(item)) item.forEach(scan);
         else if (item && typeof item === "object")
@@ -3093,17 +3489,20 @@ if (import.meta.main) {
           }
       };
       scan(value);
-      if (args.kind === "target") {
-        const module: typeof import("./target-descriptor.ts") = await import(
-          "./target-descriptor.ts"
-        );
-        module.assertTarget(value);
-      }
       if (args.kind === "targets") {
+        assert.ok(Array.isArray(value));
         const module: typeof import("./target-descriptor.ts") = await import(
           "./target-descriptor.ts"
         );
         for (const descriptor of value) module.assertTarget(object(descriptor).target);
+      } else {
+        const descriptor = object(value);
+        if (args.kind === "target") {
+          const module: typeof import("./target-descriptor.ts") = await import(
+            "./target-descriptor.ts"
+          );
+          module.assertTarget(descriptor);
+        }
       }
       await saveJson(string(args.out), value);
     } else if (operation === "outputs") {

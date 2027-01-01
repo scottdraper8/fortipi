@@ -21,6 +21,10 @@ import { parseAllDocuments } from "yaml";
 import { archive } from "../tools/unstale/review-supply-chain.ts";
 import { type DependencyPatch, dependencyPatches } from "./dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
+import {
+  assertRegistryLinuxCliPlatformContext,
+  projectRegistryLinuxSelection,
+} from "./registry-linux-projection.ts";
 
 /** Source data, not authorization to read an unverified candidate archive. */
 export interface RuntimeFileRecord {
@@ -35,10 +39,12 @@ export interface RuntimeArchiveSource {
   version: string;
   integrity: string;
   archiveSha256: string;
+  /** Digest of the original archive member; transformed members are bound by the patch review. */
   manifestSha256: string;
   externalNative: boolean;
   platform: { os: readonly string[]; cpu: readonly string[]; libc: readonly string[] } | null;
   nativeFiles: readonly string[];
+  /** Effective source manifest after any reviewed patch. */
   manifest: Readonly<Record<string, unknown>> | null;
   files: readonly RuntimeFileRecord[];
   sourceAliases: readonly { archivePath: string; path: string }[];
@@ -271,6 +277,214 @@ async function reviewedFiles(raw: Buffer): Promise<{
   return { records: records.sort((a, b) => a.path.localeCompare(b.path, "en")), bytes, aliases };
 }
 
+function reviewedManifest(
+  manifestBytes: Buffer | undefined,
+  fact: Pick<RuntimeArchiveSource, "name" | "version" | "manifestSha256">,
+) {
+  assert.ok(manifestBytes);
+  assert.equal(hash(manifestBytes), fact.manifestSha256);
+  const manifest = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
+  assert.equal(manifest.name, fact.name);
+  assert.equal(manifest.version, fact.version);
+  return manifest;
+}
+
+function nativeFilePaths(files: readonly RuntimeFileRecord[]) {
+  return files
+    .filter(({ path }) => /\.(?:node(?:\.wasm)?|dylib|dll|so(?:\.\d+)*|exe)$/i.test(path))
+    .map(({ path }) => path);
+}
+
+// Callers must authenticate the closure and check the full context before parsing.
+async function readReviewedPlatformArchive(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  const context = closure.contexts.find(({ key }) => key === contextKey);
+  assert.ok(context, "Unknown reviewed runtime platform context");
+  const source = closure.archives.find(({ id }) => id === context.archiveId);
+  assert.ok(
+    source?.platform && source.externalNative && !source.patch,
+    "Expected an unpatched reviewed platform archive",
+  );
+  assert.ok(
+    bytes.byteLength > 0 && bytes.byteLength <= 128 * 1024 * 1024,
+    "Invalid reviewed platform archive length",
+  );
+  const raw = Buffer.from(bytes);
+  assert.equal(hash(raw), source.archiveSha256, "Reviewed platform archive SHA-256 changed");
+  assert.equal(
+    `sha512-${createHash("sha512").update(raw).digest("base64")}`,
+    source.integrity,
+    "Reviewed platform archive SRI changed",
+  );
+  const { records, bytes: files, aliases } = await reviewedFiles(raw);
+  const manifestBytes = files.get("package.json");
+  assert.ok(
+    manifestBytes && manifestBytes.length <= 1024 * 1024,
+    "Invalid platform manifest length",
+  );
+  const manifest = reviewedManifest(manifestBytes, source);
+  for (const axis of ["os", "cpu", "libc"] as const) {
+    const declared = Object.hasOwn(manifest, axis) ? manifest[axis] : [];
+    assert.ok(Array.isArray(declared) && declared.every((item) => typeof item === "string"));
+    assert.deepEqual(
+      [...declared].sort(),
+      [...source.platform[axis]].sort(),
+      "Reviewed platform selectors changed",
+    );
+  }
+  return {
+    identity: {
+      sourceCommit: closure.sourceCommit,
+      lockSha256: closure.inputs.lockSha256,
+      reviewSha256: closure.inputs.reviewSha256,
+      sourceName,
+      context: contextKey,
+      archiveId: source.id,
+      archiveSha256: source.archiveSha256,
+      manifestSha256: source.manifestSha256,
+      platform: source.platform,
+    },
+    integrity: source.integrity,
+    manifest,
+    records,
+    aliases,
+  };
+}
+
+/** A selected glibc archive inventory, not installed bytes or host admission. */
+export async function readRegistryLinuxSharpMembers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  assertTrustedRuntimeClosure(closure);
+  const selection = projectRegistryLinuxSelection(closure, sourceName);
+  assert.ok(
+    selection.sharp.some(
+      ({ binding, libvips }) => contextKey === binding || contextKey === libvips,
+    ),
+    "Expected a retained Linux Sharp archive context",
+  );
+  const { identity, records } = await readReviewedPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  const nativeFiles = nativeFilePaths(records);
+  assert.ok(nativeFiles.length > 0, "Reviewed platform archive has no native members");
+  const inventory = { ...identity, files: records, nativeFiles };
+  freeze(inventory);
+  return inventory;
+}
+
+function platformPeerRecord(value: unknown): Record<string, unknown> {
+  assert.ok(
+    value && typeof value === "object" && !Array.isArray(value),
+    "Invalid platform peer map",
+  );
+  return value as Record<string, unknown>;
+}
+
+function platformPeerDeclarations(
+  manifest: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, Readonly<{ range: string; optional: boolean }>>> {
+  function rows(field: "peerDependencies" | "peerDependenciesMeta") {
+    if (!Object.hasOwn(manifest, field)) return [];
+    const entries = Object.entries(platformPeerRecord(manifest[field]));
+    assert.ok(entries.length <= 512, "Platform peer map bound exceeded");
+    return entries;
+  }
+  const peers = new Map<string, { range: string; optional: boolean }>();
+  for (const [name, range] of rows("peerDependencies")) {
+    assert.ok(
+      name.length <= 214 &&
+        /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name) &&
+        typeof range === "string" &&
+        range.length <= 4096 &&
+        range.trim().length > 0,
+      "Invalid platform peer declaration",
+    );
+    peers.set(name, { range, optional: false });
+  }
+  for (const [name, value] of rows("peerDependenciesMeta")) {
+    const peer = peers.get(name);
+    assert.ok(peer, "Platform peer metadata lacks a declaration");
+    const meta = platformPeerRecord(value);
+    if (!Object.hasOwn(meta, "optional")) continue;
+    assert.equal(typeof meta.optional, "boolean", "Invalid platform peer optionality");
+    peer.optional = meta.optional === true;
+  }
+  return Object.fromEntries(peers);
+}
+
+async function readReviewedLinuxCliPlatformArchive(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  assertTrustedRuntimeClosure(closure);
+  assertRegistryLinuxCliPlatformContext(closure, sourceName, contextKey);
+  const { identity, integrity, manifest, records, aliases } = await readReviewedPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  return {
+    facts: { ...identity, peerDependencies: platformPeerDeclarations(manifest) } as const,
+    integrity,
+    records,
+    aliases,
+  };
+}
+
+/** Verified declared ranges and optionality, not resolved peers. Missing bytes are rejected. */
+export async function readRegistryLinuxCliPlatformPeers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  const { facts } = await readReviewedLinuxCliPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  freeze(facts);
+  return facts;
+}
+
+/** Alias-free original archive file records and declared peers, not installed bytes or modes. */
+export async function readRegistryLinuxCliPlatformMembers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  const { facts, integrity, records, aliases } = await readReviewedLinuxCliPlatformArchive(
+    closure,
+    sourceName,
+    contextKey,
+    bytes,
+  );
+  const [alias] = aliases;
+  if (alias)
+    assert.fail(`Duplicate normalized registry CLI platform archive member: ${alias.path}`);
+  const platform: Readonly<typeof facts.platform> = structuredClone(facts.platform);
+  const files: readonly Readonly<RuntimeFileRecord>[] = records;
+  const inventory = { ...facts, integrity, platform, files } as const;
+  freeze(inventory);
+  return inventory;
+}
+
 async function applyReviewedPatch(
   patch: DependencyPatch,
   root: string,
@@ -407,8 +621,14 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     assert.equal(fact.integrity, locked.resolution.integrity);
     if (policyNative.has(id))
       assert.equal(fact.license, policyNative.get(id), `Native policy license differs: ${id}`);
+    const patch = patches[id] ?? null;
     const externalNative = Boolean(locked.os || locked.cpu || locked.libc);
     if (externalNative) {
+      assert.equal(
+        patch,
+        null,
+        `Cannot apply a source patch to a deferred platform archive: ${id}`,
+      );
       archives.push({
         id,
         name: fact.name,
@@ -432,17 +652,17 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     const files = await reviewedFiles(raw).catch((cause: unknown) => {
       throw new Error(`Runtime source archive rejected: ${id}`, { cause });
     });
-    const manifestBytes = files.bytes.get("package.json");
-    assert.ok(manifestBytes);
-    assert.equal(hash(manifestBytes), fact.manifestSha256);
-    const manifest = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
-    assert.equal(manifest.name, fact.name);
-    assert.equal(manifest.version, fact.version);
-    const patch = patches[id] ?? null;
-    if (patch) await applyReviewedPatch(patch, root, files);
-    const nativeFiles = files.records
-      .filter((file) => /\.(?:node(?:\.wasm)?|dylib|dll|so(?:\.\d+)*|exe)$/i.test(file.path))
-      .map((file) => file.path);
+    let manifest = reviewedManifest(files.bytes.get("package.json"), fact);
+    if (patch) {
+      await applyReviewedPatch(patch, root, files);
+      const manifestPatch = patch.files["package.json"];
+      if (manifestPatch)
+        manifest = reviewedManifest(files.bytes.get("package.json"), {
+          ...fact,
+          manifestSha256: manifestPatch.patchedSha256,
+        });
+    }
+    const nativeFiles = nativeFilePaths(files.records);
     archives.push({
       id,
       name: fact.name,
@@ -546,6 +766,35 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
   return closure;
 }
 
+async function producerEnvironment(control: string) {
+  const auth = resolve(control, "empty-auth");
+  const global = resolve(control, "empty-global");
+  await writeFile(auth, "", { flag: "wx", mode: 0o600 });
+  await writeFile(global, "", { flag: "wx", mode: 0o600 });
+  const home = resolve(control, "home");
+  const temp = resolve(control, "tmp");
+  await mkdir(home, { mode: 0o700 });
+  await mkdir(temp, { mode: 0o700 });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    LANG: "C.UTF-8",
+    NPM_CONFIG_USERCONFIG: auth,
+    NPM_CONFIG_GLOBALCONFIG: global,
+    HOME: home,
+    TMPDIR: temp,
+    XDG_CONFIG_HOME: resolve(home, "config"),
+    XDG_CACHE_HOME: resolve(home, "cache"),
+    XDG_DATA_HOME: resolve(home, "data"),
+    XDG_STATE_HOME: resolve(home, "state"),
+    XDG_RUNTIME_DIR: temp,
+    ...(process.platform === "win32"
+      ? { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp }
+      : {}),
+    ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+  };
+  return { auth, env };
+}
+
 /** Supported producer reification; it never changes vendor metadata or source policy. */
 export async function createRuntimeLayout(
   closure: RuntimeClosure,
@@ -561,17 +810,7 @@ export async function createRuntimeLayout(
   await mkdir(destination, { mode: 0o700 }); // Exclusive, including for proof runs.
   const control = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-producer-config-"));
   try {
-    const auth = resolve(control, "empty-auth");
-    const global = resolve(control, "empty-global");
-    await writeFile(auth, "", { flag: "wx", mode: 0o600 });
-    await writeFile(global, "", { flag: "wx", mode: 0o600 });
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      LANG: "C.UTF-8",
-      NPM_CONFIG_USERCONFIG: auth,
-      NPM_CONFIG_GLOBALCONFIG: global,
-      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    };
+    const { auth, env } = await producerEnvironment(control);
     const pnpm = await pnpmExecutable();
     await verifyPnpmExecutable(pnpm, env);
     // Deployment's credential-free environment must use the same content store
@@ -671,7 +910,7 @@ async function inspectRuntimeLayout(
       }
     }
     const expected = new Map(records.map((record) => [record.path, record]));
-    for (const record of records) {
+    async function verifyFile(record: RuntimeFileRecord): Promise<void> {
       const actual = resolve(path, record.path);
       const info = await lstat(actual);
       assert.ok(
@@ -693,6 +932,14 @@ async function inspectRuntimeLayout(
         record.sha256,
         `Producer bytes differ: ${item.id}/${record.path}`,
       );
+    }
+    for (let index = 0; index < records.length; ) {
+      const window = records.slice(index, index + 4);
+      const large = window.findIndex((record) => record.size > 128 * 1024);
+      const batch = large === -1 ? window : window.slice(0, Math.max(1, large));
+      const results = await Promise.allSettled(batch.map(verifyFile));
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      index += batch.length;
     }
     async function extras(current: string, prefix = ""): Promise<void> {
       for (const name of await readdir(current)) {
@@ -799,7 +1046,10 @@ function packageAddress(path: string): { directory: string; name: string; local:
   sourcePath(local);
   return { directory: parts.slice(0, end).join("/"), name, local };
 }
-function packedMode(file: RuntimeFileRecord, manifest: Readonly<Record<string, unknown>>): number {
+export function packedMode(
+  file: RuntimeFileRecord,
+  manifest: Readonly<Record<string, unknown>>,
+): number {
   const bin = manifest.bin;
   const paths =
     typeof bin === "string" ? [bin] : bin && typeof bin === "object" ? Object.values(bin) : [];
@@ -807,6 +1057,20 @@ function packedMode(file: RuntimeFileRecord, manifest: Readonly<Record<string, u
     paths.some((path) => typeof path === "string" && posix.normalize(path) === file.path)
     ? 0o755
     : 0o644;
+}
+
+/** Source member recognition only; callers must bind owner, placement and exact bytes. */
+export function isReviewedRuntimeSdkMember(
+  archive: Pick<RuntimeArchiveSource, "id" | "archiveSha256">,
+  local: string,
+): boolean {
+  return (
+    archive.id === "@anthropic-ai/sdk@0.129.0" &&
+    archive.archiveSha256 === "dafba131471d2fe98faddbaed7fb8d590efa334dff881fdee6a0d8a6e1e2dfb2" &&
+    /^(?:src\/)?lib\/credentials\/(?:credential-chain|identity-token|oidc-federation|token-cache|types|user-oauth)\.(?:js|mjs|d\.ts|d\.mts|ts)(?:\.map)?$/.test(
+      local,
+    )
+  );
 }
 
 /**
@@ -883,17 +1147,7 @@ export async function createRuntimeBundle(
 
   const control = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-bundle-control-"));
   try {
-    const auth = resolve(control, "empty-auth");
-    const global = resolve(control, "empty-global");
-    await writeFile(auth, "", { flag: "wx", mode: 0o600 });
-    await writeFile(global, "", { flag: "wx", mode: 0o600 });
-    const env = {
-      PATH: process.env.PATH,
-      LANG: "C.UTF-8",
-      NPM_CONFIG_USERCONFIG: auth,
-      NPM_CONFIG_GLOBALCONFIG: global,
-      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    };
+    const { auth, env } = await producerEnvironment(control);
     const pnpm = await pnpmExecutable();
     await verifyPnpmExecutable(pnpm, env);
     const run = async (args: string[]) =>
@@ -902,6 +1156,7 @@ export async function createRuntimeBundle(
         [
           "--ignore-workspace",
           "--ignore-scripts",
+          "--offline",
           "--npmrc-auth-file",
           auth,
           "pack",
@@ -924,6 +1179,12 @@ export async function createRuntimeBundle(
     assert.equal(hash(freezeBytes), closure.inputs.embeddedFreezeSha256);
     const frozen = JSON.parse(freezeBytes.toString("utf8")) as { binarySha256: string };
     const seaPath = "worker-assets/linux/container/computerd";
+    const archiveMembers = new Map(
+      closure.archives.map((item) => [
+        item.id,
+        new Map(item.files.map((file) => [file.path, file])),
+      ]),
+    );
     const byName = new Map<string, RuntimeArchiveSource[]>();
     for (const key of owner.contexts) {
       const item = itemFor(key);
@@ -937,11 +1198,12 @@ export async function createRuntimeBundle(
       assert.ok(!expected.has(path), `Duplicate producer pack path: ${path}`);
       if (path.startsWith("node_modules/")) {
         const address = packageAddress(path);
-        const files = (byName.get(address.name) ?? []).flatMap((item) =>
-          item.files
-            .filter((file) => file.path === address.local)
-            .map((file) => ({ ...file, mode: packedMode(file, item.manifest!) })),
-        );
+        const files = (byName.get(address.name) ?? []).flatMap((item) => {
+          const members = archiveMembers.get(item.id);
+          assert.ok(members && item.manifest);
+          const file = members.get(address.local);
+          return file ? [{ ...file, mode: packedMode(file, item.manifest) }] : [];
+        });
         assert.ok(files.length, `Unknown producer packed source: ${path}`);
         expected.set(path, files);
       } else {
@@ -1064,6 +1326,7 @@ export async function createRuntimeBundle(
       control,
       manifests,
       records,
+      archiveMembers,
     );
     const files = records.sort((a, b) => a.path.localeCompare(b.path, "en"));
     const plan: RuntimePhysicalPlan = {
@@ -1100,6 +1363,7 @@ async function verifyPackedEdges(
   temporary: string,
   manifests: Map<string, Buffer>,
   files: RuntimeFileRecord[],
+  archiveMembers: ReadonlyMap<string, ReadonlyMap<string, RuntimeFileRecord>>,
 ): Promise<{ path: string; context: string }[]> {
   const root = resolve(temporary, "node-resolution");
   await mkdir(root);
@@ -1129,7 +1393,13 @@ async function verifyPackedEdges(
     const context = contexts.get(key)!;
     const item = itemFor(key);
     assert.ok(!item.externalNative);
-    assert.equal(hash(manifests.get(path)!), item.manifestSha256);
+    const manifest = manifests.get(path);
+    assert.ok(manifest, `Missing packed manifest: ${key}`);
+    assert.equal(
+      hash(manifest),
+      item.patch?.files["package.json"]?.patchedSha256 ?? item.manifestSha256,
+      `Packed manifest differs: ${key}`,
+    );
     addresses.set(path, key);
     for (const [name, reference] of Object.entries({
       ...context.dependencies,
@@ -1152,18 +1422,16 @@ async function verifyPackedEdges(
     await walk(context, actual);
   }
   assert.equal(addresses.size, manifests.size, "Unknown or unreachable packed dependency");
-  const recordMaps = new Map(
-    closure.archives.map((item) => [item.id, new Map(item.files.map((file) => [file.path, file]))]),
-  );
   for (const file of files) {
     const address = packageAddress(file.path);
     const context = addresses.get(address.directory);
     assert.ok(context);
-    const original = recordMaps.get(contexts.get(context)!.archiveId)!.get(address.local);
-    assert.ok(original);
+    const item = itemFor(context);
+    const original = archiveMembers.get(item.id)?.get(address.local);
+    assert.ok(original && item.manifest);
     assert.equal(file.size, original.size);
     assert.equal(file.sha256, original.sha256);
-    assert.equal(file.mode, packedMode(original, itemFor(context).manifest!));
+    assert.equal(file.mode, packedMode(original, item.manifest));
   }
   return [...addresses]
     .map(([path, context]) => ({ path, context }))

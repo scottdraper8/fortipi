@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, lstatSync, renameSync, type Stats } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -22,7 +22,11 @@ import {
   assertCompatibilityDetail,
   validateReleaseReport,
 } from "../tools/compatibility-watch/release.ts";
-import { readArtifactZip } from "./artifact-zip.ts";
+import {
+  type ArtifactZipReadOptions,
+  openArtifactZipSelection,
+  readArtifactZip,
+} from "./artifact-zip.ts";
 import { repository } from "./build-workspaces.ts";
 import { cloudflareAccessChecks, npmAccessChecks } from "./check-access.ts";
 import { nativeRunnerRange } from "./native-runner-support.ts";
@@ -258,12 +262,15 @@ export function string(value: unknown, maximum = 1024): string {
   );
   return value;
 }
-export function parseJsonObject(value: unknown): Record<string, unknown> {
+export function parseJsonText(value: unknown, maximum: number): unknown {
   assert.ok(
-    typeof value === "string" && value.length > 0 && value.length <= 1024,
-    "Invalid JSON object text",
+    typeof value === "string" && value.length > 0 && value.length <= maximum,
+    "Invalid JSON text",
   );
-  return object(JSON.parse(value));
+  return JSON.parse(value);
+}
+export function parseJsonObject(value: unknown): Record<string, unknown> {
+  return object(parseJsonText(value, 1024));
 }
 export function integer(value: unknown): number {
   assert.ok(Number.isSafeInteger(value) && Number(value) > 0, "Invalid positive identity");
@@ -314,6 +321,14 @@ export function freshness(time: string, hours: number, now = Date.now()): void {
     "Stale/future proof",
   );
 }
+export function isProtectedArtifactDirectory(stat: Stats): boolean {
+  return (
+    stat.isDirectory() &&
+    (stat.uid === 0 || stat.uid === process.getuid?.()) &&
+    ((stat.mode & 0o022) === 0 || (stat.uid === 0 && (stat.mode & 0o1000) !== 0))
+  );
+}
+
 async function regularStat(path: string): Promise<Stats> {
   let parent = dirname(resolve(path));
   while (true) {
@@ -326,7 +341,12 @@ async function regularStat(path: string): Promise<Stats> {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1, "Nonregular artifact");
   return stat;
 }
-async function openRegularFile(path: string, stat: Stats, maximum?: number) {
+async function openRegularFile(
+  path: string,
+  stat: Stats,
+  maximum?: number,
+  attest?: (current: Stats) => void,
+) {
   if (maximum !== undefined) {
     assert.ok(Number.isSafeInteger(maximum) && maximum >= 0);
     assert.ok(stat.size <= maximum, "Artifact byte bound");
@@ -342,6 +362,7 @@ async function openRegularFile(path: string, stat: Stats, maximum?: number) {
       "Artifact changed during open",
     );
     if (maximum !== undefined) assert.ok(current.size <= maximum, "Artifact byte bound");
+    attest?.(current);
     return handle;
   } catch (error) {
     await handle.close();
@@ -383,15 +404,49 @@ export async function regularBytes(path: string, maximum?: number): Promise<Buff
     await handle.close();
   }
 }
-async function regularSha256(path: string, maximum?: number): Promise<string> {
-  const handle = await openRegularFile(path, await regularStat(path), maximum);
+async function regularSha256(path: string, bound?: number | FileRecord): Promise<string> {
+  const expected = typeof bound === "number" ? undefined : bound;
+  const maximum = typeof bound === "number" ? bound : bound?.size;
+  const stat = await regularStat(path);
+  const attest =
+    expected &&
+    ((current: Stats) => {
+      assert.equal(current.mode & 0o222, 0, "Writable installed artifact");
+      assert.equal(
+        Boolean(current.mode & 0o111),
+        Boolean(expected.mode & 0o111),
+        "Installed artifact executable mode",
+      );
+      assert.equal(current.size, expected.size, "Installed artifact size");
+      assert.ok(
+        current.nlink === 1 &&
+          current.mode === stat.mode &&
+          current.mtimeMs === stat.mtimeMs &&
+          current.ctimeMs === stat.ctimeMs,
+        "Installed artifact changed during verification",
+      );
+    });
+  attest?.(stat);
+  const handle = await openRegularFile(path, stat, maximum, attest);
   try {
     const hash = createHash("sha256");
-    for await (const chunk of regularChunks(handle, maximum)) hash.update(chunk);
+    let size = 0;
+    for await (const chunk of regularChunks(handle, maximum)) {
+      hash.update(chunk);
+      size += chunk.length;
+    }
+    if (attest) {
+      assert.equal(size, maximum, "Installed artifact byte count");
+      await handle.stat().then(attest);
+    }
     return hash.digest("hex");
   } finally {
     await handle.close();
   }
+}
+
+export async function verifyReadonlyRegularFile(path: string, file: FileRecord): Promise<void> {
+  assert.equal(await regularSha256(path, file), file.sha256, "Installed artifact digest");
 }
 export async function readJson(path: string): Promise<unknown> {
   return JSON.parse((await regularBytes(path)).toString("utf8"));
@@ -414,6 +469,38 @@ export async function saveJson(path: string, value: unknown, exclusive = true): 
       await rm(target, { force: true });
     }
   }
+  await syncJsonParent(path);
+  return sha256(data);
+}
+
+export async function reserveReadinessContext(directory: string, out: string) {
+  const root = resolve(directory);
+  const path = resolve(root, "readiness-context.json");
+  assert.equal(resolve(out), path, "Readiness context must be readiness-context.json in its root");
+  await mkdir(root, { mode: 0o700 });
+  return async (value: unknown, assertFresh: () => void): Promise<void> => {
+    const staged = `${path}.${randomUUID()}.tmp`;
+    const handle = await open(staged, "wx", 0o600);
+    try {
+      try {
+        await handle.writeFile(`${canonicalJson(value)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      // The reserved private root excludes competing job writers between the check and rename.
+      assert.ok(!lstatSync(path, { throwIfNoEntry: false }), "Readiness context exists");
+      assertFresh();
+      renameSync(staged, path);
+    } catch (error) {
+      await rm(staged, { force: true });
+      throw error;
+    }
+    await syncJsonParent(path);
+  };
+}
+
+async function syncJsonParent(path: string): Promise<void> {
   if (process.platform !== "win32") {
     const parent = await open(dirname(path), "r");
     try {
@@ -422,7 +509,6 @@ export async function saveJson(path: string, value: unknown, exclusive = true): 
       await parent.close();
     }
   }
-  return sha256(data);
 }
 export async function inventory(
   root: string,
@@ -767,6 +853,7 @@ export type BoundedGitHubRequest = GitHubRequest & {
   verifyArtifactMembers(
     artifact: ArtifactReference,
     bounds: Readonly<Record<string, number>>,
+    options?: ArtifactZipReadOptions,
   ): Promise<{ names: readonly string[]; members: Readonly<Record<string, Buffer>> }>;
 };
 export async function remoteHash(
@@ -818,11 +905,19 @@ export async function remoteHash(
   }
   return hash.digest("hex");
 }
+type DirectoryArtifactTransport = {
+  openArtifactSelection?(
+    artifact: ArtifactReference,
+    maximumArchiveBytes: number,
+    policy: Parameters<typeof openArtifactZipSelection>[1],
+  ): Promise<Awaited<ReturnType<typeof openArtifactZipSelection>> & { close(): Promise<void> }>;
+};
+
 /** Fixed API origin; bounded responses and errors never include bodies or authorization material. */
 export function githubRequest(
   token: string | undefined,
   transport: typeof fetch = fetch,
-): BoundedGitHubRequest {
+): BoundedGitHubRequest & DirectoryArtifactTransport {
   let count = 0;
   const permitted = () =>
     assert.notEqual(
@@ -830,7 +925,7 @@ export function githubRequest(
       "true",
       "GitHub requests are forbidden in this credential stage",
     );
-  const request: BoundedGitHubRequest = Object.assign(
+  const request = Object.assign(
     async (path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: unknown) => {
       permitted();
       assert.ok(
@@ -855,9 +950,59 @@ export function githubRequest(
       return JSON.parse(data);
     },
     {
+      async openArtifactSelection(
+        artifact: ArtifactReference,
+        maximumArchiveBytes: number,
+        policy: Parameters<typeof openArtifactZipSelection>[1],
+      ) {
+        permitted();
+        const artifactId = integer(artifact.artifactId);
+        const expectedDigest = artifact.artifactDigest;
+        assert.match(expectedDigest, /^sha256:[a-f0-9]{64}$/);
+        assert.ok(Number.isSafeInteger(maximumArchiveBytes) && maximumArchiveBytes > 0);
+        const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const scratch = await realpath(tmpdir());
+        for (let parent = scratch; ; parent = dirname(parent)) {
+          assert.ok(
+            isProtectedArtifactDirectory(await lstat(parent)),
+            "Unsafe directory artifact scratch",
+          );
+          if (dirname(parent) === parent) break;
+        }
+        const directory = await mkdtemp(resolve(scratch, "fortipi-artifact-"));
+        try {
+          const path = resolve(directory, "artifact.zip");
+          assert.equal(
+            `sha256:${await remoteHash(`https://api.github.com/repos/${REPOSITORY}/actions/artifacts/${artifactId}/zip`, headers, transport, path, maximumArchiveBytes)}`,
+            expectedDigest,
+            "GitHub archive digest mismatch",
+          );
+          const members = await openArtifactZipSelection(path, policy);
+          let closed = false;
+          return {
+            has(name: string) {
+              assert.ok(!closed, "Directory artifact is closed");
+              return members.has(name);
+            },
+            read(name: string) {
+              assert.ok(!closed, "Directory artifact is closed");
+              return members.read(name);
+            },
+            async close() {
+              closed = true;
+              await rm(directory, { recursive: true, force: true });
+            },
+          };
+        } catch (error) {
+          await rm(directory, { recursive: true, force: true });
+          throw error;
+        }
+      },
       verifyArtifactMembers: async (
         artifact: ArtifactReference,
         bounds: Readonly<Record<string, number>>,
+        options?: ArtifactZipReadOptions,
       ) => {
         permitted();
         const artifactId = integer(artifact.artifactId);
@@ -888,7 +1033,7 @@ export function githubRequest(
           const members: Record<string, Buffer> = Object.create(null);
           let names: string[] | undefined;
           for (const [name, descriptor] of entries) {
-            const selected = await readArtifactZip(path, name);
+            const selected = await readArtifactZip(path, name, options);
             assert.deepEqual([...selected.names].sort(), entries.map(([key]) => key).sort());
             if (names) assert.deepEqual(selected.names, names);
             names = selected.names;
@@ -991,7 +1136,7 @@ async function verifyProducerAuthority(
   now: number,
   expectedMetadataSha256: string | undefined,
   requireFreshness: boolean,
-): Promise<void> {
+): Promise<{ expiresAt: number; freshThrough: number }> {
   assertProducer(producer);
   const rule = policy[kind];
   assert.equal(producer.workflowPath, `.github/workflows/${rule.workflow}`);
@@ -1013,6 +1158,7 @@ async function verifyProducerAuthority(
   const attempt = object(
     await request(`${base}/actions/runs/${producer.runId}/attempts/${producer.runAttempt}`),
   );
+  let freshThrough = Infinity;
   for (const value of [run, attempt]) {
     assert.equal(value.id, producer.runId);
     assert.equal(value.run_attempt, producer.runAttempt, "Superseded attempt");
@@ -1025,7 +1171,11 @@ async function verifyProducerAuthority(
     assert.equal(value.status, "completed");
     assert.equal(value.conclusion, "success");
     assert.equal(string(value.path).split("@")[0], producer.workflowPath);
-    if (requireFreshness) freshness(string(value.updated_at), rule.hours, now);
+    if (requireFreshness) {
+      const updatedAt = string(value.updated_at);
+      freshness(updatedAt, rule.hours, now);
+      freshThrough = Math.min(freshThrough, Date.parse(updatedAt) + rule.hours * 3600_000);
+    }
   }
   const content = object(
     await request(`${base}/contents/${producer.workflowPath}?ref=${candidate.sourceCommit}`),
@@ -1070,7 +1220,8 @@ async function verifyProducerAuthority(
   const end = Date.parse(string(attempt.updated_at));
   const created = Date.parse(string(saved.created_at));
   assert.ok(created >= start && created <= end, "Artifact outside verified attempt window");
-  assert.ok(Date.parse(string(saved.expires_at)) > now, "Expired artifact");
+  const expiresAt = Date.parse(string(saved.expires_at));
+  assert.ok(expiresAt > now, "Expired artifact");
   assert.ok(
     jobs.some(
       (job) =>
@@ -1100,6 +1251,7 @@ async function verifyProducerAuthority(
       "Receipt bytes differ from actual producer archive",
     );
   }
+  return { expiresAt, freshThrough };
 }
 
 export async function verifyProducer(
@@ -1110,8 +1262,8 @@ export async function verifyProducer(
   request: GitHubRequest,
   now = Date.now(),
   expectedMetadataSha256?: string,
-): Promise<void> {
-  return verifyProducerAuthority(
+): Promise<number> {
+  const { expiresAt } = await verifyProducerAuthority(
     candidate,
     kind,
     producer,
@@ -1119,6 +1271,26 @@ export async function verifyProducer(
     request,
     now,
     expectedMetadataSha256,
+    true,
+  );
+  return expiresAt;
+}
+
+/** Original candidate authority including the earliest verified producer freshness boundary. */
+export async function verifyCandidateProducerTimes(
+  candidate: CandidateManifest,
+  artifact: ArtifactReference,
+  request: GitHubRequest,
+  now: number,
+) {
+  return verifyProducerAuthority(
+    candidate,
+    "candidate",
+    candidate.producer,
+    artifact,
+    request,
+    now,
+    undefined,
     true,
   );
 }
@@ -1129,7 +1301,7 @@ export async function verifyHistoricalCandidateProducer(
   request: GitHubRequest,
   now = Date.now(),
 ): Promise<void> {
-  return verifyProducerAuthority(
+  await verifyProducerAuthority(
     candidate,
     "candidate",
     candidate.producer,
@@ -1166,6 +1338,156 @@ export function assertAccessResult(
   freshness(string(result.checkedAt), 24, now);
   if (cf) digest(result.accountBindingSha256);
   else assert.equal(result.scope, scope, "npm scope differs from candidate");
+}
+/** Decodes only an already-authenticated member's payload; does not establish producer or target authority. */
+export function decodePaidCloudflareAccessPayload(
+  bytes: Uint8Array,
+  now?: number,
+): { slot: "paid-validation"; accountBindingSha256: string; checkedAt: string } {
+  assert.ok(bytes.byteLength <= 8192, "Paid Cloudflare access payload exceeds byte limit");
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const result = object(JSON.parse(text));
+  closed(result, ["schemaVersion", "kind", "slot", "checkedAt", "checks", "accountBindingSha256"]);
+  assert.ok(
+    result.schemaVersion === 2 && result.kind === "cloudflare" && result.slot === "paid-validation",
+    "Invalid paid Cloudflare access version, kind or slot",
+  );
+  const { checks, accountBindingSha256 } = result;
+  assert.ok(
+    Array.isArray(checks) &&
+      checks.length === cloudflareAccessChecks.length &&
+      cloudflareAccessChecks.every((check, index) => checks[index] === check),
+    "Invalid paid Cloudflare access checks",
+  );
+  assert.ok(
+    typeof accountBindingSha256 === "string" &&
+      accountBindingSha256.length === 64 &&
+      hashPattern.test(accountBindingSha256),
+    "Invalid paid Cloudflare access account binding",
+  );
+  const checkedAt = string(result.checkedAt, 24);
+  const instant = new Date(checkedAt);
+  assert.ok(
+    Number.isFinite(instant.getTime()) && instant.toISOString() === checkedAt,
+    "Invalid paid Cloudflare access timestamp",
+  );
+  freshness(checkedAt, 24, now);
+  assert.ok(text === `${canonicalJson(result)}\n`, "Noncanonical paid Cloudflare access payload");
+  return { slot: result.slot, accountBindingSha256, checkedAt };
+}
+function paidArchiveInput(value: unknown, keys: readonly string[]): Record<string, unknown> {
+  const row = object(value);
+  assert.ok([Object.prototype, null].includes(Object.getPrototypeOf(row)));
+  const descriptors = Object.getOwnPropertyDescriptors(row);
+  assert.equal(Reflect.ownKeys(descriptors).length, keys.length, "Unexpected paid archive fields");
+  return Object.fromEntries(
+    keys.map((key) => {
+      const field = Object.hasOwn(descriptors, key) ? descriptors[key] : undefined;
+      assert.ok(field?.enumerable && "value" in field, `Invalid paid archive field: ${key}`);
+      return [key, field.value];
+    }),
+  );
+}
+
+/** Checks archived bytes and bindings only. The caller must separately authenticate the candidate and original producer/job. */
+export async function readPaidCloudflareAccessArchive(
+  candidate: { candidateSha256: string; sourceCommit: string; scope: string },
+  reference: ArtifactReference,
+  expectedGateSha256: string,
+  request: BoundedGitHubRequest,
+  now?: number,
+): Promise<ReturnType<typeof decodePaidCloudflareAccessPayload> & { producer: Producer }> {
+  const identity = paidArchiveInput(candidate, ["candidateSha256", "sourceCommit", "scope"]);
+  const candidateSha256 = digest(identity.candidateSha256);
+  const sourceCommit = string(identity.sourceCommit, 40);
+  assert.match(sourceCommit, commitPattern);
+  const scope = string(identity.scope);
+  assert.match(scope, /^[a-z0-9][a-z0-9._-]*$/);
+  const ref = paidArchiveInput(reference, [
+    "runId",
+    "runAttempt",
+    "artifactId",
+    "artifactName",
+    "artifactDigest",
+    "candidateSha256",
+  ]);
+  const runId = integer(ref.runId);
+  const runAttempt = integer(ref.runAttempt);
+  const artifactId = integer(ref.artifactId);
+  const artifactDigest = string(ref.artifactDigest, 71);
+  assert.match(artifactDigest, /^sha256:[a-f0-9]{64}$/);
+  const artifactName = string(ref.artifactName);
+  const kind = "paid-cloudflare-access";
+  assert.equal(
+    artifactName,
+    `${kind}-${sourceCommit}-${scope}-${runId}-${runAttempt}`,
+    "Paid access artifact name differs",
+  );
+  assert.equal(ref.candidateSha256, candidateSha256, "Paid access reference candidate differs");
+  const gateSha256 = digest(expectedGateSha256);
+
+  const { members } = await request.verifyArtifactMembers(
+    { runId, runAttempt, artifactId, artifactDigest, artifactName, candidateSha256 },
+    { "gate.json": 8192, "cloudflare.json": 8192 },
+    { rejectDirectories: true },
+  );
+  const gateBytes = members["gate.json"];
+  assert.ok(gateBytes && sha256(gateBytes) === gateSha256, "Paid access gate digest differs");
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(gateBytes);
+  const gate = object(JSON.parse(text));
+  closed(gate, [
+    "schemaVersion",
+    "kind",
+    "candidateSha256",
+    "sourceCommit",
+    "scope",
+    "producer",
+    "checkedAt",
+    "claims",
+    "platforms",
+    "deployments",
+    "files",
+  ]);
+  assert.equal(gate.schemaVersion, 1, "Invalid paid access gate version");
+  assert.equal(gate.kind, kind, "Invalid paid access gate kind");
+  assert.equal(gate.candidateSha256, candidateSha256, "Paid access gate candidate differs");
+  assert.equal(gate.sourceCommit, sourceCommit, "Paid access gate source differs");
+  assert.equal(gate.scope, scope, "Paid access gate scope differs");
+  const producer = gate.producer;
+  assertProducer(producer);
+  assert.equal(
+    producer.workflowPath,
+    ".github/workflows/access-paid-preflight.yml",
+    "Paid access workflow path differs",
+  );
+  assert.equal(producer.runId, runId, "Paid access producer run differs");
+  assert.equal(producer.runAttempt, runAttempt, "Paid access producer attempt differs");
+  assert.deepEqual(gate.platforms, [], "Unexpected paid access platforms");
+  assert.deepEqual(gate.deployments, [], "Unexpected paid access deployments");
+  assert.ok(
+    Array.isArray(gate.claims) && gate.claims.length === 1,
+    "Expected one paid access claim",
+  );
+  assert.ok(
+    Array.isArray(gate.files) && gate.files.length === 1,
+    "Expected one paid access inventory row",
+  );
+  records(gate.files);
+  const file = gate.files[0];
+  assert.ok(file && file.path === "cloudflare.json", "Unexpected paid access inventory path");
+  assert.deepEqual(
+    gate.claims[0],
+    { id: "cloudflare-read-access", outcome: "pass", result: file },
+    "Invalid paid access claim or inventory binding",
+  );
+  assert.ok(text === `${canonicalJson(gate)}\n`, "Noncanonical paid access gate");
+
+  const payload = members["cloudflare.json"];
+  assert.ok(payload && payload.length === file.size, "Paid access payload size differs");
+  assert.equal(sha256(payload), file.sha256, "Paid access payload digest differs");
+  const access = decodePaidCloudflareAccessPayload(payload, now);
+  assert.equal(gate.checkedAt, access.checkedAt, "Paid access receipt differs from original time");
+  return { ...access, producer };
 }
 /** Payload validation only. Callers must authenticate the original producer/archive first. */
 export async function readAccessGate(
@@ -1556,6 +1878,98 @@ export function cliArgs(args = process.argv.slice(3)): Record<string, string> {
   }
   return result;
 }
+const isAccessProof = ({ receipt }: ProofInput) =>
+  receipt.kind === "access" || receipt.kind === "cloudflare-access";
+
+async function authenticateDeploymentProof(
+  proof: ProofInput,
+  candidate: CandidateManifest,
+  candidateHash: string,
+  request: GitHubRequest,
+  now?: number,
+): Promise<number> {
+  const r = proof.receipt;
+  assertGate(r);
+  assert.equal(r.candidateSha256, candidateHash, "Proof receipt differs from candidate hash");
+  assert.equal(
+    proof.artifact.candidateSha256,
+    candidateHash,
+    "Proof reference differs from candidate hash",
+  );
+  assert.equal(r.sourceCommit, candidate.sourceCommit, "Proof source differs from candidate");
+  assert.equal(r.scope, candidate.scope, "Proof scope differs from candidate");
+  freshness(r.checkedAt, 24, now);
+  const path = resolve(proof.directory, "gate.json");
+  const gateBytes = await regularBytes(path);
+  assert.deepEqual(
+    JSON.parse(gateBytes.toString("utf8")),
+    r,
+    "Receipt object differs from saved bytes",
+  );
+  const gateHash = sha256(gateBytes);
+  const expiresAt = await verifyProducer(
+    candidate,
+    r.kind,
+    r.producer,
+    proof.artifact,
+    request,
+    now,
+    gateHash,
+  );
+  await verifyPayload(proof.directory, r.files, ["gate.json"]);
+  assert.equal(sha256(await regularBytes(path)), gateHash);
+  return expiresAt;
+}
+
+export async function selectReadinessAccessProof(
+  candidate: CandidateManifest,
+  candidateHash: string,
+  proofs: ProofInput[],
+  request: GitHubRequest,
+  targetAccountBindingSha256: string,
+): Promise<{ proof: ProofInput; assertFresh: () => void }> {
+  const access = proofs.filter(isAccessProof);
+  assert.ok(access.length >= 1 && access.length <= 2, "Expected one or two access prerequisites");
+  assert.ok(
+    access.filter((p) => p.receipt.kind === "access").length <= 1,
+    "Duplicate publication access proof",
+  );
+  assert.equal(
+    new Set(access.map((p) => p.artifact.artifactId)).size,
+    access.length,
+    "Duplicate access artifact",
+  );
+  const accounts: {
+    proof: ProofInput;
+    accountBindingSha256: string;
+    expiresAt: number;
+    checkedAt: string;
+  }[] = [];
+  for (const proof of access) {
+    const expiresAt = await authenticateDeploymentProof(proof, candidate, candidateHash, request);
+    const { accountBindingSha256 } = await readAccessGate(proof, candidate);
+    accounts.push({ proof, accountBindingSha256, expiresAt, checkedAt: proof.receipt.checkedAt });
+  }
+  // Uniqueness depends on the entire authenticated set remaining fresh.
+  const assertFresh = () => {
+    const now = Date.now();
+    for (const { expiresAt, checkedAt } of accounts) {
+      assert.ok(expiresAt > now, "Expired access artifact");
+      freshness(checkedAt, 24, now);
+    }
+  };
+  assertFresh();
+  const matches = accounts.filter(
+    ({ accountBindingSha256 }) => accountBindingSha256 === targetAccountBindingSha256,
+  );
+  const match = matches[0];
+  assert.ok(
+    matches.length === 1 && match,
+    "Exactly one authenticated access proof must match the target account",
+  );
+  return { proof: match.proof, assertFresh };
+}
+
 export async function verifyDeploymentGates(
   candidate: CandidateManifest,
   candidateHash: string,
@@ -1572,9 +1986,7 @@ export async function verifyDeploymentGates(
   digest(candidateHash);
   assert.equal(candidateArtifact.candidateSha256, candidateHash);
   digest(targetAccountBindingSha256);
-  const access = proofs.filter(
-    (p) => p.receipt.kind === "access" || p.receipt.kind === "cloudflare-access",
-  );
+  const access = proofs.filter(isAccessProof);
   assert.equal(access.length, 1, "Exactly one Cloudflare access prerequisite required");
   const accessKind = access[0]?.receipt.kind;
   assert.ok(accessKind === "access" || accessKind === "cloudflare-access");
@@ -1587,37 +1999,12 @@ export async function verifyDeploymentGates(
     assert.equal(matches.length, 1, `Missing/duplicate ${kind} prerequisite`);
     const proof = matches[0];
     assert.ok(proof);
-    const r = structuredClone(proof.receipt);
-    assertGate(r);
-    assert.equal(r.candidateSha256, candidateHash);
-    assert.equal(proof.artifact.candidateSha256, candidateHash);
-    assert.equal(r.sourceCommit, candidate.sourceCommit);
-    assert.equal(r.scope, candidate.scope);
-    freshness(r.checkedAt, 24, now);
-    const gateBytes = await regularBytes(resolve(proof.directory, "gate.json"));
-    assert.deepEqual(
-      JSON.parse(gateBytes.toString("utf8")),
-      r,
-      "Receipt object differs from saved bytes",
-    );
-    await verifyProducer(
-      candidate,
-      kind,
-      r.producer,
-      proof.artifact,
-      request,
-      now,
-      sha256(gateBytes),
-    );
-    await verifyPayload(proof.directory, r.files, ["gate.json"]);
-    assert.equal(
-      sha256(await regularBytes(resolve(proof.directory, "gate.json"))),
-      sha256(gateBytes),
-    );
+    await authenticateDeploymentProof(proof, candidate, candidateHash, request, now);
+    const r = proof.receipt;
     if (kind === "integrated")
       compatibilityTimes.push(
         await readCompatibilityGate(
-          { ...proof, receipt: r },
+          proof,
           candidate,
           candidateHash,
           candidateArtifact,
@@ -1626,7 +2013,7 @@ export async function verifyDeploymentGates(
         ),
       );
     if (kind === "access" || kind === "cloudflare-access") {
-      const result = await readAccessGate({ ...proof, receipt: r }, candidate, now);
+      const result = await readAccessGate(proof, candidate, now);
       assert.equal(
         result.accountBindingSha256,
         targetAccountBindingSha256,
@@ -1691,11 +2078,17 @@ export async function assembleProofs(
   }
   await saveJson(out, { schemaVersion: 1, candidateArtifact, proofs });
 }
-export async function readProofBundle(
-  path: string,
-): Promise<{ candidateArtifact: ArtifactReference; proofs: ProofInput[] }> {
-  const data = object(await readJson(path));
+export async function readProofBundle(path: string, expectedSha256?: string) {
+  const bytes = await regularBytes(path);
+  if (expectedSha256 !== undefined)
+    assert.equal(sha256(bytes), digest(expectedSha256), "Deployment proof bundle digest mismatch");
+  const data = object(JSON.parse(bytes.toString("utf8")));
   assert.equal(data.schemaVersion, 1);
+  return readProofInputs(data);
+}
+async function readProofInputs(
+  data: Record<string, unknown>,
+): Promise<{ candidateArtifact: ArtifactReference; proofs: ProofInput[] }> {
   assert.ok(Array.isArray(data.proofs));
   const proofs: ProofInput[] = [];
   for (const item of data.proofs) {
@@ -1794,6 +2187,9 @@ async function currentReadinessObservation(
   assert.equal(matching.length, 1);
   const job = matching[0];
   assert.ok(job);
+  assert.equal(job.run_id, artifact.runId, "Current readiness job run differs");
+  assert.equal(job.run_attempt, artifact.runAttempt, "Current readiness job attempt differs");
+  assert.equal(job.head_sha, candidate.sourceCommit, "Current readiness job source differs");
   assert.equal(job.status, "completed");
   assert.equal(job.conclusion, "success");
   const saved = object(await request(`${base}/actions/artifacts/${artifact.artifactId}`));
@@ -1867,8 +2263,32 @@ export async function verifyCurrentReadinessSet(
   request: GitHubRequest,
   now?: number,
 ): Promise<DeploymentIdentity[]> {
+  return (
+    await authenticateCurrentReadinessSet(
+      candidate,
+      hash,
+      proofs,
+      context,
+      request,
+      () => now ?? Date.now(),
+    )
+  ).deployments;
+}
+
+/** Authenticated time bounds for an effect that must persist intent before launch. */
+export async function authenticateCurrentReadinessSet(
+  candidate: CandidateManifest,
+  hash: string,
+  proofs: ProofInput[],
+  context: CurrentReadinessContext,
+  request: GitHubRequest,
+  clock = Date.now,
+): Promise<{ deployments: DeploymentIdentity[]; assertFresh: (now: number) => void }> {
   const run = integer(Number(process.env.GITHUB_RUN_ID));
   const attempt = integer(Number(process.env.GITHUB_RUN_ATTEMPT));
+  const proofTimes = proofs
+    .filter(({ receipt }) => receipt.kind !== "readiness")
+    .map(({ receipt }) => ({ checkedAt: receipt.checkedAt, hours: policy[receipt.kind].hours }));
   const artifacts: Record<string, unknown>[] = [];
   let total = Infinity;
   for (let page = 1; artifacts.length < total; page++) {
@@ -1910,12 +2330,17 @@ export async function verifyCurrentReadinessSet(
   // Recheck every observation together after the final network await. A previous slot
   // may have expired while another archive or the protected-main identity was fetched.
   await trustedMain(candidate, request);
-  const authorizedAt = now ?? Date.now();
-  for (const observation of observations) currentReadinessFreshness(observation, authorizedAt);
-  for (const proof of proofs)
-    if (proof.receipt.kind !== "readiness")
-      freshness(proof.receipt.checkedAt, policy[proof.receipt.kind].hours, authorizedAt);
-  return observations.flatMap((observation) => observation.deployments);
+  const assertFresh = (now: number) => {
+    assert.equal(Number(process.env.GITHUB_RUN_ID), run);
+    assert.equal(Number(process.env.GITHUB_RUN_ATTEMPT), attempt);
+    for (const observation of observations) currentReadinessFreshness(observation, now);
+    for (const { checkedAt, hours } of proofTimes) freshness(checkedAt, hours, now);
+  };
+  assertFresh(clock());
+  return {
+    deployments: structuredClone(observations.flatMap((observation) => observation.deployments)),
+    assertFresh,
+  };
 }
 export async function dispatchEnvironment(): Promise<void> {
   assert.equal(process.env.GITHUB_REPOSITORY, REPOSITORY);
@@ -1964,24 +2389,15 @@ if (import.meta.main) {
     const candidatePath = resolve(string(args.candidate));
     const candidate = await readJson(candidatePath);
     assertCandidate(candidate);
-    const data = object(await readJson(resolve(string(args.proofs))));
-    assert.ok(Array.isArray(data.proofs));
-    const proofs: ProofInput[] = [];
-    for (const item of data.proofs) {
-      const p = object(item);
-      const directory = resolve(string(p.directory));
-      const receipt = await readJson(resolve(directory, "gate.json"));
-      assertGate(receipt);
-      proofs.push({
-        artifact: object(p.artifact) as unknown as ArtifactReference,
-        receipt,
-        directory,
-      });
-    }
+    const proofsPath = resolve(string(args.proofs));
+    const { candidateArtifact, proofs } =
+      process.argv[2] === "deployment"
+        ? await readProofBundle(proofsPath, args["proofs-sha256"])
+        : await readProofInputs(object(await readJson(proofsPath)));
     const base = [
       candidate,
       sha256(await regularBytes(candidatePath)),
-      object(data.candidateArtifact) as unknown as ArtifactReference,
+      candidateArtifact,
       proofs,
       githubRequest(process.env.GITHUB_TOKEN),
     ] as const;

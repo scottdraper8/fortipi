@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { parseSelectionExport } from "../../../../tests/clients/live-selection-tools.ts";
 import type * as D from "../../src/boundary/dto.js";
 import { bootstrap, eventually, harness, setup } from "./harness.ts";
 
@@ -109,6 +110,15 @@ test("Agent export retains actual immutable Pi payload under exact logical autho
     assert.equal(records[0]?.type, "fortipi.agent.export");
     assert.ok(records.some((record) => record.type === "entry"));
     assert.ok(records.some((record) => record.type === "message"));
+    const cut = records.find((record) => record.type === "conversation");
+    assert.ok(cut && "piEntryThrough" in cut && typeof cut.piEntryThrough === "string");
+    const parsed = parseSelectionExport(bytes, agent.agentId, conversation.conversationId, []);
+    assert.equal(String(parsed.piEntryThrough), cut.piEntryThrough);
+    assert.deepEqual(
+      parsed.messages.map(({ content }) => content),
+      ["retained-export-before-cut"],
+    );
+    assert.deepEqual(parsed.approvalDigests, []);
     assert.equal(bytes.length, artifact.size);
     assert.equal(sha(bytes), artifact.sha256);
     assert.equal(response.headers.get("X-Content-SHA256"), artifact.sha256);

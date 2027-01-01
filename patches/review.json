@@ -1,10 +1,38 @@
 {
+  "@cloudflare/workers-utils@0.63.0": {
+    "path": "patches/workers-utils@0.63.0.patch",
+    "sha256": "c2cb6ad188e5f394da0f89651649d1959fa8c43bf406831124e289736920da66",
+    "source": "https://github.com/nodejs/undici/commit/e1d7ff73279540f8b217ebd547ae55f00a2901ba",
+    "reason": "Declare the existing reviewed Undici 7.30.5 resolution in the Workers Utils manifest; no change to the frozen dependency version.",
+    "files": {
+      "package.json": {
+        "originalSha256": "cd27861655d9701daef3203b4b751118b29b5e575da02ef0b914c252c5a9e6d3",
+        "patchedSha256": "d61a843e8d4bea42ad24bc20d7cd152e53d625969d9dcfe8756b2279e788e4c1"
+      }
+    }
+  },
+  "miniflare@5.20261207.1": {
+    "path": "patches/miniflare@5.20261207.1.patch",
+    "sha256": "58fe22f361a64324ba38d1f3865f142281eb5d5a61653e1f4cb6411a581edeec",
+    "source": "https://github.com/nodejs/undici/commit/e1d7ff73279540f8b217ebd547ae55f00a2901ba",
+    "reason": "Declare the existing reviewed Undici 7.30.5 and ws 8.23.4 resolutions in the Miniflare manifest; no change to frozen dependency versions. Additional immutable origin: https://github.com/websockets/ws/commit/ad13b491cb21315e96a720087003322b59da0ccd.",
+    "files": {
+      "package.json": {
+        "originalSha256": "a980b13034592488f87ad9e9949dfb4d52cffae3d8be77537cf63e00c477e64c",
+        "patchedSha256": "87eea86081b93fab33e67e74a93c4b15b6f570879003735fa4b7cd3965e6fdf8"
+      }
+    }
+  },
   "wrangler@4.172.1": {
     "path": "patches/wrangler@4.172.1.patch",
-    "sha256": "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4",
+    "sha256": "a6103449bb45369d79495ade95a2316252ee34c688b844a858c040d6b33e10d6",
     "source": "https://github.com/NaturalIntelligence/fast-xml-parser/commit/0c3659348364959da62954b73728fb3bd05ebcb4",
-    "reason": "Backport bundled XML scan/comment/CDATA and minimatch bounds plus informational Smithy host-label validation. Additional immutable origins: fast-xml-parser e561c2188607a108a9a8d9b6428902a28aad8fb0; fast-xml-builder d7d1d7b7e1ed90474b026d564f3ec7057a35fdec; minimatch 77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8; smithy-typescript 8af2d330260513d3e51c98f1f137793b5330ceb4. Preserve authenticated upstream archive identity; transformed bytes separately reviewed.",
+    "reason": "Backport bundled XML scan/comment/CDATA and minimatch bounds plus informational Smithy host-label validation. Additional immutable origins: fast-xml-parser e561c2188607a108a9a8d9b6428902a28aad8fb0; fast-xml-builder d7d1d7b7e1ed90474b026d564f3ec7057a35fdec; minimatch 77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8; smithy-typescript 8af2d330260513d3e51c98f1f137793b5330ceb4. Declare the existing reviewed Undici 7.30.5 resolution in the Wrangler manifest (https://github.com/nodejs/undici/commit/e1d7ff73279540f8b217ebd547ae55f00a2901ba). Preserve authenticated upstream archive identity; transformed bytes separately reviewed.",
     "files": {
+      "package.json": {
+        "originalSha256": "8db9f28a5dee777f5dbcdc90a3fa118fa7f21062489023c951e0b0bc4f23740d",
+        "patchedSha256": "d9d90f36653b3e8dfe78d03439854eed9869ba454fc7a1056cba5e43935a5f26"
+      },
       "wrangler-dist/cli.js": {
         "originalSha256": "9a559f8763733255770bd4496b9d1a38da2bec3bcc8369e9d24a9d05dc3736ce",
         "patchedSha256": "6dfcd09b0924340f437ade8e1fe7ad1d608b8e10476640ab3f34e577deb4c287"

@@ -26,7 +26,7 @@ test("selection peer cleanup preserves its private root until owned child exit i
   const directory = await realpath(await mkdtemp(resolve(tmpdir(), "fortipi-selection-close-")));
   const source = await readFile(new URL("./live-execution-controls.ts", import.meta.url), "utf8");
   const parsed = parse(source, { sourceType: "module", plugins: ["typescript"] });
-  const bodies: string[] = [];
+  const bodies = new Map<string, string>();
   const visit = (node: unknown): void => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -34,15 +34,19 @@ test("selection peer cleanup preserves its private root until owned child exit i
       return;
     }
     const row = node as { type?: unknown; id?: { name?: unknown }; start?: unknown; end?: unknown };
-    if (row.type === "FunctionDeclaration" && row.id?.name === "closePeer") {
+    if (
+      row.type === "FunctionDeclaration" &&
+      (row.id?.name === "closePeer" || row.id?.name === "stopPeer")
+    ) {
       assert.equal(typeof row.start, "number");
       assert.equal(typeof row.end, "number");
-      bodies.push(source.slice(row.start as number, row.end as number));
+      assert.ok(!bodies.has(row.id.name));
+      bodies.set(row.id.name, source.slice(row.start as number, row.end as number));
     }
     Object.values(node).forEach(visit);
   };
   visit(parsed);
-  assert.equal(bodies.length, 1);
+  assert.equal(bodies.size, 2);
   const child = spawn(
     process.execPath,
     [
@@ -57,6 +61,7 @@ test("selection peer cleanup preserves its private root until owned child exit i
   });
   void exited.catch(() => {});
   let expired = true;
+  let removalAttempts = 0;
   const signals: string[] = [];
   // Controlled signal delivery and deadline; the actual owned Node child and
   // filesystem remain live. The independent control also uses the real15s timer.
@@ -79,12 +84,16 @@ test("selection peer cleanup preserves its private root until owned child exit i
     "rm",
     "directory",
     "assert",
-    `${stripTypeScriptTypes(bodies[0]!)}; return closePeer;`,
+    `let teardown; let legacyTeardownClaimed = false; let nativeStopAttempted = false;\n${stripTypeScriptTypes([...bodies.values()].join("\n"))}\nreturn closePeer;`,
   )(
     daemon,
     exited,
     () => (expired ? Promise.resolve() : new Promise<void>(() => {})),
-    rm,
+    async (path: string, options: Parameters<typeof rm>[1]) => {
+      assert.equal(child.exitCode, 0);
+      if (++removalAttempts === 1) throw new Error("synthetic removal refusal");
+      await rm(path, options);
+    },
     directory,
     assert,
   ) as () => Promise<void>;
@@ -98,10 +107,17 @@ test("selection peer cleanup preserves its private root until owned child exit i
     assert.equal(child.exitCode, null);
     assert.equal(child.signalCode, null);
     assert.equal((await lstat(directory)).isDirectory(), true);
+    await assert.rejects(close(), /Selection native closure unavailable/);
+    assert.deepEqual(signals, ["SIGTERM"]);
+    assert.equal(removalAttempts, 0);
     child.stdin.end();
     assert.equal(await exited, 0);
     expired = false;
+    await assert.rejects(close(), /synthetic removal refusal/);
+    assert.equal((await lstat(directory)).isDirectory(), true);
     await close();
+    assert.equal(removalAttempts, 2);
+    assert.deepEqual(signals, ["SIGTERM"]);
     await assert.rejects(lstat(directory), { code: "ENOENT" });
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

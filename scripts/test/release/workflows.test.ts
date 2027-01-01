@@ -173,6 +173,21 @@ test("access dispatch preserves informational bootstrap and authenticates record
     operation.indexOf("assertTarget(target)") < operation.indexOf("const gate = await execute("),
   );
   assert.match(operation, /"--account-binding-sha256",\s+target\.accountBindingSha256/);
+  assert.match(
+    operation,
+    /"--proofs",\s+typeof proofSources === "string" \? proofSources : proofSources\.deployment/,
+  );
+  assert.match(operation, /\["--proofs-sha256", proofSources\.deploymentSha256\]/);
+  assert.match(operation, /const proofsPath = .*proofSources\.lineage/);
+  assert.match(operation, /const \{ proofs \} = await readProofBundle\(proofsPath\)/);
+  const refresh = deploySource.slice(
+    deploySource.indexOf("export async function refreshReadiness("),
+  );
+  assert.match(refresh, /operateDeployment\(\s*"verify",/);
+  assert.match(
+    refresh,
+    /lineage: string\(context\.proofsPath\),\s+deployment: string\(context\.deploymentProofsPath\),\s+deploymentSha256,/,
+  );
 });
 
 test("workflow topology keeps target credentials in fixed slots, publication after readiness, and finalization after publication", async () => {
@@ -285,6 +300,14 @@ test("workflow topology keeps target credentials in fixed slots, publication aft
           "Retained distribution must install before credentials are exposed",
         );
         assert.equal(object(steps[install]?.env).GITHUB_TOKEN, "$" + "{{ github.token }}");
+        const prepare = String(steps[install]?.run);
+        const root = /--directory "([^"]+)"/.exec(prepare)?.[1];
+        assert.ok(root?.startsWith("$RUNNER_TEMP/"));
+        const path = `${root}/readiness-context.json`;
+        assert.equal(/--out "([^"]+)"/.exec(prepare)?.[1], path);
+        const refresh = String(steps[protectedCall]?.run);
+        assert.match(refresh, /^node scripts\/deploy-smoke\.ts readiness /);
+        assert.equal(/--context "([^"]+)"/.exec(refresh)?.[1], path);
         const upload = steps.find((s) => String(s.uses).startsWith("actions/upload-artifact"));
         assert.ok(upload);
         assert.match(String(object(upload.with).name), /matrix.target.target.backend/);
@@ -369,6 +392,29 @@ test("workflow topology keeps target credentials in fixed slots, publication aft
   const fault = structuredClone(release);
   object(object(fault.jobs).readiness).environment = "$" + "{{ matrix.target.target.slot }}";
   assert.throws(() => assertJobs(fault, ".github/workflows/release.yml"), /paid-validation/);
+});
+
+test("read-only readiness jobs build evidence imports before consuming them", async () => {
+  const release = object(
+    parse(await readFile(resolve(repository, ".github/workflows/release.yml"), "utf8")),
+  );
+  for (const job of ["readiness", "final-readiness"]) {
+    const rawSteps = object(object(release.jobs)[job]).steps;
+    assert.ok(Array.isArray(rawSteps));
+    const steps = rawSteps.map(object);
+    const frozen = steps.findIndex((step) => step.run === "node scripts/install-dependencies.ts");
+    const build = steps.findIndex(
+      (step) => step.run === "node scripts/build-workspaces.ts build:evidence",
+    );
+    const consume = steps.findIndex((step) =>
+      String(step.run).startsWith("node scripts/prepare-release.ts descriptor --kind targets "),
+    );
+    assert.ok(frozen >= 0 && build > frozen && consume > build, `${job} needs the evidence build`);
+    assert.equal(steps[build]?.if, undefined);
+    assert.equal(steps[build]?.["continue-on-error"] ?? false, false);
+    assert.deepEqual(steps[build]?.env ?? {}, {});
+    assert.ok(!steps.some((step) => String(step.run).includes("playwright install")));
+  }
 });
 
 test("fresh deployment operate provisions pinned Chromium before credentials with reviewed egress", async () => {

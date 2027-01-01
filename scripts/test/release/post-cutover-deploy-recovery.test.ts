@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import test from "node:test";
 import { promisify } from "node:util";
 import type { RoleContext } from "../../../tests/clients/roles.ts";
@@ -17,6 +30,7 @@ import {
   loadLiveDeviceInstallation,
   loadLiveDeviceInstallationForAuthorization,
 } from "../../live-device-installation.ts";
+import type { CutoverReceipt } from "../../live-infrastructure-identity.ts";
 import { operateSelection } from "../../live-selection-evidence.ts";
 import {
   assertPostCutoverFailedSelectionShape,
@@ -25,6 +39,8 @@ import {
   deployRecoveryProviderPhase,
   executeFailedWorkspaceReclaim,
   listRecoveryRunArtifacts,
+  type PostCutoverRecoveryIntent,
+  preparePostCutoverRecovery,
   priorRecoveryIntent,
   readHistoricalCutoverArtifacts,
   recoveryPhaseAResumeMode,
@@ -52,6 +68,7 @@ import {
   REPOSITORY_ID,
   sha256,
 } from "../../verify-release-gates.ts";
+import { directoryArchive, httpFixture } from "./fixtures.ts";
 
 const intent = {
   recoveryId: "12345678-1234-8123-8123-123456789abc",
@@ -62,21 +79,6 @@ const intent = {
   reclaim: { deployedDigest: "e".repeat(64) },
 };
 const versionId = "11111111-1111-4111-8111-111111111111";
-const terminalStatusBytes = (recoveryId: string) => {
-  const status = {
-    recoveryId,
-    terminal: true,
-    checkpoints: ["post-cutover-recovery-receipt.json", "artifact-terminal.json"],
-    stage: "terminal",
-  };
-  return Buffer.from(
-    `${canonicalJson({
-      schemaVersion: 1,
-      ...status,
-      statusSha256: createHash("sha256").update(canonicalJson(status)).digest("hex"),
-    })}\n`,
-  );
-};
 const recoveryArtifact = (name: string, id = 9) => ({
   id,
   name,
@@ -91,64 +93,6 @@ const recoveryArtifact = (name: string, id = 9) => ({
     head_branch: "main",
   },
 });
-const recoveryRequest = (input: {
-  artifact: ReturnType<typeof recoveryArtifact>;
-  statusBytes: Buffer;
-  conclusion: "success" | "failure" | "cancelled";
-  paginated?: boolean;
-  members?: Record<string, Buffer>;
-  calls?: string[];
-  jobOverrides?: Record<string, unknown>;
-}) => {
-  const calls = input.calls ?? [];
-  const fillers = Array.from({ length: 100 }, (_, index) => ({
-    id: 1000 + index,
-    name: `other-${index}`,
-  }));
-  const jobFillers = Array.from({ length: 100 }, (_, index) => ({
-    id: 2000 + index,
-    name: `other-job-${index}`,
-  }));
-  return Object.assign(
-    async (path: string) => {
-      calls.push(path);
-      const page = Number(new URL(`https://example.invalid${path}`).searchParams.get("page"));
-      if (path.includes("/artifacts?"))
-        return input.paginated
-          ? page === 1
-            ? { total_count: 101, artifacts: fillers }
-            : { total_count: 101, artifacts: [input.artifact] }
-          : { total_count: 1, artifacts: [input.artifact] };
-      if (path.includes("/jobs?")) {
-        const producer = {
-          id: 3000,
-          name: "initial-installed-deployment",
-          run_id: 77,
-          head_sha: "a".repeat(40),
-          status: "completed",
-          conclusion: input.conclusion,
-          labels: ["ubuntu-24.04"],
-          started_at: "2026-12-23T00:00:00.000Z",
-          completed_at: "2026-12-23T00:02:00.000Z",
-          ...input.jobOverrides,
-        };
-        return input.paginated
-          ? page === 1
-            ? { total_count: 101, jobs: jobFillers }
-            : { total_count: 101, jobs: [producer] }
-          : { total_count: 1, jobs: [producer] };
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    },
-    {
-      verifyArtifact: async (_reference: unknown, member: string) => {
-        if (member === "post-cutover-recovery/recovery-status.json") return input.statusBytes;
-        return input.members?.[member];
-      },
-      verifyArtifactMembers: async () => ({ names: [], members: {} }),
-    },
-  );
-};
 
 const failedSelectionShape = () => ({
   body: {
@@ -828,42 +772,13 @@ test("local recovery receipt stays resumable until its terminal artifact is boun
 
     const resumablePath = resolve(directory, "resumable-status.json");
     await writeRecoveryStatus({ directory, out: resumablePath });
-    let statusBytes = await readFile(resumablePath);
-    const resumable = JSON.parse(statusBytes.toString("utf8"));
+    const resumable = JSON.parse(await readFile(resumablePath, "utf8"));
     assert.equal(resumable.stage, "selection-complete");
     assert.equal(resumable.terminal, false);
     assert.deepEqual(resumable.checkpoints, [
       "selection-complete.json",
       "post-cutover-recovery-receipt.json",
     ]);
-
-    const proposed = {
-      sourceCommit: recoveryIntent.sourceCommit,
-      scope: recoveryIntent.scope,
-      runId: recoveryIntent.runId,
-      runAttempt: 3,
-      candidateSha256: recoveryIntent.candidateSha256,
-    };
-    const request = Object.assign(
-      async () => ({
-        total_count: 1,
-        artifacts: [
-          {
-            id: 9,
-            name: `post-cutover-recovery-state-${recoveryIntent.sourceCommit}-${recoveryIntent.scope}-${recoveryIntent.runId}-2`,
-            digest: `sha256:${"c".repeat(64)}`,
-          },
-        ],
-      }),
-      {
-        verifyArtifact: async (_reference: unknown, member: string) => {
-          assert.equal(member, "post-cutover-recovery/recovery-status.json");
-          return statusBytes;
-        },
-        verifyArtifactMembers: async () => ({}),
-      },
-    );
-    await assert.doesNotReject(rejectPriorTerminalRecovery(request as never, proposed));
 
     process.env.GITHUB_RUN_ATTEMPT = "2";
     await writeRecoveryArtifactReference({
@@ -876,8 +791,7 @@ test("local recovery receipt stays resumable until its terminal artifact is boun
     });
     const terminalPath = resolve(directory, "terminal-status.json");
     await writeRecoveryStatus({ directory, out: terminalPath });
-    statusBytes = await readFile(terminalPath);
-    const terminal = JSON.parse(statusBytes.toString("utf8"));
+    const terminal = JSON.parse(await readFile(terminalPath, "utf8"));
     assert.equal(terminal.stage, "terminal");
     assert.equal(terminal.terminal, true);
     assert.deepEqual(terminal.checkpoints, [
@@ -885,17 +799,6 @@ test("local recovery receipt stays resumable until its terminal artifact is boun
       "post-cutover-recovery-receipt.json",
       "artifact-terminal.json",
     ]);
-    const terminalRequest = recoveryRequest({
-      artifact: recoveryArtifact(
-        `post-cutover-recovery-state-${recoveryIntent.sourceCommit}-${recoveryIntent.scope}-${recoveryIntent.runId}-2`,
-      ),
-      statusBytes,
-      conclusion: "success",
-    });
-    await assert.rejects(
-      rejectPriorTerminalRecovery(terminalRequest as never, proposed),
-      /Completed post-cutover recovery cannot be rerun/,
-    );
   } finally {
     if (previousAttempt === undefined) delete process.env.GITHUB_RUN_ATTEMPT;
     else process.env.GITHUB_RUN_ATTEMPT = previousAttempt;
@@ -1028,80 +931,6 @@ test("release dispatch accepts exact recover authority and confirmation", async 
   );
 });
 
-test("credential-free preflight rejects terminal recovery before any later authority call", async () => {
-  let authorityCalls = 0;
-  const proposed = {
-    sourceCommit: "a".repeat(40),
-    scope: "fortipi",
-    runId: 77,
-    runAttempt: 2,
-    recoveryId: "12345678-1234-8123-8123-123456789abc",
-    candidateSha256: "b".repeat(64),
-  } as never;
-  const request = recoveryRequest({
-    artifact: recoveryArtifact(`post-cutover-recovery-state-${"a".repeat(40)}-fortipi-77-1`),
-    statusBytes: terminalStatusBytes("12345678-1234-8123-8123-123456789abc"),
-    conclusion: "success",
-  });
-  request.verifyArtifactMembers = async () => {
-    authorityCalls++;
-    throw new Error("must not reach later authority");
-  };
-  await assert.rejects(
-    rejectPriorTerminalRecovery(request as never, proposed),
-    /Completed post-cutover recovery cannot be rerun/,
-  );
-  assert.equal(authorityCalls, 0);
-});
-
-test("terminal recovery status blocks only a successful authenticated producer job", async () => {
-  const sourceCommit = "a".repeat(40);
-  const proposed = {
-    sourceCommit,
-    scope: "fortipi",
-    runId: 77,
-    runAttempt: 3,
-    candidateSha256: "b".repeat(64),
-  };
-  for (const conclusion of ["failure", "cancelled", "success"] as const) {
-    const calls: string[] = [];
-    const request = recoveryRequest({
-      artifact: recoveryArtifact(`post-cutover-recovery-state-${sourceCommit}-fortipi-77-2`),
-      statusBytes: terminalStatusBytes(intent.recoveryId),
-      conclusion,
-      paginated: true,
-      calls,
-    });
-    if (conclusion === "success")
-      await assert.rejects(
-        rejectPriorTerminalRecovery(request as never, proposed),
-        /Completed post-cutover recovery cannot be rerun/,
-      );
-    else await assert.doesNotReject(rejectPriorTerminalRecovery(request as never, proposed));
-    assert.deepEqual(
-      calls.filter((path) => path.includes("/artifacts?")),
-      [
-        "/repos/scottdraper8/fortipi/actions/runs/77/artifacts?per_page=100&page=1",
-        "/repos/scottdraper8/fortipi/actions/runs/77/artifacts?per_page=100&page=2",
-      ],
-    );
-    assert.deepEqual(
-      calls.filter((path) => path.includes("/jobs?")),
-      [
-        "/repos/scottdraper8/fortipi/actions/runs/77/attempts/2/jobs?per_page=100&page=1",
-        "/repos/scottdraper8/fortipi/actions/runs/77/attempts/2/jobs?per_page=100&page=2",
-      ],
-    );
-  }
-  const unauthenticatedJob = recoveryRequest({
-    artifact: recoveryArtifact(`post-cutover-recovery-state-${sourceCommit}-fortipi-77-2`),
-    statusBytes: terminalStatusBytes(intent.recoveryId),
-    conclusion: "failure",
-    jobOverrides: { head_sha: "0".repeat(40) },
-  });
-  await assert.rejects(rejectPriorTerminalRecovery(unauthenticatedJob as never, proposed));
-});
-
 test("prior recovery intent retains stable coordinates but uses the current producer", async () => {
   const priorProducer = {
     workflowPath: ".github/workflows/deploy.yml",
@@ -1154,79 +983,798 @@ test("prior recovery intent retains stable coordinates but uses the current prod
   assert.deepEqual((resumed as unknown as { stable: unknown }).stable, proposed.stable);
 });
 
-test("failed and cancelled terminal attempts restore exact state for effect-free republish", async () => {
+const recoveryStateName = `post-cutover-recovery-state-${intent.sourceCommit}-fortipi-77`;
+const elapsedSecond = "2026-12-23T00:01:00Z";
+const lastMillisecond = "2026-12-23T00:01:00.999Z";
+const nextMillisecond = "2026-12-23T00:01:01.000Z";
+const recoveryMember = (name: string) => `post-cutover-recovery/${name}`;
+const stateJob = {
+  id: 202,
+  name: "initial-installed-deployment",
+  run_id: 77,
+  run_attempt: 2,
+  head_sha: intent.sourceCommit,
+  status: "completed",
+  conclusion: "failure",
+  labels: ["ubuntu-24.04"],
+  started_at: "2026-12-23T00:00:00Z",
+  completed_at: elapsedSecond,
+};
+const currentStateIntent = {
+  ...intent,
+  schemaVersion: 2,
+  kind: "post-cutover-deploy-recovery-intent",
+  scope: "fortipi",
+  runId: 77,
+  runAttempt: 3,
+  producerJobId: 303,
+  producer: {
+    workflowPath: ".github/workflows/deploy.yml",
+    workflowSha256: "1".repeat(64),
+    workflowId: 6,
+    runId: 77,
+    runAttempt: 3,
+  },
+  recordedAt: "2026-12-23T00:03:00.000Z",
+};
+const legacyPartial = Buffer.from(`{ "schemaVersion": 1, "recoveryId": "${intent.recoveryId}" }\n`);
+const exactDeployment = Buffer.from('{ "exact": "deployment" }\r\n');
+const exactReceipt = Buffer.from('{ "exact": "receipt" }\n');
+const terminalMembers = {
+  [recoveryMember("post-cutover-recovery-receipt.json")]: exactReceipt,
+  [recoveryMember("artifact-terminal.json")]: Buffer.from("{}"),
+};
+
+type StateFixture = {
+  artifact?: Partial<ReturnType<typeof recoveryArtifact>>;
+  job?: Partial<typeof stateJob>;
+  archived?: Partial<typeof currentStateIntent>;
+  currentRecordedAt?: string;
+  members?: Record<string, Buffer>;
+  removeAfterStatus?: string;
+  extraAfterStatus?: Record<string, Buffer>;
+  oversizedDownload?: boolean;
+  olderMembers?: Record<string, Buffer>;
+  dedicatedPhaseB?: Buffer;
+  priorIntent?: boolean;
+  expectedArchiveScans?: number;
+  inventory?: "count" | "declared-size";
+};
+
+async function withCumulativeState(
+  input: StateFixture,
+  check: (fixture: {
+    restore(): Promise<void>;
+    prepare(
+      propose?: (intent: PostCutoverRecoveryIntent) => Promise<PostCutoverRecoveryIntent>,
+    ): Promise<unknown>;
+    terminalScan(): Promise<void>;
+    readPriorIntent(): Promise<PostCutoverRecoveryIntent | undefined>;
+    out: string;
+    destination: string;
+    downloads: string[];
+    calls: string[];
+    statusBytes: Buffer;
+    scratch: string;
+  }) => Promise<void>,
+) {
+  const directory = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-cumulative-state-"));
+  const source = resolve(directory, "upload");
+  const destination = resolve(directory, "restored");
+  const out = resolve(destination, "post-cutover-recovery");
+  const job = { ...stateJob, ...input.job };
+  const archived = {
+    ...currentStateIntent,
+    producerJobId: stateJob.id,
+    runAttempt: 2,
+    producer: { ...currentStateIntent.producer, runAttempt: 2 },
+    recordedAt: lastMillisecond,
+    ...input.archived,
+  };
+  const writeMember = async (member: string, data: Buffer) => {
+    const path = resolve(source, member);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, data);
+  };
+  const writeStatus = () =>
+    writeRecoveryStatus({
+      directory: resolve(source, "post-cutover-recovery"),
+      out: resolve(source, recoveryMember("recovery-status.json")),
+    });
+  const olderJob = { ...stateJob, id: 101, run_attempt: 1, completed_at: "2026-12-23T00:00:30Z" };
+  const additional: Awaited<ReturnType<typeof directoryArchive>>[] = [];
   const previousAttempt = process.env.GITHUB_RUN_ATTEMPT;
+  const previousTmp = process.env.TMPDIR;
+  const scratch = resolve(directory, "scratch");
   try {
     process.env.GITHUB_RUN_ATTEMPT = "3";
-    for (const conclusion of ["failure", "cancelled"] as const) {
-      const directory = await mkdtemp(
-        resolve(await realpath(tmpdir()), "fortipi-terminal-resume-"),
-      );
-      try {
-        const recoveryDirectory = resolve(directory, "post-cutover-recovery");
-        const statusBytes = terminalStatusBytes(intent.recoveryId);
-        const receiptBytes = Buffer.from(
-          `${canonicalJson({
-            kind: "post-cutover-deploy-recovery-receipt",
-            recoveryId: intent.recoveryId,
-            exact: conclusion,
-          })}\n`,
-        );
-        const deploymentBytes = Buffer.from(`${canonicalJson({ exact: "deployment" })}\n`);
-        const deviceBytes = Buffer.from(`${canonicalJson({ exact: "device" })}\n`);
-        const calls: string[] = [];
-        const request = recoveryRequest({
-          artifact: recoveryArtifact(
-            `post-cutover-recovery-state-${intent.sourceCommit}-fortipi-77-2`,
-          ),
-          statusBytes,
-          conclusion,
-          paginated: true,
-          calls,
-          members: {
-            "post-cutover-recovery/post-cutover-recovery-receipt.json": receiptBytes,
-            "deployment.json": deploymentBytes,
-            "devices/ownership/ownership.json": deviceBytes,
-          },
-        });
-        await restorePriorRecoveryCheckpoints(
-          request as never,
-          {
-            recoveryId: intent.recoveryId,
-            sourceCommit: intent.sourceCommit,
-            candidateSha256: intent.candidateSha256,
-            scope: "fortipi",
-            runId: 77,
-          } as never,
-          recoveryDirectory,
-        );
-        await assert.rejects(
-          readFile(resolve(recoveryDirectory, "post-cutover-recovery-receipt.json")),
-          (error: NodeJS.ErrnoException) => error.code === "ENOENT",
-        );
-        assert.deepEqual(
-          await readFile(resolve(recoveryDirectory, "prior-post-cutover-recovery-receipt.json")),
-          receiptBytes,
-        );
-        assert.deepEqual(
-          await readFile(resolve(recoveryDirectory, "recovery-status.json")),
-          statusBytes,
-        );
-        assert.deepEqual(await readFile(resolve(directory, "deployment.json")), deploymentBytes);
-        assert.deepEqual(
-          await readFile(resolve(directory, "devices/ownership/ownership.json")),
-          deviceBytes,
-        );
-        assert.equal(
-          calls.every((path) => path.startsWith("/repos/scottdraper8/fortipi/")),
-          true,
-        );
-      } finally {
-        await rm(directory, { recursive: true, force: true });
+    process.env.TMPDIR = scratch;
+    await mkdir(scratch);
+    await mkdir(destination);
+    for (const [member, bytes] of Object.entries({
+      [recoveryMember("recovery-intent.json")]: Buffer.from(`${canonicalJson(archived)}\n`),
+      [recoveryMember("selection-partial.json")]: legacyPartial,
+      [recoveryMember("recovery-phase-b-prepared/assets/linux/container/computerd")]:
+        Buffer.from("ignored asset"),
+      "deployment.json": exactDeployment,
+      ...input.members,
+    }))
+      await writeMember(member, bytes);
+    await writeStatus();
+    const statusBytes = await readFile(resolve(source, recoveryMember("recovery-status.json")));
+    if (input.removeAfterStatus) await rm(resolve(source, input.removeAfterStatus));
+    for (const [member, bytes] of Object.entries(input.extraAfterStatus ?? {}))
+      await writeMember(member, bytes);
+    const preparedMember = (phase: string, path: string) =>
+      recoveryMember(`recovery-phase-${phase}-prepared/assets/${path}`);
+    if (input.inventory === "count") {
+      for (let i = 0; i < 1500; i++)
+        await writeMember(preparedMember("b", `licenses/${i}.txt`), Buffer.alloc(0));
+    } else if (input.inventory === "declared-size") {
+      const sparseMember = async (member: string, mib: number) => {
+        await writeMember(member, Buffer.alloc(0));
+        await truncate(resolve(source, member), mib * 1024 * 1024);
+      };
+      for (const phase of ["a", "b", "f"]) {
+        await sparseMember(preparedMember(phase, "linux/container/computerd"), 128);
+        await sparseMember(preparedMember(phase, "worker/index.js"), 32);
       }
+      for (let i = 0; i < 33; i++) await sparseMember(preparedMember("b", `licenses/${i}.txt`), 1);
+    }
+    const archive = await directoryArchive(source);
+    try {
+      const artifact = {
+        ...recoveryArtifact(`${recoveryStateName}-2`),
+        created_at: elapsedSecond,
+        digest: `sha256:${sha256(archive.bytes)}`,
+        ...input.artifact,
+      };
+      const archives = [{ artifact, attempt: 2, job, bytes: archive.bytes }];
+      if (input.olderMembers) {
+        await writeMember(
+          recoveryMember("recovery-intent.json"),
+          Buffer.from(
+            `${canonicalJson({
+              ...archived,
+              producer: { ...archived.producer, runAttempt: 1 },
+              producerJobId: olderJob.id,
+              runAttempt: 1,
+              recordedAt: "2026-12-23T00:00:29.900Z",
+            })}\n`,
+          ),
+        );
+        for (const [member, bytes] of Object.entries(input.olderMembers))
+          await writeMember(member, bytes);
+        await rm(resolve(source, recoveryMember("recovery-status.json")));
+        await writeStatus();
+        const olderArchive = await directoryArchive(source);
+        additional.push(olderArchive);
+        archives.push({
+          artifact: {
+            ...recoveryArtifact(`${recoveryStateName}-1`, 8),
+            created_at: olderJob.completed_at,
+            digest: `sha256:${sha256(olderArchive.bytes)}`,
+          },
+          attempt: 1,
+          job: olderJob,
+          bytes: olderArchive.bytes,
+        });
+      }
+      const auxiliary: typeof archives = [];
+      const addAuxiliary = async (kind: string, id: number, name: string, bytes: Buffer) => {
+        const payload = resolve(directory, kind);
+        await mkdir(payload);
+        await writeFile(resolve(payload, name), bytes);
+        const bundle = await directoryArchive(payload);
+        additional.push(bundle);
+        auxiliary.push({
+          artifact: {
+            ...recoveryArtifact(
+              `post-cutover-recovery-${kind}-${intent.sourceCommit}-fortipi-77-2`,
+              id,
+            ),
+            digest: `sha256:${sha256(bundle.bytes)}`,
+          },
+          attempt: 2,
+          job,
+          bytes: bundle.bytes,
+        });
+      };
+      if (input.priorIntent)
+        await addAuxiliary(
+          "intent",
+          10,
+          "recovery-intent.json",
+          Buffer.from(`${canonicalJson(archived)}\n`),
+        );
+      if (input.dedicatedPhaseB)
+        await addAuxiliary("phase-b", 11, "phase-b-checkpoint.json", input.dedicatedPhaseB);
+      const catalog = [...archives, ...auxiliary];
+      const api = `/repos/${REPOSITORY}/actions`;
+      const zipPath = (id: number) => `${api}/artifacts/${id}/zip`;
+      const blobPath = (id: number) => `/fixture-state-${id}.zip`;
+      const calls: string[] = [];
+      const downloads: string[] = [];
+      const server = await httpFixture(async (request, response) => {
+        assert.equal(request.method, "GET");
+        assert.equal(request.headers.authorization, undefined);
+        const path = request.url ?? "";
+        calls.push(path);
+        const selected = catalog.find(
+          ({ artifact }) => path === zipPath(artifact.id) || path === blobPath(artifact.id),
+        );
+        const jobs = archives.find(
+          ({ attempt }) => path === `${api}/runs/77/attempts/${attempt}/jobs?per_page=100&page=1`,
+        );
+        if (selected && path === zipPath(selected.artifact.id)) {
+          if (archives.includes(selected)) downloads.push(path);
+          response.writeHead(302, {
+            location: `https://fixture.blob.core.windows.net${blobPath(selected.artifact.id)}`,
+          });
+          response.end();
+        } else if (selected) {
+          if (archives.includes(selected)) downloads.push(path);
+          if (input.oversizedDownload) {
+            const chunk = Buffer.alloc(1024 * 1024);
+            await pipeline(
+              Readable.from(
+                (function* () {
+                  for (let i = 0; i < 193; i++) yield chunk;
+                })(),
+              ),
+              response,
+            );
+          } else response.end(selected.bytes);
+        } else if (path === `${api}/runs/77/artifacts?per_page=100&page=1`) {
+          response.end(
+            JSON.stringify({
+              total_count: catalog.length,
+              artifacts: catalog.map(({ artifact }) => artifact),
+            }),
+          );
+        } else if (jobs) {
+          response.end(JSON.stringify({ total_count: 1, jobs: [jobs.job] }));
+        } else {
+          response.writeHead(404).end();
+        }
+      });
+      try {
+        const request = githubRequest(undefined, server.transport);
+        const current = {
+          ...currentStateIntent,
+          recordedAt: input.currentRecordedAt ?? currentStateIntent.recordedAt,
+        } as PostCutoverRecoveryIntent;
+        await check({
+          restore: () => restorePriorRecoveryCheckpoints(request, current, out),
+          prepare: (propose = async (value) => value) =>
+            preparePostCutoverRecovery({
+              request,
+              current,
+              authenticateHistory: async () => ({
+                intent: await propose(current),
+                historicalCutover: {} as CutoverReceipt,
+              }),
+              out,
+            }),
+          terminalScan: () => rejectPriorTerminalRecovery(request, current),
+          readPriorIntent: () => priorRecoveryIntent(request, current),
+          out,
+          destination,
+          downloads,
+          calls,
+          statusBytes,
+          scratch,
+        });
+        assert.ok(
+          (await readdir(scratch)).every((name) => !name.startsWith("fortipi-artifact-")),
+          "Operation leaked verified archive scratch",
+        );
+        if (downloads.length > 0)
+          assert.deepEqual(
+            downloads,
+            Array.from({ length: input.expectedArchiveScans ?? 1 }).flatMap(() =>
+              archives.flatMap(({ artifact }) => [zipPath(artifact.id), blobPath(artifact.id)]),
+            ),
+          );
+      } finally {
+        await server.close();
+      }
+    } finally {
+      await archive.close();
     }
   } finally {
     if (previousAttempt === undefined) delete process.env.GITHUB_RUN_ATTEMPT;
     else process.env.GITHUB_RUN_ATTEMPT = previousAttempt;
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    for (const bundle of additional) await bundle.close();
+    await rm(directory, { recursive: true, force: true });
   }
+}
+
+test("cumulative restore uses one ZIP at the inclusive REST second edge and retains exact legacy bytes", async () => {
+  const phaseB = Buffer.from('{ "phase": "b" }\n');
+  await withCumulativeState(
+    { members: { [recoveryMember("phase-b-checkpoint.json")]: phaseB } },
+    async (f) => {
+      await f.restore();
+      assert.equal(f.downloads.length, 2);
+      assert.deepEqual(await readdir(f.out), [
+        "phase-b-checkpoint.json",
+        "recovery-status.json",
+        "selection-partial.json",
+      ]);
+      assert.deepEqual(await readFile(resolve(f.out, "recovery-status.json")), f.statusBytes);
+      assert.deepEqual(await readFile(resolve(f.out, "selection-partial.json")), legacyPartial);
+      assert.deepEqual(await readFile(resolve(f.out, "phase-b-checkpoint.json")), phaseB);
+      assert.deepEqual(await readFile(resolve(f.destination, "deployment.json")), exactDeployment);
+    },
+  );
+});
+
+test("recovery preparation shares authenticated ZIP custody across terminal scan, intent and restore", async () => {
+  const initialMetadata = "devices/initial/device-initial.json";
+  const seed = Buffer.from('{ "from": "prior initial" }\n');
+  await withCumulativeState(
+    {
+      priorIntent: true,
+      members: {
+        [initialMetadata]: Buffer.from('{"schemaVersion":1,"phase":"initial"}'),
+        "devices/initial/seed.json": seed,
+      },
+    },
+    async (f) => {
+      let historicalChecks = 0;
+      await f.prepare(async (current) => {
+        historicalChecks++;
+        assert.equal(
+          f.downloads.length,
+          2,
+          "Terminal scan must authenticate the ZIP before history",
+        );
+        assert.equal(
+          (await readdir(f.scratch)).filter((name) => name.startsWith("fortipi-artifact-")).length,
+          1,
+        );
+        assert.deepEqual(await readdir(f.destination), []);
+        return current;
+      });
+      assert.equal(historicalChecks, 1);
+      assert.equal(f.downloads.length, 2);
+      assert.equal(f.calls.filter((path) => path.includes("/artifacts?")).length, 1);
+      assert.equal(f.calls.filter((path) => path.includes("/attempts/2/jobs?")).length, 1);
+      const priorIntent = f.calls.findIndex((path) => path.endsWith("/artifacts/10/zip"));
+      assert.ok(priorIntent > f.calls.findIndex((path) => path.endsWith("/artifacts/9/zip")));
+      assert.deepEqual(await readFile(resolve(f.out, "recovery-status.json")), f.statusBytes);
+      assert.deepEqual(await readFile(resolve(f.destination, "devices/initial/seed.json")), seed);
+      await assert.rejects(readFile(resolve(f.destination, initialMetadata)), { code: "ENOENT" });
+    },
+  );
+});
+
+test("successful terminal state stops preparation before history at the inclusive REST second edge", async () => {
+  await withCumulativeState(
+    {
+      artifact: { created_at: lastMillisecond },
+      job: { conclusion: "success" },
+      members: terminalMembers,
+    },
+    async (f) => {
+      await assert.rejects(
+        f.prepare(async () => assert.fail("Historical gate must not run")),
+        /Completed post-cutover recovery cannot be rerun/,
+      );
+      assert.equal(f.downloads.length, 2);
+      assert.deepEqual(await readdir(f.destination), []);
+    },
+  );
+  await withCumulativeState(
+    {
+      artifact: { created_at: nextMillisecond },
+      job: { conclusion: "success" },
+      members: terminalMembers,
+    },
+    async (f) => {
+      await assert.rejects(
+        f.prepare(async () => assert.fail("Historical gate must not run")),
+        /Recovery state artifact outside prior producer window/,
+      );
+      assert.deepEqual(f.downloads, []);
+    },
+  );
+});
+
+test("preparation checks both exact current job and stable recovery provenance before saving intent", async () => {
+  await withCumulativeState({}, async (f) => {
+    await assert.rejects(
+      f.prepare(async (current) => ({ ...current, producerJobId: current.producerJobId + 1 })),
+      /Recovery state current job differs/,
+    );
+    assert.deepEqual(await readdir(f.destination), []);
+  });
+  await withCumulativeState({ archived: { targetSha256: "1".repeat(64) } }, async (f) => {
+    await assert.rejects(f.prepare(), /Archived stable recovery intent differs/);
+    assert.deepEqual(await readdir(f.destination), []);
+  });
+});
+
+test("standalone cumulative readers authenticate their own ZIP and never inspect restore payloads", async () => {
+  const fault = {
+    removeAfterStatus: recoveryMember("selection-partial.json"),
+    members: terminalMembers,
+  };
+  await withCumulativeState({ ...fault, priorIntent: true, expectedArchiveScans: 2 }, async (f) => {
+    await f.terminalScan();
+    assert.equal(f.downloads.length, 2);
+    assert.equal((await f.readPriorIntent())?.producerJobId, currentStateIntent.producerJobId);
+    assert.equal(f.downloads.length, 4, "Standalone operations must not share archive custody");
+    assert.deepEqual(await readdir(f.destination), []);
+  });
+  await withCumulativeState({ ...fault, job: { conclusion: "success" } }, async (f) => {
+    await assert.rejects(f.readPriorIntent(), /Completed post-cutover recovery cannot be rerun/);
+    assert.equal(f.downloads.length, 2);
+  });
+});
+
+test("cumulative restore ranks a higher stage above a newer attempt, with one ZIP per candidate", async () => {
+  const selection = Buffer.from('{ "from": "older attempt" }\n');
+  await withCumulativeState(
+    { olderMembers: { [recoveryMember("selection-complete.json")]: selection } },
+    async (f) => {
+      await f.restore();
+      assert.equal(f.downloads.length, 4);
+      assert.deepEqual(await readFile(resolve(f.out, "selection-complete.json")), selection);
+      assert.equal(
+        JSON.parse(await readFile(resolve(f.out, "recovery-status.json"), "utf8")).stage,
+        "selection-complete",
+      );
+    },
+  );
+});
+
+test("losing cumulative packets cannot veto the winner with missing or invalid restore payload", async () => {
+  for (const fault of [
+    { removeAfterStatus: recoveryMember("selection-partial.json") },
+    { extraAfterStatus: { [recoveryMember("selection-partial.json")]: Buffer.from("not JSON") } },
+  ]) {
+    const selection = Buffer.from('{ "from": "older attempt" }');
+    await withCumulativeState(
+      {
+        ...fault,
+        olderMembers: {
+          [recoveryMember("selection-complete.json")]: selection,
+          [recoveryMember("selection-partial.json")]: legacyPartial,
+        },
+      },
+      async (f) => {
+        await f.prepare(async (current) => {
+          assert.equal(f.downloads.length, 4);
+          assert.equal(
+            (await readdir(f.scratch)).filter((name) => name.startsWith("fortipi-artifact-"))
+              .length,
+            1,
+          );
+          return current;
+        });
+        assert.equal(f.downloads.length, 4);
+        assert.deepEqual(await readFile(resolve(f.out, "selection-complete.json")), selection);
+        assert.deepEqual(await readFile(resolve(f.out, "selection-partial.json")), legacyPartial);
+      },
+    );
+  }
+});
+
+test("a lower ranked cumulative candidate still needs a closed inventory", async () => {
+  await withCumulativeState(
+    { olderMembers: { "devices/initial/other.json": Buffer.from("{}") } },
+    async (f) => {
+      await assert.rejects(
+        f.prepare(async () => assert.fail("Invalid inventory must stop preparation")),
+        /Unexpected directory artifact member/,
+      );
+      assert.equal(f.downloads.length, 4);
+      assert.deepEqual(await readdir(f.destination), []);
+    },
+  );
+});
+
+test("cumulative destination conflicts leave no new cumulative outputs", async () => {
+  for (const matches of [true, false]) {
+    const dedicated = Buffer.from('{ "phase": "dedicated" }\n');
+    const cumulative = matches ? dedicated : Buffer.from('{ "phase": "cumulative" }\n');
+    await withCumulativeState(
+      {
+        dedicatedPhaseB: dedicated,
+        members: { [recoveryMember("phase-b-checkpoint.json")]: cumulative },
+      },
+      async (f) => {
+        await mkdir(f.out);
+        if (matches) {
+          await f.restore();
+          assert.deepEqual(await readFile(resolve(f.out, "recovery-status.json")), f.statusBytes);
+        } else {
+          await assert.rejects(f.restore(), /Conflicting cumulative recovery destination bytes/);
+          assert.deepEqual(await readdir(f.out), ["phase-b-checkpoint.json"]);
+          assert.deepEqual(await readdir(f.destination), ["post-cutover-recovery"]);
+        }
+        assert.deepEqual(await readFile(resolve(f.out, "phase-b-checkpoint.json")), dedicated);
+      },
+    );
+  }
+  for (const conflict of ["file", "parent", "bytes"] as const) {
+    await withCumulativeState(
+      { members: { "devices/initial/seed.json": exactDeployment } },
+      async (f) => {
+        const devices = resolve(f.destination, "devices");
+        const outside = resolve(f.scratch, "outside");
+        if (conflict === "parent") {
+          await mkdir(outside);
+          await symlink(outside, devices);
+        } else {
+          await mkdir(resolve(devices, "initial"), { recursive: true });
+          const seed = resolve(devices, "initial/seed.json");
+          if (conflict === "file") {
+            await writeFile(outside, exactDeployment);
+            await symlink(outside, seed);
+          } else await writeFile(seed, Buffer.alloc(exactDeployment.length + 1));
+        }
+        const expected =
+          conflict === "bytes" ? /Artifact byte bound/ : /Unsafe cumulative recovery destination/;
+        await assert.rejects(f.restore(), expected);
+        assert.deepEqual(await readdir(f.destination), ["devices"]);
+      },
+    );
+  }
+});
+
+test("cumulative restore checks creation permissions before publishing any output", async () => {
+  for (const existing of ["devices", "devices/initial"]) {
+    await withCumulativeState(
+      { members: { "devices/initial/seed.json": exactDeployment } },
+      async (f) => {
+        const parent = resolve(f.destination, existing);
+        await mkdir(parent, { recursive: true, mode: 0o700 });
+        await chmod(parent, 0o555);
+        try {
+          await assert.rejects(
+            f.restore(),
+            /Cumulative recovery parent is not writable and searchable/,
+          );
+          assert.deepEqual(await readdir(f.destination), ["devices"]);
+          assert.deepEqual(await readdir(parent), []);
+        } finally {
+          await chmod(parent, 0o700);
+        }
+      },
+    );
+  }
+  await withCumulativeState(
+    { members: { "devices/initial/seed.json": exactDeployment } },
+    async (f) => {
+      const parent = resolve(f.destination, "devices/initial");
+      const seed = resolve(parent, "seed.json");
+      await mkdir(parent, { recursive: true, mode: 0o700 });
+      await writeFile(seed, exactDeployment, { mode: 0o600 });
+      await chmod(parent, 0o555);
+      try {
+        await f.restore();
+        assert.deepEqual(await readFile(seed), exactDeployment);
+        assert.deepEqual(await readFile(resolve(f.out, "recovery-status.json")), f.statusBytes);
+      } finally {
+        await chmod(parent, 0o700);
+      }
+    },
+  );
+});
+
+test("cumulative intake refuses unprotected archive scratch before downloading", async () => {
+  await withCumulativeState({}, async (f) => {
+    await chmod(f.scratch, 0o777);
+    await assert.rejects(f.restore(), /Unsafe directory artifact scratch/);
+    assert.deepEqual(f.downloads, []);
+    assert.deepEqual(await readdir(f.destination), []);
+  });
+});
+
+test("cumulative restore ignores a current-attempt archive", async () => {
+  await withCumulativeState({ artifact: { name: `${recoveryStateName}-3` } }, async (f) => {
+    await f.restore();
+    assert.deepEqual(f.downloads, []);
+    assert.deepEqual(await readdir(f.destination), []);
+  });
+});
+
+test("cumulative failed/cancelled terminal restores exact republish inputs, success refuses", async () => {
+  const device = Buffer.from('{ "exact": "device" }\n');
+  for (const conclusion of ["failure", "cancelled", "success"]) {
+    await withCumulativeState(
+      {
+        job: { conclusion },
+        members: {
+          ...terminalMembers,
+          "devices/ownership/ownership.json": device,
+        },
+      },
+      async (f) => {
+        if (conclusion === "success") {
+          await assert.rejects(f.restore(), /Completed recovery cannot be restored for rerun/);
+          assert.deepEqual(await readdir(f.destination), []);
+        } else {
+          await f.restore();
+          assert.deepEqual(
+            await readFile(resolve(f.out, "prior-post-cutover-recovery-receipt.json")),
+            exactReceipt,
+          );
+          assert.deepEqual(await readFile(resolve(f.out, "recovery-status.json")), f.statusBytes);
+          assert.deepEqual(
+            await readFile(resolve(f.destination, "devices/ownership/ownership.json")),
+            device,
+          );
+          await assert.rejects(readFile(resolve(f.out, "post-cutover-recovery-receipt.json")), {
+            code: "ENOENT",
+          });
+        }
+        assert.equal(f.downloads.length, 2);
+      },
+    );
+  }
+});
+
+test("cumulative ZIP intake refuses independently invalid provenance, timestamps, digest and inventory before output", async (t) => {
+  const padded = (length: number) => Buffer.from(JSON.stringify({ padding: "a".repeat(length) }));
+  const faults: [string, StateFixture, RegExp, number][] = [
+    [
+      "noncanonical name",
+      { artifact: { name: `${recoveryStateName}-02` } },
+      /Noncanonical recovery state artifact name/,
+      0,
+    ],
+    [
+      "source",
+      {
+        artifact: {
+          workflow_run: { ...recoveryArtifact("").workflow_run, head_sha: "0".repeat(40) },
+        },
+      },
+      /Recovery state source differs/,
+      0,
+    ],
+    [
+      "producer name",
+      { job: { name: "live-device-a" } },
+      /Missing or duplicate recovery state producer job/,
+      0,
+    ],
+    ["job attempt", { job: { run_attempt: 1 } }, /Recovery state job attempt differs/, 0],
+    [
+      "producer is current job",
+      { job: { id: currentStateIntent.producerJobId } },
+      /Recovery state producer is the current job/,
+      0,
+    ],
+    [
+      "artifact next millisecond",
+      { artifact: { created_at: nextMillisecond } },
+      /Recovery state artifact outside prior producer window/,
+      0,
+    ],
+    [
+      "archived producer id",
+      { archived: { producerJobId: 201 } },
+      /Archived recovery intent job differs/,
+      2,
+    ],
+    [
+      "archived scope",
+      { archived: { scope: "other" } },
+      /Archived recovery intent scope differs/,
+      2,
+    ],
+    [
+      "archived attempt",
+      { archived: { runAttempt: 1 } },
+      /Archived recovery intent attempt differs/,
+      2,
+    ],
+    [
+      "archived next millisecond",
+      { archived: { recordedAt: nextMillisecond } },
+      /Archived recovery intent outside prior producer window/,
+      2,
+    ],
+    [
+      "fractional job end",
+      { job: { completed_at: "2026-12-23T00:01:00.998Z" } },
+      /Archived recovery intent outside prior producer window/,
+      2,
+    ],
+    [
+      "fractional artifact creation",
+      { artifact: { created_at: "2026-12-23T00:01:00.998Z" } },
+      /Archived recovery intent outside prior producer window/,
+      2,
+    ],
+    [
+      "current bound",
+      { currentRecordedAt: "2026-12-23T00:01:00.998Z" },
+      /Archived recovery intent outside prior producer window/,
+      2,
+    ],
+    [
+      "digest",
+      { artifact: { digest: `sha256:${"0".repeat(64)}` } },
+      /GitHub archive digest mismatch/,
+      2,
+    ],
+    [
+      "missing claimed member",
+      { removeAfterStatus: recoveryMember("selection-partial.json") },
+      /Required recovery member missing: .*selection-partial\.json/,
+      2,
+    ],
+    [
+      "unsupported partial version",
+      {
+        members: { [recoveryMember("selection-partial.json")]: Buffer.from('{"schemaVersion":2}') },
+      },
+      /Unsupported archived selection partial/,
+      2,
+    ],
+    [
+      "unexpected member",
+      { extraAfterStatus: { [recoveryMember("unrecognized.json")]: Buffer.from("{}") } },
+      /Unexpected directory artifact member/,
+      2,
+    ],
+    [
+      "invalid optional JSON",
+      { members: { "devices/initial/seed.json": Buffer.from("not JSON") } },
+      /JSON/,
+      2,
+    ],
+    [
+      "member bound",
+      { members: { "deployment.json": padded(65_536) } },
+      /Directory artifact member byte bound/,
+      2,
+    ],
+    [
+      "aggregate bound",
+      {
+        members: Object.fromEntries(
+          [
+            ...[
+              "phase-b-checkpoint.json",
+              "phase-f-checkpoint.json",
+              "post-cutover-recovery-draft.json",
+              "selection-complete.json",
+            ].map(recoveryMember),
+            "selection/selection.json",
+            "selection/ownership/selection-ownership.json",
+            "selection/custody/selection-custody.json",
+            "devices/ownership/ownership.json",
+            "devices/initial/seed.json",
+          ].map((name) => [name, padded(1_000_000)]),
+        ),
+      },
+      /ZIP aggregate read byte bound/,
+      2,
+    ],
+    ["inventory count bound", { inventory: "count" }, /ZIP inventory count bound/, 2],
+    [
+      "declared inventory byte bound",
+      { inventory: "declared-size" },
+      /ZIP inventory byte bound/,
+      2,
+    ],
+    ["compressed archive bound", { oversizedDownload: true }, /Artifact download byte bound/, 2],
+  ];
+  for (const [name, input, expected, downloads] of faults)
+    await t.test(name, async () => {
+      await withCumulativeState(input, async (f) => {
+        await assert.rejects(f.restore(), expected);
+        assert.equal(f.downloads.length, downloads);
+        assert.deepEqual(await readdir(f.destination), []);
+      });
+    });
 });

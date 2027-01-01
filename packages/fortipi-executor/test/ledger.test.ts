@@ -12,6 +12,88 @@ import { assignment, fixture } from "./fixtures/daemon.ts";
 
 const exec = promisify(execFile);
 const daemon = fileURLToPath(new URL("./fixtures/daemon.ts", import.meta.url));
+
+test("retained snapshot keeps closed rows with their metadata across connections", async () => {
+  const f = await fixture();
+  try {
+    const closed = await assignment("never execute the synthetic ledger row");
+    const active = structuredClone(closed);
+    active.identity.jobId = "retained-readback-active";
+    active.identity.executionId = "retained-readback-execution";
+    if (active.identity.lease.ownerKind !== "job") throw new Error("job lease fixture required");
+    active.identity.lease.jobId = active.identity.jobId;
+    const terminal = f.ledger.admit(closed, "retained-closed");
+    f.ledger.admit(active, "retained-active");
+    terminal.state = "closed";
+    const mark = `cleanup_done_${closed.identity.executionId}`;
+    const secondMark = `cleanup_done_${active.identity.executionId}`;
+    const root = "retained-snapshot-root";
+    f.ledger.transaction(() => {
+      f.ledger.put(terminal);
+      f.ledger.saveRecord("stages", mark, { manifestHash: "first" });
+      f.ledger.pin(root, closed.identity.jobId);
+    });
+    assert.deepEqual(f.ledger.identities(), [active.identity]);
+    const reopened = await Ledger.open(f.directory, f.ledger.ledgerId, f.ledger.limits);
+    try {
+      assert.deepEqual(reopened.identities(), [active.identity]);
+      const publish = () =>
+        f.ledger.transaction(() => {
+          terminal.assignment.identity.lease.leaseVersion = 2;
+          f.ledger.put(terminal);
+          f.ledger.saveRecord("stages", secondMark, { manifestHash: "second" });
+          f.ledger.release(root, closed.identity.jobId);
+        });
+      reopened.readSnapshot(() => {
+        const rows = reopened.retainedJobs();
+        assert.deepEqual(
+          new Map(rows.map(({ assignment, state }) => [assignment.identity.jobId, state])),
+          new Map([
+            [closed.identity.jobId, "closed"],
+            [active.identity.jobId, "pending"],
+          ]),
+        );
+        assert.throws(publish, /database is locked/i);
+        assert.deepEqual(reopened.record("stages", mark), { manifestHash: "first" });
+        assert.equal(reopened.record("stages", secondMark), undefined);
+        assert.equal(reopened.rootAvailable(root), false);
+        assert.equal(
+          reopened.get(closed.identity.jobId)?.assignment.identity.lease.leaseVersion,
+          1,
+        );
+      });
+      publish();
+      reopened.readSnapshot(() => {
+        assert.deepEqual(reopened.record("stages", secondMark), { manifestHash: "second" });
+        assert.equal(reopened.rootAvailable(root), true);
+        assert.equal(
+          reopened.retainedJobs().find(({ state }) => state === "closed")?.assignment.identity.lease
+            .leaseVersion,
+          2,
+        );
+      });
+      assert.deepEqual(reopened.identities(), [active.identity]);
+    } finally {
+      reopened.close();
+    }
+    const bounded = await Ledger.open(f.directory, f.ledger.ledgerId, {
+      ...f.ledger.limits,
+      historyRows: 1,
+    });
+    try {
+      assert.throws(
+        () => bounded.readSnapshot(() => bounded.retainedJobs()),
+        /history bound exceeded/,
+      );
+      assert.deepEqual(bounded.identities(), [active.identity]);
+    } finally {
+      bounded.close();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("FULL start intent survives abrupt process exit; reopen cannot win another start", async () => {
   const f = await fixture();
   try {

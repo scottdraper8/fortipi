@@ -261,6 +261,16 @@ export function unstaleEnvironment(input: NodeJS.ProcessEnv = process.env): Node
     "CI",
   ])
     if (input[key]) env[key] = input[key];
+  const proxy = input.FORTIPI_UNSTALE_COVERAGE_PROXY;
+  if (proxy !== undefined) {
+    const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(proxy);
+    const port = Number(match?.[1]);
+    assert.ok(
+      match?.[0] === proxy && port >= 1024 && port <= 65535,
+      "Expected a canonical private loopback CONNECT proxy for public Unstale coverage",
+    );
+    env.HTTPS_PROXY = proxy;
+  }
   return env;
 }
 

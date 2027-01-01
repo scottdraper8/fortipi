@@ -23,6 +23,93 @@ import {
 } from "../../verify-release-gates.ts";
 import { candidate, discard, httpFixture, temporary } from "./fixtures.ts";
 
+test("target slot must match its backend before provider or application reads", async () => {
+  const account = "a".repeat(32);
+  const accountBindingSha256 = sha256(account);
+  const operator = object(
+    await readJson(
+      resolve(repository, "packages/fortipi-cli/templates/operator-config.example.json"),
+    ),
+  );
+  const free = { schemaVersion: 1, backend: "free", accountBindingSha256, operator } as const;
+  assertTarget(free);
+  assertTarget({ ...free, slot: "production" });
+
+  function paidOperator(capability: "loader" | "containers", execution: Record<string, unknown>) {
+    const paid = structuredClone(operator);
+    const deploymentId = "d".repeat(64);
+    object(paid.deployment).deploymentId = deploymentId;
+    const runtime = object(paid.runtime);
+    Object.assign(object(runtime.infrastructure), {
+      profile: "verified",
+      accountPlan: "paid",
+      capabilities: [
+        { capability, state: "available", accountPlan: "paid", deploymentId, observedAt: 1 },
+      ],
+    });
+    runtime.execution = execution;
+    return paid;
+  }
+  const paid = {
+    ...free,
+    backend: "cloud-js",
+    operator: paidOperator("loader", {
+      kind: "cloud-js",
+      backendId: "js",
+      modules: [],
+      egress: [],
+      onInterrupt: "fail",
+    }),
+    paidAuthorized: true,
+  } as const;
+  assertTarget({ ...paid, slot: "paid-validation" });
+
+  const linux = {
+    ...paid,
+    backend: "linux",
+    operator: paidOperator("containers", {
+      kind: "linux",
+      backendId: "linux",
+      host: "container",
+      imageDigest: `sha256:${"f".repeat(64)}`,
+      runtime: { cpuMs: 1, memoryBytes: 1, timeoutMs: 1 },
+    }),
+    containerApplicationId: "c".repeat(32),
+    containerApplicationName: "fixture-container",
+  } as const;
+  assertTarget({ ...linux, slot: "paid-validation" });
+
+  let requests = 0;
+  const server = await httpFixture((_request, response) => {
+    requests++;
+    response.writeHead(500).end();
+  });
+  try {
+    const read = cloudflareRequest(
+      account,
+      accountBindingSha256,
+      "synthetic-slot-reader",
+      server.transport,
+    );
+    const c = candidate();
+    for (const [target, error] of [
+      [{ ...free, slot: "paid-validation" }, /Free target must use the production slot/],
+      [paid, /Paid target requires the paid-validation slot/],
+      [{ ...paid, slot: "production" }, /Paid target requires the paid-validation slot/],
+      [linux, /Paid target requires the paid-validation slot/],
+      [{ ...linux, slot: "production" }, /Paid target requires the paid-validation slot/],
+    ] as const) {
+      await assert.rejects(
+        observeDeployment(c, sha256("slot-candidate"), target, "", {}, read, server.transport),
+        error,
+      );
+    }
+    assert.equal(requests, 0);
+  } finally {
+    await server.close();
+  }
+});
+
 test("protected metadata reader admits only the exact recovery namespace inventory and retains its request bound", async () => {
   const account = "a".repeat(32);
   const path = "/workers/durable_objects/namespaces?page=1&per_page=1000";
@@ -343,6 +430,7 @@ test("Linux observation binds runtime container, application, namespace and imag
       schemaVersion: 1,
       accountBindingSha256: sha256(accountId),
       backend: "linux",
+      slot: "paid-validation",
       operator,
       containerApplicationId: applicationId,
       containerApplicationName: containerName,

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type * as D from "../../src/boundary/dto.js";
 import type { Env } from "../../src/boundary/env.js";
@@ -15,9 +16,17 @@ import {
 
 export { HostProbe } from "../backends/host-rpc-worker.js";
 
-/** Actual binding application plus a test-only post-transaction response barrier. */
+const realNow = Date.now;
+const retirementClock = new AsyncLocalStorage<number>();
+// Scope the projected time across the retirement mutex await, not across other RPCs or alarms.
+Date.now = () => retirementClock.getStore() ?? realNow();
+
+/** Actual Workspace authority with test-only controls. */
 export class WorkspaceObject extends WorkspaceBase {
   #releaseSnapshot: (() => void) | undefined;
+  async retireStoreAt(ctx: D.AuthContext, input: D.StoreLookup, now: number) {
+    return retirementClock.run(now, () => super.retireStore(ctx, input));
+  }
   override stub(name: string): ReturnType<WorkspaceBase["stub"]> {
     if (name.startsWith("fortipi:child:") && this.state.get("test-storage-track"))
       this.state.put(`test-storage-activation:${name}`, true);
@@ -572,6 +581,7 @@ type Call =
   | { kind: "store"; input: D.StoreLookup }
   | { kind: "initialize"; input: D.StoreAllocation }
   | { kind: "retire"; input: D.StoreLookup }
+  | { kind: "retire-at"; input: D.StoreLookup; now: number }
   | {
       kind: "capacity";
       input: {
@@ -611,6 +621,13 @@ export default {
           Date.now() + 5000,
         ),
       );
+    const receivedAt = Date.now();
+    const rpc = url.pathname === "/rpc" ? await request.json<Call>() : undefined;
+    const retirementAt = rpc?.kind === "retire-at" ? rpc.now : undefined;
+    if (rpc?.kind === "retire-at" && !Number.isSafeInteger(retirementAt))
+      throw new Error("Invalid fixture retirement time");
+    // Issue the retirement request in its own clock domain with the ordinary deadline window.
+    const authenticatedAt = retirementAt ?? receivedAt;
     const ctx: D.AuthContext = {
       deploymentId: "test-deployment",
       principalId: "principal",
@@ -619,9 +636,9 @@ export default {
       generation: 1,
       grantVersion: 1,
       requestId: request.headers.get("x-test-request-id") ?? "request",
-      authenticatedAt: Date.now(),
+      authenticatedAt,
       credentialExpiresAt: null,
-      deadline: Date.now() + 30_000,
+      deadline: authenticatedAt + 30_000,
       registrationId: "registration",
       grants: [
         {
@@ -697,8 +714,9 @@ export default {
       ctx.registrationId = "recovery-registration";
     }
     if (request.headers.get("x-test-unregistered") === "1") delete ctx.registrationId;
-    if (request.headers.get("x-test-expired") === "1") ctx.credentialExpiresAt = Date.now() - 1;
-    if (request.headers.get("x-test-short-deadline") === "1") ctx.deadline = Date.now() + 300;
+    if (request.headers.get("x-test-expired") === "1")
+      ctx.credentialExpiresAt = authenticatedAt - 1;
+    if (request.headers.get("x-test-short-deadline") === "1") ctx.deadline = authenticatedAt + 300;
     if (request.headers.get("x-test-other-agent") === "1")
       for (const grant of ctx.grants) grant.resources.agentIds = ["other"];
     if (request.headers.get("x-test-other-tool") === "1")
@@ -971,7 +989,7 @@ export default {
         headers.set(internalHeader, JSON.stringify({ auth: ctx }));
       return authority.fetch(new Request(request, { headers }));
     }
-    const call = (await request.json()) as Call;
+    const call = rpc === undefined ? await request.json<Call>() : rpc;
     switch (call.kind) {
       case "export":
         return Response.json(await authority.exportData(ctx, call.input));
@@ -1093,6 +1111,11 @@ export default {
         );
       case "retire":
         return Response.json(await authority.retireStore(ctx, call.input));
+      case "retire-at": {
+        if (retirementAt === undefined) throw new Error("Expected explicit fixture retirement RPC");
+        const fixture = authority as typeof authority & Pick<WorkspaceObject, "retireStoreAt">;
+        return Response.json(await fixture.retireStoreAt(ctx, call.input, retirementAt));
+      }
       case "delete":
         return Response.json(await authority.deleteStore(ctx, call.input));
     }

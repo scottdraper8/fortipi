@@ -9926,6 +9926,25 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "not published"
     },
+    "js-yaml@4.3.3": {
+      "name": "js-yaml",
+      "version": "4.3.3",
+      "integrity": "sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==",
+      "published": "2026-12-06T17:38:35.506Z",
+      "reviewedAt": "2026-12-31T04:50:25.496Z",
+      "license": "MIT",
+      "archiveSha256": "a8204ded396592e771777d42bf8772892b99cb5c785bff889e7a430cf761fb3c",
+      "manifestSha256": "ac45cef1b096171fdc6e35805928607f3e20fb435f212b86d665feecb861abc6",
+      "engines": {},
+      "peers": {},
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/LICENSE": "a07bc24468b9654ce76a547d47a2db282d07733b715db4c73a98bd63961f9550"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "not published"
+    },
     "js-yaml@5.5.0": {
       "name": "js-yaml",
       "version": "5.5.0",
@@ -11721,15 +11740,15 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "verified 2026-11-21T04:34:52.387Z: npm publish and SLSA, trusted Sigstore roots, registry ECDSA, Fulcio/SCT, Merkle inclusion and signed checkpoints; exact compressed subject; https://github.com/isaacs/node-tar@eb92e178af52cd191d48eb70a846f61cc4dade1b; reverify exact release inputs"
     },
-    "tar@8.1.0": {
+    "tar@8.2.3": {
       "name": "tar",
-      "version": "8.1.0",
-      "integrity": "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw==",
-      "published": "2026-12-02T20:15:17.439Z",
-      "reviewedAt": "2026-12-03T06:14:18.422Z",
+      "version": "8.2.3",
+      "integrity": "sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==",
+      "published": "2026-12-28T00:16:24.573Z",
+      "reviewedAt": "2026-12-29T22:43:02.513Z",
       "license": "BlueOak-1.0.0",
-      "archiveSha256": "025f45c1ad5cffea5a1a45a95d04212848d57f6e1b7ff49440238acb1f77d7ba",
-      "manifestSha256": "086bb1f1b06b1f0f35b2ff86151cd889b2abfa03a4a7ef8728e2240ec31dabad",
+      "archiveSha256": "6daf1985a393659648aa9a3a7d845fb5157f88cb511437a943008ccecae65ea8",
+      "manifestSha256": "5056d305ab4dab909c6d14129e05a2fe6fc812750f930d079a85e0aa6e234b6f",
       "engines": {
         "node": ">=22"
       },
@@ -11740,7 +11759,7 @@
         "package/LICENSE.md": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004"
       },
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
-      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/tar@8.1.0; Sigstore transparency verification required at release"
+      "provenance": "published https://registry.npmjs.org/-/npm/v1/attestations/tar@8.2.3; Sigstore transparency verification required at release"
     },
     "tinyglobby@0.2.17": {
       "name": "tinyglobby",
@@ -12528,6 +12547,30 @@
       "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
       "provenance": "not published"
     },
+    "ws@8.23.4": {
+      "name": "ws",
+      "version": "8.23.4",
+      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
+      "published": "2026-12-18T17:26:21.695Z",
+      "reviewedAt": "2026-12-31T04:50:25.579Z",
+      "license": "MIT",
+      "archiveSha256": "59990f8b4b3109a7ad3ce00796bf5bfc59a87e2897e9d104b799e0517339ac76",
+      "manifestSha256": "70fb17fd7402375eae4abad2807c0fde68f00f63b94b73597d5cb41b23cca9cf",
+      "engines": {
+        "node": ">=10.0.0"
+      },
+      "peers": {
+        "bufferutil": "^4.0.1",
+        "utf-8-validate": ">=5.0.2"
+      },
+      "lifecycle": {},
+      "scriptFiles": {},
+      "licenses": {
+        "package/LICENSE": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef"
+      },
+      "signature": "verified SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "provenance": "not published"
+    },
     "yallist@5.0.0": {
       "name": "yallist",
       "version": "5.0.0",
@@ -12743,11 +12786,6 @@
       "expires": "2026-11-25T15:14:02.835Z",
       "integrity": "sha512-/3Aj5aiG+Iz8yDBJJb/GFDsptr9ONk3n1wZUIERuU+pVXMIslBaOnrTYJI5QVVXZ9jE494myQHiIvFrjQCBYeQ=="
     },
-    "tar@8.1.0": {
-      "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
-      "expires": "2026-12-03T20:15:17.439Z",
-      "integrity": "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw=="
-    },
     "node-gyp@13.2.0": {
       "reason": "Exact approved current release; archive SRI, registry signature, lifecycle, license and exact-version OSV reviewed for foundation",
       "expires": "2026-12-10T06:56:18.131Z",
@@ -12770,7 +12808,7 @@
     }
   },
   "advisory": {
-    "checkedAt": "2026-12-25T09:00:01.777Z",
+    "checkedAt": "2026-12-31T04:50:27.146Z",
     "identities": 422,
     "findings": []
   }
