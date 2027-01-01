@@ -117,3 +117,16 @@ diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
  			},
  			useFipsEndpoint: async () => {
  				const providedRegion = typeof region === "string" ? region : await region();
+diff --git a/package.json b/package.json
+index 907541acf58438f5ba1d4bcbb35f2168a38d0920..adce200633f1eda277a3af61a62cfbd1061bfa8f 100644
+--- a/package.json
++++ b/package.json
+@@ -74,7 +74,7 @@
+     "devtools-protocol": "0.0.1182435",
+     "esbuild": "0.28.2",
+     "path-to-regexp": "6.3.0",
+-    "undici": "7.30.2",
++    "undici": "7.30.5",
+     "unenv": "2.0.0-rc.24",
+     "workerd": "1.20261207.1",
+     "@cloudflare/unenv-preset": "2.16.2",

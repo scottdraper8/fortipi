@@ -39,10 +39,12 @@ export interface RuntimeArchiveSource {
   version: string;
   integrity: string;
   archiveSha256: string;
+  /** Digest of the original archive member; transformed members are bound by the patch review. */
   manifestSha256: string;
   externalNative: boolean;
   platform: { os: readonly string[]; cpu: readonly string[]; libc: readonly string[] } | null;
   nativeFiles: readonly string[];
+  /** Effective source manifest after any reviewed patch. */
   manifest: Readonly<Record<string, unknown>> | null;
   files: readonly RuntimeFileRecord[];
   sourceAliases: readonly { archivePath: string; path: string }[];
@@ -575,8 +577,14 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     assert.equal(fact.integrity, locked.resolution.integrity);
     if (policyNative.has(id))
       assert.equal(fact.license, policyNative.get(id), `Native policy license differs: ${id}`);
+    const patch = patches[id] ?? null;
     const externalNative = Boolean(locked.os || locked.cpu || locked.libc);
     if (externalNative) {
+      assert.equal(
+        patch,
+        null,
+        `Cannot apply a source patch to a deferred platform archive: ${id}`,
+      );
       archives.push({
         id,
         name: fact.name,
@@ -600,9 +608,16 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     const files = await reviewedFiles(raw).catch((cause: unknown) => {
       throw new Error(`Runtime source archive rejected: ${id}`, { cause });
     });
-    const manifest = reviewedManifest(files.bytes.get("package.json"), fact);
-    const patch = patches[id] ?? null;
-    if (patch) await applyReviewedPatch(patch, root, files);
+    let manifest = reviewedManifest(files.bytes.get("package.json"), fact);
+    if (patch) {
+      await applyReviewedPatch(patch, root, files);
+      const manifestPatch = patch.files["package.json"];
+      if (manifestPatch)
+        manifest = reviewedManifest(files.bytes.get("package.json"), {
+          ...fact,
+          manifestSha256: manifestPatch.patchedSha256,
+        });
+    }
     const nativeFiles = nativeFilePaths(files.records);
     archives.push({
       id,
@@ -707,6 +722,35 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
   return closure;
 }
 
+async function producerEnvironment(control: string) {
+  const auth = resolve(control, "empty-auth");
+  const global = resolve(control, "empty-global");
+  await writeFile(auth, "", { flag: "wx", mode: 0o600 });
+  await writeFile(global, "", { flag: "wx", mode: 0o600 });
+  const home = resolve(control, "home");
+  const temp = resolve(control, "tmp");
+  await mkdir(home, { mode: 0o700 });
+  await mkdir(temp, { mode: 0o700 });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    LANG: "C.UTF-8",
+    NPM_CONFIG_USERCONFIG: auth,
+    NPM_CONFIG_GLOBALCONFIG: global,
+    HOME: home,
+    TMPDIR: temp,
+    XDG_CONFIG_HOME: resolve(home, "config"),
+    XDG_CACHE_HOME: resolve(home, "cache"),
+    XDG_DATA_HOME: resolve(home, "data"),
+    XDG_STATE_HOME: resolve(home, "state"),
+    XDG_RUNTIME_DIR: temp,
+    ...(process.platform === "win32"
+      ? { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp }
+      : {}),
+    ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+  };
+  return { auth, env };
+}
+
 /** Supported producer reification; it never changes vendor metadata or source policy. */
 export async function createRuntimeLayout(
   closure: RuntimeClosure,
@@ -722,17 +766,7 @@ export async function createRuntimeLayout(
   await mkdir(destination, { mode: 0o700 }); // Exclusive, including for proof runs.
   const control = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-producer-config-"));
   try {
-    const auth = resolve(control, "empty-auth");
-    const global = resolve(control, "empty-global");
-    await writeFile(auth, "", { flag: "wx", mode: 0o600 });
-    await writeFile(global, "", { flag: "wx", mode: 0o600 });
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      LANG: "C.UTF-8",
-      NPM_CONFIG_USERCONFIG: auth,
-      NPM_CONFIG_GLOBALCONFIG: global,
-      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    };
+    const { auth, env } = await producerEnvironment(control);
     const pnpm = await pnpmExecutable();
     await verifyPnpmExecutable(pnpm, env);
     // Deployment's credential-free environment must use the same content store
@@ -1061,17 +1095,7 @@ export async function createRuntimeBundle(
 
   const control = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-bundle-control-"));
   try {
-    const auth = resolve(control, "empty-auth");
-    const global = resolve(control, "empty-global");
-    await writeFile(auth, "", { flag: "wx", mode: 0o600 });
-    await writeFile(global, "", { flag: "wx", mode: 0o600 });
-    const env = {
-      PATH: process.env.PATH,
-      LANG: "C.UTF-8",
-      NPM_CONFIG_USERCONFIG: auth,
-      NPM_CONFIG_GLOBALCONFIG: global,
-      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    };
+    const { auth, env } = await producerEnvironment(control);
     const pnpm = await pnpmExecutable();
     await verifyPnpmExecutable(pnpm, env);
     const run = async (args: string[]) =>
@@ -1080,6 +1104,7 @@ export async function createRuntimeBundle(
         [
           "--ignore-workspace",
           "--ignore-scripts",
+          "--offline",
           "--npmrc-auth-file",
           auth,
           "pack",
@@ -1307,7 +1332,13 @@ async function verifyPackedEdges(
     const context = contexts.get(key)!;
     const item = itemFor(key);
     assert.ok(!item.externalNative);
-    assert.equal(hash(manifests.get(path)!), item.manifestSha256);
+    const manifest = manifests.get(path);
+    assert.ok(manifest, `Missing packed manifest: ${key}`);
+    assert.equal(
+      hash(manifest),
+      item.patch?.files["package.json"]?.patchedSha256 ?? item.manifestSha256,
+      `Packed manifest differs: ${key}`,
+    );
     addresses.set(path, key);
     for (const [name, reference] of Object.entries({
       ...context.dependencies,
