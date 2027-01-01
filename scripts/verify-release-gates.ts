@@ -262,12 +262,15 @@ export function string(value: unknown, maximum = 1024): string {
   );
   return value;
 }
-export function parseJsonObject(value: unknown): Record<string, unknown> {
+export function parseJsonText(value: unknown, maximum: number): unknown {
   assert.ok(
-    typeof value === "string" && value.length > 0 && value.length <= 1024,
-    "Invalid JSON object text",
+    typeof value === "string" && value.length > 0 && value.length <= maximum,
+    "Invalid JSON text",
   );
-  return object(JSON.parse(value));
+  return JSON.parse(value);
+}
+export function parseJsonObject(value: unknown): Record<string, unknown> {
+  return object(parseJsonText(value, 1024));
 }
 export function integer(value: unknown): number {
   assert.ok(Number.isSafeInteger(value) && Number(value) > 0, "Invalid positive identity");
