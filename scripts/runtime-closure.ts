@@ -295,7 +295,7 @@ function nativeFilePaths(files: readonly RuntimeFileRecord[]) {
     .map(({ path }) => path);
 }
 
-// Both callers must authenticate the closure and check the full context before parsing.
+// Callers must authenticate the closure and check the full context before parsing.
 async function readReviewedPlatformArchive(
   closure: RuntimeClosure,
   sourceName: string,
@@ -320,7 +320,7 @@ async function readReviewedPlatformArchive(
     source.integrity,
     "Reviewed platform archive SRI changed",
   );
-  const { records, bytes: files } = await reviewedFiles(raw);
+  const { records, bytes: files, aliases } = await reviewedFiles(raw);
   const manifestBytes = files.get("package.json");
   assert.ok(
     manifestBytes && manifestBytes.length <= 1024 * 1024,
@@ -351,6 +351,7 @@ async function readReviewedPlatformArchive(
     integrity: source.integrity,
     manifest,
     records,
+    aliases,
   };
 }
 
@@ -430,7 +431,7 @@ async function readReviewedLinuxCliPlatformArchive(
 ) {
   assertTrustedRuntimeClosure(closure);
   assertRegistryLinuxCliPlatformContext(closure, sourceName, contextKey);
-  const { identity, integrity, manifest, records } = await readReviewedPlatformArchive(
+  const { identity, integrity, manifest, records, aliases } = await readReviewedPlatformArchive(
     closure,
     sourceName,
     contextKey,
@@ -440,6 +441,7 @@ async function readReviewedLinuxCliPlatformArchive(
     facts: { ...identity, peerDependencies: platformPeerDeclarations(manifest) } as const,
     integrity,
     records,
+    aliases,
   };
 }
 
@@ -460,19 +462,22 @@ export async function readRegistryLinuxCliPlatformPeers(
   return facts;
 }
 
-/** Original archive file records and declared peers, not installed bytes or modes. */
+/** Alias-free original archive file records and declared peers, not installed bytes or modes. */
 export async function readRegistryLinuxCliPlatformMembers(
   closure: RuntimeClosure,
   sourceName: string,
   contextKey: string,
   bytes: Uint8Array,
 ) {
-  const { facts, integrity, records } = await readReviewedLinuxCliPlatformArchive(
+  const { facts, integrity, records, aliases } = await readReviewedLinuxCliPlatformArchive(
     closure,
     sourceName,
     contextKey,
     bytes,
   );
+  const [alias] = aliases;
+  if (alias)
+    assert.fail(`Duplicate normalized registry CLI platform archive member: ${alias.path}`);
   const platform: Readonly<typeof facts.platform> = structuredClone(facts.platform);
   const files: readonly Readonly<RuntimeFileRecord>[] = records;
   const inventory = { ...facts, integrity, platform, files } as const;
