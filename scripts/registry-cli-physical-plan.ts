@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import {
   assertRegistryLinuxCliPlatformContext,
   projectRegistryLinuxSelection,
+  registryLinuxMismatches,
 } from "./registry-linux-projection.ts";
 import type { RegistryNpmAddress, RegistryNpmInspection } from "./registry-npm-lock.ts";
 import {
@@ -16,16 +18,22 @@ import {
   type readRegistryLinuxCliPlatformPeers,
   runtimeClosureDigest,
 } from "./runtime-closure.ts";
-import type { CandidatePackage } from "./verify-release-gates.ts";
+import { type CandidatePackage, sha256 } from "./verify-release-gates.ts";
 
 const cli = "fortipi-cli";
 const modules = "node_modules/";
 const nested = `/${modules}`;
 const digest = /^[a-f0-9]{64}$/;
 const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const require = createRequire(import.meta.url);
+
+function satisfies(version: string, range: string): boolean {
+  const semver: { satisfies(version: string, range: string): boolean } = require("semver");
+  return semver.satisfies(version, range);
+}
 
 type OwnedArchive = Readonly<
-  Pick<CandidatePackage, "sourceName" | "name" | "version" | "sha256" | "integrity">
+  Pick<CandidatePackage, "sourceName" | "name" | "version" | "sha256" | "integrity" | "entries">
 >;
 type PlatformPeers = Awaited<ReturnType<typeof readRegistryLinuxCliPlatformPeers>>;
 type Conveyance = ReturnType<typeof verifyRegistryOwnerConveyance>;
@@ -43,13 +51,15 @@ interface Inputs {
   readonly conveyance: Conveyance;
   readonly inspection: Pick<RegistryNpmInspection, "roots" | "addresses" | "lockSha256">;
   readonly platformPeers: readonly PlatformPeers[];
+  /** Exact candidate pack root manifests from the original scoped cache inspection. */
+  readonly packedManifests: Readonly<Record<string, Uint8Array>>;
 }
 interface Owner {
   readonly pack: OwnedArchive;
   readonly graph: Graph;
   readonly selection: Selection;
   readonly bundles: ReadonlyMap<string, string>;
-  readonly externalContexts: ReadonlyMap<string, string | null>;
+  readonly rootCuts: readonly Frontier[];
   readonly frontiers: ReadonlyMap<string, ReadonlyMap<string, Frontier>>;
 }
 interface Scope {
@@ -188,6 +198,42 @@ function withPlatformPeerManifests(
   });
 }
 
+function packedDependencies(pack: OwnedArchive, bytes: Uint8Array | undefined) {
+  const manifests = pack.entries.filter(({ path }) => path === "package.json");
+  const [expected] = manifests;
+  assert.ok(
+    bytes &&
+      bytes.byteLength > 0 &&
+      bytes.byteLength <= 1_048_576 &&
+      manifests.length === 1 &&
+      expected?.size === bytes.byteLength &&
+      expected.mode === 0o644 &&
+      expected.sha256 === sha256(bytes),
+    `Registry packed manifest differs: ${pack.name}`,
+  );
+  const manifest = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+  );
+  assert.ok(manifest && manifest.name === pack.name && manifest.version === pack.version);
+  assert.deepEqual(manifest.peerDependencies ?? {}, {}, "Unsupported owned root peers");
+  const result = new Map<string, { version: string; optional: boolean }>();
+  for (const [field, optional] of [
+    ["dependencies", false],
+    ["optionalDependencies", true],
+  ] as const) {
+    if (!Object.hasOwn(manifest, field)) continue;
+    const declarations: unknown = manifest[field];
+    assert.ok(declarations && typeof declarations === "object" && !Array.isArray(declarations));
+    const pairs = Object.entries(declarations);
+    assert.ok(pairs.length <= 512, "Registry packed dependency bound exceeded");
+    for (const [name, version] of pairs) {
+      assert.ok(packageName.exec(name)?.[0] === name && typeof version === "string");
+      result.set(name, { version, optional });
+    }
+  }
+  return result;
+}
+
 /** Pure comparison only. Structurally matching inputs and its output do not confer authority. */
 export function compareRegistryCliPhysicalPlan({
   authenticated,
@@ -195,6 +241,7 @@ export function compareRegistryCliPhysicalPlan({
   conveyance,
   inspection,
   platformPeers,
+  packedManifests,
 }: Inputs): RegistryCliPhysicalPlan {
   const { candidate, hash } = authenticated;
   const closureSha256 = runtimeClosureDigest(closure);
@@ -223,6 +270,8 @@ export function compareRegistryCliPhysicalPlan({
   const conveyed = new Map(conveyance.owners.map((row) => [row.sourceName, row]));
   assert.equal(conveyed.size, conveyance.owners.length, "Duplicate registry conveyance owner");
   const owners = new Map<string, Owner>();
+  const archivesById = new Map(archives.map((archive) => [archive.id, archive]));
+  assert.equal(Object.keys(packedManifests).length, Object.keys(projection.owners).length);
   for (const [name, graph] of Object.entries(projection.owners)) {
     const pack = packs.get(name);
     const row = pack && conveyed.get(pack.sourceName);
@@ -230,10 +279,16 @@ export function compareRegistryCliPhysicalPlan({
       pack && row?.packageName === name,
       `Missing exact registry conveyance owner: ${name}`,
     );
-    const selection =
-      pack.sourceName === cli
-        ? cliSelection
-        : projectRegistryLinuxSelection(closure, pack.sourceName);
+    const dependencies = packedDependencies(pack, own(packedManifests, name));
+    assert.deepEqual(graph.ownedEdges.optional, {}, "Unsupported optional owned roots");
+    assert.deepEqual(graph.ownedEdges.peer, {}, "Unsupported owned peer roots");
+    for (const [owned, version] of Object.entries(graph.ownedEdges.required))
+      assert.deepEqual(
+        dependencies.get(owned),
+        { version, optional: false },
+        `Missing packed owned edge: ${owned}`,
+      );
+    const bundles = new Map(row.addresses.map(({ path, context }) => [path, context]));
     const externalContexts = new Map<string, string | null>();
     for (const { archiveId, context } of row.external) {
       assert.equal(
@@ -244,18 +299,55 @@ export function compareRegistryCliPhysicalPlan({
       // An external row has no context label independent of its reviewed archive identity.
       externalContexts.set(archiveId, externalContexts.has(archiveId) ? null : context);
     }
+    const extraRoots = new Map<string, string>();
+    const rootCuts: Frontier[] = [];
+    for (const dependency of Object.keys(graph.roots))
+      assert.ok(dependencies.has(dependency), `Missing packed source root: ${dependency}`);
+    for (const [local] of bundles) {
+      if (!parent(local))
+        assert.ok(
+          dependencies.has(local.slice(modules.length)),
+          `Missing packed bundle root: ${local}`,
+        );
+    }
+    for (const [dependency, { version, optional }] of dependencies) {
+      if (own(graph.ownedEdges.required, dependency)) continue;
+      const bundling = bundles.get(`${modules}${dependency}`);
+      const root = own(graph.roots, dependency);
+      assert.ok(
+        !bundling || !root || bundling === root,
+        `Packed root conflicts with conveyed context: ${dependency}`,
+      );
+      const context = root ?? bundling ?? externalContexts.get(`${dependency}@${version}`);
+      const node = context ? own(graph.contexts, context) : undefined;
+      const archive = node && archivesById.get(node.archive.id);
+      assert.ok(
+        context && archive?.name === dependency && archive.version === version,
+        `Unbound exact packed dependency: ${dependency}`,
+      );
+      const mismatches = registryLinuxMismatches(archive);
+      if (mismatches.length) {
+        assert.ok(optional && !root, `Incompatible required packed root: ${dependency}`);
+        rootCuts.push({ parent: pack.sourceName, dependency, target: context, mismatches });
+      } else if (!root) extraRoots.set(dependency, context);
+    }
+    const selection = projectRegistryLinuxSelection(
+      closure,
+      pack.sourceName,
+      Object.fromEntries(extraRoots),
+    );
     owners.set(name, {
       pack,
       selection,
       graph,
-      externalContexts,
+      rootCuts,
       frontiers: new Map(
         [...Map.groupBy(selection.prunedFrontiers, ({ parent }) => parent)].map(([key, cuts]) => [
           key,
           new Map(cuts.map((cut) => [cut.dependency, cut])),
         ]),
       ),
-      bundles: new Map(row.addresses.map(({ path, context }) => [path, context])),
+      bundles,
     });
   }
 
@@ -297,8 +389,7 @@ export function compareRegistryCliPhysicalPlan({
       );
     } else {
       assert.ok(
-        owner.externalContexts.get(archive.id) === context &&
-          address.archive.name === archive.name &&
+        address.archive.name === archive.name &&
           address.archive.version === archive.version &&
           address.archive.sha256 === archive.archiveSha256 &&
           address.archive.integrity === archive.integrity,
@@ -344,6 +435,7 @@ export function compareRegistryCliPhysicalPlan({
   }
 
   const rootAddress = `${modules}${cliName}`;
+  const deferred: { scope: Scope; context: string; path: string }[] = [];
   bindOwner(cliName, rootAddress);
   for (const scope of owned.values()) {
     const { owner, ownerAddress } = scope;
@@ -357,18 +449,19 @@ export function compareRegistryCliPhysicalPlan({
       assert.ok(path, `Missing registry CLI source root: ${ownerAddress} -> ${context}`);
       bindContext(scope, context, path, false);
     }
-    // The producer adds the top-level bundle placements as explicit package anchors.
-    for (const [local, context] of owner.bundles) {
-      if (parent(local) || !own(owner.selection.retainedContexts, context)) continue;
-      bindContext(scope, context, `${ownerAddress}/${local}`, false);
+    for (const cut of owner.rootCuts) {
+      const resolved = nearest(ownerAddress, cut.dependency);
+      cuts.push({ ...cut, parentAddress: ownerAddress, targetAddress: resolved });
+      if (resolved) deferred.push({ scope, context: cut.target, path: resolved });
     }
   }
 
-  const deferred: { scope: Scope; context: string; path: string }[] = [];
   for (const visit of retainedVisits) {
     const { path, owner, context, node } = visit;
     const frontiers = owner.frontiers.get(context);
+    assert.equal(node.peers.kind, "verified", `Missing registry CLI manifest peers: ${context}`);
     for (const [name, target] of Object.entries({ ...node.required, ...node.optional })) {
+      if (own(node.peers.declarations, name)) continue;
       const resolved = nearest(path, name);
       const cut = frontiers?.get(name);
       if (cut) {
@@ -380,22 +473,44 @@ export function compareRegistryCliPhysicalPlan({
       assert.ok(resolved, `Missing retained registry CLI edge: ${path} -> ${target}`);
       bindContext(visit, target, resolved, false);
     }
-    assert.equal(node.peers.kind, "verified", `Missing registry CLI manifest peers: ${context}`);
+    const source = archivesById.get(node.archive.id);
+    const ordinary = {
+      ...(source?.manifest?.dependencies as object),
+      ...(source?.manifest?.optionalDependencies as object),
+    };
     for (const [name, peer] of Object.entries(node.peers.declarations)) {
-      // A peer must be available beside or above its consumer, not inside it.
-      const resolved = nearest(parent(path), name);
+      assert.ok(
+        !Object.hasOwn(ordinary, name) &&
+          (!source?.platform || peer.resolution.kind === "unresolved"),
+        `Unsupported or unverified ordinary and peer overlap: ${context} -> ${name}`,
+      );
+      // Resolve the actual nearest package first; a peer-only local shadow is invalid.
+      const resolved = nearest(path, name);
+      assert.ok(
+        !resolved || parent(resolved) !== path,
+        `Local registry CLI peer shadow: ${path} -> ${name}`,
+      );
       if (peer.resolution.kind === "unresolved") {
+        assert.ok(peer.optional && !resolved, `Unbound registry CLI peer: ${path} -> ${name}`);
+        continue;
+      }
+      const exact = peer.resolution.context;
+      const target = own(owner.graph.contexts, exact);
+      assert.ok(
+        target && satisfies(target.archive.version, peer.range),
+        `Registry CLI peer range differs: ${path} -> ${name}`,
+      );
+      const cut = frontiers?.get(name);
+      if (cut) {
         assert.ok(
-          peer.optional && !nearest(path, name),
-          `Unbound registry CLI peer: ${path} -> ${name}`,
+          peer.optional && cut.target === exact,
+          `Incompatible or different registry CLI peer: ${path} -> ${name}`,
         );
-      } else if (frontiers?.get(name)?.target === peer.resolution.context) {
-        assert.ok(peer.optional, `Incompatible required registry CLI peer: ${path} -> ${name}`);
-        if (resolved)
-          deferred.push({ scope: visit, context: peer.resolution.context, path: resolved });
+        cuts.push({ ...cut, parentAddress: path, targetAddress: resolved });
+        if (resolved) deferred.push({ scope: visit, context: exact, path: resolved });
       } else {
         assert.ok(resolved, `Missing resolved registry CLI peer: ${path} -> ${name}`);
-        bindContext(visit, peer.resolution.context, resolved, false);
+        bindContext(visit, exact, resolved, false);
       }
     }
   }

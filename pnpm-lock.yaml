@@ -227,6 +227,9 @@ importers:
       playwright:
         specifier: 1.65.1
         version: 1.65.1
+      semver:
+        specifier: 7.8.6
+        version: 7.8.6
       tar:
         specifier: 8.2.3
         version: 8.2.3

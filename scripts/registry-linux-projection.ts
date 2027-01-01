@@ -97,7 +97,8 @@ function uniqueIndex<T>(rows: readonly T[], keyOf: (row: T) => string, label: st
   return index;
 }
 
-function mismatchesFor({ platform, id }: SourceArchive): readonly Axis[] {
+/** Selector comparison only; callers authenticate and bind the source archive. */
+export function registryLinuxMismatches({ platform, id }: SourceArchive): readonly Axis[] {
   if (platform === null) return [];
   return axes.filter((axis) => {
     const values = platform?.[axis];
@@ -207,6 +208,7 @@ function sharpAnchors(
 export function projectRegistryLinuxSelection(
   source: SelectionSource,
   sourceName: string,
+  extraRoots: Readonly<Record<string, string>> = {},
 ): RegistryLinuxSelection {
   assert.ok(
     source.contexts.length <= maxRows &&
@@ -222,10 +224,10 @@ export function projectRegistryLinuxSelection(
 
   const contexts = uniqueIndex(source.contexts, (row) => row.key, "context");
   const archives = uniqueIndex(source.archives, (row) => row.id, "archive");
-  const roots = [...boundedEntries(owner.roots)];
-  const pending = new Set(roots.map(([, key]) => key));
+  const roots = new Map(boundedEntries(owner.roots));
+  const pending = new Set(roots.values());
   const graph = new Map<string, Node>();
-  let edges = roots.length;
+  let edges = roots.size;
   // Validate the owner's entire effective source graph before applying the target policy.
   for (const key of pending) {
     assert.ok(
@@ -241,7 +243,7 @@ export function projectRegistryLinuxSelection(
     const effective = effectiveEdges(context, () => {
       assert.ok(++edges <= maxEdges, "Registry Linux source edge bound exceeded");
     });
-    graph.set(key, { archive, mismatches: mismatchesFor(archive), edges: effective });
+    graph.set(key, { archive, mismatches: registryLinuxMismatches(archive), edges: effective });
     for (const edge of effective.values()) pending.add(edge.target);
   }
   assert.equal(graph.size, listed.size, "Extra registry Linux owner contexts");
@@ -251,13 +253,18 @@ export function projectRegistryLinuxSelection(
     assert.ok(node, `Missing validated registry Linux context: ${key}`);
     return node;
   }
+  for (const [name, key] of boundedEntries(extraRoots)) {
+    const prior = roots.get(name);
+    assert.ok(prior === undefined || prior === key, `Conflicting registry Linux root: ${name}`);
+    roots.set(name, key);
+  }
   for (const [name, key] of roots) {
     const node = getNode(key);
     assert.equal(node.archive.name, name, `Invalid registry Linux source root: ${name}`);
     assert.ok(!node.mismatches.length, `Incompatible registry Linux source root: ${key}`);
   }
 
-  const retained = new Set(roots.map(([, key]) => key));
+  const retained = new Set(roots.values());
   const frontiers: Frontier[] = [];
   for (const parent of retained) {
     for (const { dependency, target, optional } of getNode(parent).edges.values()) {

@@ -33,6 +33,7 @@ const exclusive = "node_modules/exclusive";
 const glibc = "@img/sharp-linux-x64";
 const libvips = "@img/sharp-libvips-linux-x64";
 const musl = "@img/sharp-linuxmusl-x64";
+const wasm = "@img/sharp-wasm32";
 const esbuild = "@esbuild/linux-x64";
 const workerd = "@cloudflare/workerd-linux-64";
 const widgetOne = "1.0.0(peer@1.0.0)";
@@ -82,7 +83,14 @@ function context(name: string, dependencies = {}, optionalDependencies = {}, ref
   };
 }
 
-function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = {}) {
+function fixture({
+  wrongNearest = false,
+  childPeer = false,
+  siblingAndLocal = false,
+  wrongPeerRange = false,
+  keepCut = false,
+  bundleShared = false,
+} = {}) {
   const contexts = [
     context("bridge", { leaf: version, alternate: version }),
     context("leaf", { widget: widgetOne }),
@@ -94,7 +102,8 @@ function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = 
     context("sharp", {}, { [glibc]: version, [libvips]: version, [musl]: version }),
     context(glibc, { shared: version }, { [libvips]: version }),
     context(libvips),
-    context(musl, { shared: version, exclusive: version }),
+    context(musl, { shared: version, exclusive: version, [wasm]: version }),
+    context(wasm, { shared: version }),
     context("shared"),
     context("exclusive"),
     context("esbuild", {}, { [esbuild]: version }),
@@ -115,7 +124,10 @@ function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = 
       "workerd",
     ].map((name) => archive(name)),
     archive("peer", "2.0.0"),
-    archive("widget", version, { manifest: { peerDependencies: { peer: "*" } } }),
+    archive("widget", version, {
+      manifest: { peerDependencies: { peer: wrongPeerRange ? "^1.0.0" : "*" } },
+    }),
+    archive(wasm, version, { externalNative: true }),
     platform(glibc, ["glibc"]),
     platform(libvips, ["glibc"]),
     platform(musl, ["musl"]),
@@ -159,9 +171,41 @@ function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = 
       patches: {},
     },
   };
+  const manifests: Record<string, Uint8Array> = {};
   const packages = owners.map((sourceName) => {
     const name = `@${scope}/${sourceName}`;
-    return { name, sourceName, version, sha256: hash(name), integrity: sri(name) };
+    const contents = JSON.stringify({
+      name,
+      version,
+      ...(sourceName === cli
+        ? {
+            dependencies: {
+              [contractName]: version,
+              bridge: version,
+              sharp: version,
+              esbuild: version,
+              workerd: version,
+              peer: version,
+              widget: version,
+              ...(bundleShared ? { shared: version } : {}),
+            },
+            optionalDependencies: {
+              [glibc]: version,
+              [libvips]: version,
+              [esbuild]: version,
+              [workerd]: version,
+              [musl]: version,
+              [wasm]: version,
+            },
+          }
+        : {}),
+    });
+    const bytes = new TextEncoder().encode(contents);
+    if (sourceName === cli || sourceName === contract) manifests[name] = bytes;
+    const entries = [
+      { path: "package.json", size: bytes.length, mode: 0o644, sha256: hash(contents) },
+    ];
+    return { name, sourceName, version, sha256: hash(name), integrity: sri(name), entries };
   });
   const authenticated = {
     hash: hash("candidate"),
@@ -192,17 +236,24 @@ function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = 
           : alternatePeer,
       context: key("peer", "2.0.0"),
     },
-    ...["sharp", "esbuild", "workerd"].map((name) => ({
+    ...(siblingAndLocal
+      ? [{ path: `${second}/node_modules/peer`, context: key("peer", "2.0.0") }]
+      : []),
+    ...["sharp", "esbuild", "workerd", ...(bundleShared ? ["shared"] : [])].map((name) => ({
       path: `${root}/node_modules/${name}`,
       context: key(name),
     })),
   ];
-  const externalNames = [glibc, libvips, esbuild, workerd, "shared", musl, "exclusive"];
-  const external = externalNames.map((name) => ({
-    context: key(name),
-    archiveId: key(name),
-    reason: name.startsWith("@") ? ("native" as const) : ("outside-bundled-reachability" as const),
-  }));
+  const externalNames = [glibc, libvips, esbuild, workerd, "shared", musl, "exclusive", wasm];
+  const external = externalNames
+    .filter((name) => !bundleShared || name !== "shared")
+    .map((name) => ({
+      context: key(name),
+      archiveId: key(name),
+      reason: name.startsWith("@")
+        ? ("native" as const)
+        : ("outside-bundled-reachability" as const),
+    }));
   const conveyance = {
     sourceCommit,
     candidateSha256: authenticated.hash,
@@ -285,6 +336,7 @@ function fixture({ wrongNearest = false, childPeer = false, keepCut = false } = 
     conveyance,
     inspection: { lockSha256: hash("lock"), roots: { [cliName]: version }, addresses },
     platformPeers,
+    packedManifests: manifests,
   };
 }
 
@@ -320,11 +372,20 @@ test("one CLI root joins hoisted owned, bundled and external full contexts", () 
       [`node_modules/${libvips}`, key(libvips)],
       [`node_modules/${esbuild}`, key(esbuild)],
       [`node_modules/${workerd}`, key(workerd)],
+      [`node_modules/${wasm}`, key(wasm)],
       [shared, key("shared")],
     ].sort(),
   );
   assert.deepEqual(plan.lockOnly, []);
   assert.deepEqual(plan.cuts, [
+    {
+      parent: cli,
+      dependency: musl,
+      target: key(musl),
+      mismatches: ["libc"],
+      parentAddress: root,
+      targetAddress: undefined,
+    },
     {
       parent: key("sharp"),
       dependency: musl,
@@ -344,7 +405,15 @@ test("the nearest package context and peer cannot be bypassed by the right bytes
   );
   assert.throws(
     () => compareRegistryCliPhysicalPlan(fixture({ childPeer: true })),
-    /Nearest registry CLI bundle context differs: .*fortipi-cli\/node_modules\/peer -> peer@2\.0\.0/,
+    /Local registry CLI peer shadow/,
+  );
+  assert.throws(
+    () => compareRegistryCliPhysicalPlan(fixture({ siblingAndLocal: true })),
+    /Local registry CLI peer shadow/,
+  );
+  assert.throws(
+    () => compareRegistryCliPhysicalPlan(fixture({ wrongPeerRange: true })),
+    /Registry CLI peer range differs/,
   );
 });
 
@@ -367,7 +436,7 @@ test("exact optional cuts permit an absent subtree or bind its lock-only rows, n
   without(missingLibvips, `node_modules/${libvips}`);
   assert.throws(
     () => compareRegistryCliPhysicalPlan(missingLibvips),
-    /Missing retained registry CLI edge: .* -> @img\/sharp-libvips-linux-x64@1\.0\.0/,
+    /Missing registry CLI source root: .* -> @img\/sharp-libvips-linux-x64@1\.0\.0/,
   );
   const vips = input.inspection.addresses.find((row) => row.path === `node_modules/${libvips}`);
   assert.ok(vips?.kind === "external");
@@ -394,6 +463,23 @@ test("exact optional cuts permit an absent subtree or bind its lock-only rows, n
     () => compareRegistryCliPhysicalPlan(input),
     /Unbound registry CLI address: node_modules\/exclusive/,
   );
+});
+
+test("packed compatible external anchors and transitive shared copies are independently required", () => {
+  const input = fixture({ bundleShared: true });
+  const plan = compareRegistryCliPhysicalPlan(input);
+  for (const path of [`node_modules/${wasm}`, `${root}/node_modules/shared`, shared])
+    assert.ok(plan.retained.some(({ address }) => address.path === path));
+  without(input, `node_modules/${wasm}`);
+  assert.throws(
+    () => compareRegistryCliPhysicalPlan(input),
+    /Missing registry CLI source root: .* -> @img\/sharp-wasm32@1\.0\.0/,
+  );
+  const wrong = fixture();
+  wrong.packedManifests[cliName] = new TextEncoder().encode(
+    JSON.stringify({ name: cliName, version }),
+  );
+  assert.throws(() => compareRegistryCliPhysicalPlan(wrong), /Registry packed manifest differs/);
 });
 
 test("admission requires the exact root, owner archive and same-closure conveyance and platform peers", () => {
