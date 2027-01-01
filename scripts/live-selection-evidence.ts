@@ -2887,7 +2887,11 @@ class SharedSelectionIntentFailure extends Error {}
 
 function selectionCaseLineageSha256(snapshot: SelectionOwnership) {
   return sha256(
-    canonicalJson({ ...selectionRevocationLineage(snapshot), phases: snapshot.body.phases }),
+    canonicalJson({
+      ...selectionRevocationLineage(snapshot),
+      reviewedTarget: snapshot.body.reviewedTarget,
+      phases: snapshot.body.phases,
+    }),
   );
 }
 
@@ -3399,6 +3403,47 @@ function observeFileSelectionCleanupIntent(journal: SelectionJournal) {
   };
 }
 
+/** Compare the retained intervention with its corresponding owned resource. */
+export function assertSelectionCaseIntervention(
+  body: SelectionOwnership["body"],
+  name: SelectionCase,
+  value: unknown,
+) {
+  switch (name) {
+    case "stale-revision": {
+      const { kind, receipt } = rawObject(value, ["kind", "receipt"]);
+      const stage = body.stages[1];
+      assert.equal(kind, "revision");
+      assert.equal(body.stages.length, 2);
+      assert.ok(stage?.released && stage.terminal === "committed" && stage.receipt);
+      assert.equal(stage.workspaceId, body.workspaceId);
+      assert.deepEqual(receipt, stage.receipt);
+      break;
+    }
+    case "stale-executor": {
+      const { kind, target, receipt } = rawObject(value, ["kind", "target", "receipt"]);
+      const revoked = body.executorRevocations[0];
+      assert.equal(kind, "executor");
+      assert.ok(revoked?.receipt);
+      assert.deepEqual(target, revoked.target);
+      assert.deepEqual(receipt, revoked.receipt);
+      break;
+    }
+    case "expired-grant": {
+      const { kind, expiresAt, credential } = rawObject(value, ["kind", "expiresAt", "credential"]);
+      const client = body.roles.find(({ name }) => name === "expired-grant-client");
+      assert.equal(kind, "expiry");
+      assert.ok(client?.credential && client.mint);
+      assert.ok(typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > 0);
+      assert.deepEqual(credential, client.credential);
+      assert.equal(client.mint.grants[1]?.expiresAt, expiresAt);
+      break;
+    }
+    default:
+      assert.equal(value, undefined);
+  }
+}
+
 /** Read same-writer case observations against the original intent, without effects. */
 export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
   try {
@@ -3429,6 +3474,13 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
     await checkIntent();
     await checkCustody();
     const consumedJobs = new Set<string>();
+    const issuedRoles = new Map<string, IssuedRole>();
+    const readMint = (name: string, role: "client" | "admin") => {
+      const issued = originalSelectionMint(journal, name);
+      assert.ok(issued?.role === role);
+      issuedRoles.set(name, issued);
+      return issued;
+    };
     const cases = originalSelectionCaseOrder.map((name, index) => {
       const original = originals[index];
       assert.ok(original && Buffer.byteLength(original) <= 131_072);
@@ -3441,9 +3493,8 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
       const admissions = body.admissions.slice(index * 2, index * 2 + 2);
       const exports = body.exports.slice(index * 2, index * 2 + 2);
       const dispatch = admissions[1];
-      const client = originalSelectionMint(journal, `${name}-client`);
-      const exporter = originalSelectionMint(journal, `${name}-export`);
-      assert.ok(client?.role === "client" && exporter?.role === "admin");
+      const client = readMint(`${name}-client`, "client");
+      const exporter = readMint(`${name}-export`, "admin");
       assert.ok(dispatch?.task);
       for (const [turn, admission] of admissions.entries()) {
         const exported = exports[turn];
@@ -3460,6 +3511,7 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
       assert.deepEqual(witness.exports, exports);
       assert.equal(witness.rowsSha256, sha256(canonicalJson({ admissions, exports })));
       const workspace = object(witness.workspace);
+      assertSelectionCaseIntervention(body, name, workspace.intervention);
       assert.ok(body.workspaceId);
       for (const snapshot of [workspace.before, workspace.after])
         assert.equal(object(object(snapshot).binding).workspaceId, body.workspaceId);
@@ -3495,7 +3547,7 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
         assert.equal(witness.receipt, undefined);
         assert.equal(witness.terminalEvent, undefined);
         assert.equal(outcome.refusal, refusal);
-        assert.ok(witness.refusalResult && workspace.intervention);
+        assert.ok(witness.refusalResult);
       }
       return { name, sha256: sha256(original), bytes: new TextEncoder().encode(original) };
     });
@@ -3506,6 +3558,8 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
     assert.equal(currentCustody(), custody);
     assert.equal(writer.originalCases, capture);
     assert.deepEqual(capture.witnesses, originals);
+    for (const [name, issued] of issuedRoles)
+      assert.equal(originalSelectionMint(journal, name), issued);
     return {
       lineage,
       context: capture.context,

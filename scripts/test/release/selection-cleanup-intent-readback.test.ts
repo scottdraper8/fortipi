@@ -26,6 +26,7 @@ import { emptySelectionScope } from "../../../tests/clients/live-selection-tools
 import { RoleContext } from "../../../tests/clients/roles.ts";
 import {
   assertLocalSelectionCleanupIntentReadback,
+  assertSelectionCaseIntervention,
   assertSelectionOwnership,
   captureFileSelectionCleanupRevocations,
   captureFileSelectionNativeSettlement,
@@ -1310,6 +1311,55 @@ async function writerSettlementFixture(
     },
   };
 }
+
+test("refusal interventions must match the corresponding owned inputs", posix, async (t) => {
+  const { owned, observations } = await writerSettlementFixture(t);
+  const body = structuredClone(owned.body);
+  const revision = { kind: "revision", receipt: observations.intervention };
+  assertSelectionCaseIntervention(body, "stale-revision", revision);
+  const revised = body.stages[1];
+  assert.ok(revised?.receipt);
+  revised.receipt = { ...revised.receipt, sourceFactId: "replacement-fact" };
+  assert.throws(() => assertSelectionCaseIntervention(body, "stale-revision", revision));
+
+  const [first, second] = body.executorRevocations;
+  assert.ok(first && second);
+  const receipt = { revocationId: "fixture-executor-revocation", state: "complete" };
+  first.receipt = receipt;
+  const executor = { kind: "executor", target: first.target, receipt };
+  assertSelectionCaseIntervention(body, "stale-executor", executor);
+  assert.throws(() =>
+    assertSelectionCaseIntervention(body, "stale-executor", { ...executor, target: second.target }),
+  );
+  first.receipt = { ...receipt, revocationId: "replacement-revocation" };
+  assert.throws(() => assertSelectionCaseIntervention(body, "stale-executor", executor));
+
+  const client = body.roles.find(({ name }) => name === "expired-grant-client");
+  const credential = {
+    credentialId: "fixture-expiring-credential",
+    generation: 1,
+    grantVersion: 1,
+  };
+  const expiresAt = body.createdAt + 75_000;
+  assert.ok(client);
+  client.credential = credential;
+  client.mint = {
+    requestId: client.mintRequestId,
+    role: "client",
+    expiresAt: body.createdAt + 120_000,
+    grants: [
+      { grantId: "fixture-unexpired", version: 1, resources: emptySelectionScope() },
+      { grantId: "fixture-expiry", version: 1, expiresAt, resources: emptySelectionScope() },
+    ],
+  };
+  const expiry = { kind: "expiry", credential, expiresAt };
+  assertSelectionCaseIntervention(body, "expired-grant", expiry);
+  assert.throws(() =>
+    assertSelectionCaseIntervention(body, "expired-grant", { ...expiry, expiresAt: expiresAt + 1 }),
+  );
+  assertSelectionCaseIntervention(body, "preferred-a", undefined);
+  assert.throws(() => assertSelectionCaseIntervention(body, "preferred-a", revision));
+});
 
 test(
   "writer settlement joins original release and independent receipt without effects",
