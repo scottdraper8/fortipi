@@ -361,6 +361,21 @@ export async function selectionExport(
     transcript: parseSelectionExport(bytes, agentId, conversationId, secrets),
   };
 }
+export function checkSelectionContextArguments(value: unknown, workspaceId: string) {
+  const args = rawObject(
+    value,
+    ["tool", "capabilities"],
+    ["workspaceId", "target", "limit", "pageToken", "executorPageToken"],
+  );
+  requireValue(args.tool === "shell");
+  strings(args.capabilities);
+  if (Object.hasOwn(args, "workspaceId")) requireValue(text(args.workspaceId) === workspaceId);
+  if (Object.hasOwn(args, "target")) rawNativeTarget(args.target);
+  if (Object.hasOwn(args, "limit")) requireValue(integer(args.limit) <= 100);
+  for (const key of ["pageToken", "executorPageToken"])
+    if (Object.hasOwn(args, key)) text(args[key], 1024);
+}
+
 export function selectionAttempt(
   transcript: SelectionTranscript,
   expected: {
@@ -381,19 +396,7 @@ export function selectionAttempt(
     requireValue(contexts.length === 1 && dispatches.length === 1);
     const contextCall = contexts[0]!,
       dispatch = dispatches[0]!;
-    const contextArgs = rawObject(
-      contextCall.arguments,
-      ["tool", "capabilities"],
-      ["workspaceId", "target", "limit", "pageToken", "executorPageToken"],
-    );
-    requireValue(contextArgs.tool === "shell");
-    strings(contextArgs.capabilities);
-    if (Object.hasOwn(contextArgs, "workspaceId"))
-      requireValue(text(contextArgs.workspaceId) === expected.workspaceId);
-    if (Object.hasOwn(contextArgs, "target")) rawNativeTarget(contextArgs.target);
-    if (Object.hasOwn(contextArgs, "limit")) requireValue(integer(contextArgs.limit) <= 100);
-    for (const key of ["pageToken", "executorPageToken"])
-      if (Object.hasOwn(contextArgs, key)) text(contextArgs[key], 1024);
+    checkSelectionContextArguments(contextCall.arguments, expected.workspaceId);
     requireValue(
       contextCall.resultEntryId < dispatch.entryId && contextCall.result.isError === false,
     );
