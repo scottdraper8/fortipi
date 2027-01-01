@@ -3070,13 +3070,15 @@ export async function installCandidate(
     );
   }
 }
-/** Import authenticated image inputs without rebuilding or relabeling their runtime. */
+/** Image-only command: keep GitHub read authority out of local image verification subprocesses. */
 export async function prepareImage(descriptorPath: string, downloaded: string): Promise<void> {
+  const token = process.env.GITHUB_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  const request = githubRequest(token);
   const d = object(await readJson(descriptorPath));
   const source = string(d.sourceCommit);
   assert.match(source, commitPattern);
   const metadataHash = digest(d.metadataSha256);
-  const request = githubRequest(process.env.GITHUB_TOKEN);
   const base = `/repos/${REPOSITORY}`;
   const runId = integer(d.runId);
   const attempt = integer(d.runAttempt);
