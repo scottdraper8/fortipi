@@ -22,7 +22,14 @@ interface PatchLock {
   snapshots: Record<string, { dependencies?: Record<string, string> }>;
 }
 
-const wrangler = "wrangler@4.172.1";
+interface InstalledPatchFixtureMember {
+  destination: string;
+  bytes: Buffer;
+}
+
+const workerModules = "apps/worker/node_modules";
+const wranglerName = "wrangler";
+const wrangler = `${wranglerName}@4.172.1`;
 const wranglerChildren = new Set(["@cloudflare/workers-utils@0.63.0", "miniflare@5.20261207.1"]);
 
 async function nearestPackage(root: string, from: string, name: string): Promise<string> {
@@ -53,9 +60,9 @@ async function verifyInstalledPatches(
   root: string,
   patches: Record<string, DependencyPatch>,
   lock: PatchLock,
+  fixtureMembers?: InstalledPatchFixtureMember[],
 ): Promise<void> {
   root = await realpath(root);
-  const workerModules = resolve(root, "apps/worker/node_modules");
   const verified = new Map<string, string>();
   async function verify(id: string): Promise<string> {
     const prior = verified.get(id);
@@ -65,13 +72,14 @@ async function verifyInstalledPatches(
     const at = id.lastIndexOf("@");
     const name = id.slice(0, at);
     const version = id.slice(at + 1);
-    let candidate = resolve(workerModules, name);
-    if (wranglerChildren.has(id)) {
+    let candidate = resolve(root, workerModules, name);
+    const childOfWrangler = wranglerChildren.has(id);
+    if (childOfWrangler) {
       const parent = await verify(wrangler);
       const parentPatch = patches[wrangler];
       assert.ok(parentPatch);
-      const ref = lock.importers["apps/worker"]?.devDependencies?.wrangler?.version;
-      const context = `wrangler@${ref}`;
+      const ref = lock.importers["apps/worker"]?.devDependencies?.[wranglerName]?.version;
+      const context = `${wranglerName}@${ref}`;
       assert.ok(
         context.startsWith(`${wrangler}(patch_hash=${parentPatch.sha256})`),
         `Missing frozen Worker patch import: ${wrangler}`,
@@ -90,9 +98,11 @@ async function verifyInstalledPatches(
     const identity = JSON.parse(manifest.toString("utf8"));
     assert.equal(identity.name, name, `Installed patch package name differs: ${id}`);
     assert.equal(identity.version, version, `Installed patch package version differs: ${id}`);
+    const fixtureOwner = childOfWrangler ? `${wranglerName}/node_modules/${name}` : name;
     for (const [file, identities] of Object.entries(patch.files)) {
       const bytes = file === "package.json" ? manifest : await installedMember(directory, file);
       assert.equal(hash(bytes), identities.patchedSha256, `Installed patch differs: ${id}/${file}`);
+      fixtureMembers?.push({ destination: `${workerModules}/${fixtureOwner}/${file}`, bytes });
     }
     verified.set(id, directory);
     return directory;
@@ -100,11 +110,9 @@ async function verifyInstalledPatches(
   for (const id of Object.keys(patches)) await verify(id);
 }
 
-/** Declared pnpm transformations retain the authenticated upstream archive identity. */
-export async function dependencyPatches(
+async function reviewedPatches(
   root: string,
-  installed = false,
-): Promise<Record<string, DependencyPatch>> {
+): Promise<{ patches: Record<string, DependencyPatch>; lock: PatchLock }> {
   let patches: Record<string, DependencyPatch> = {};
   try {
     patches = JSON.parse(await readFile(resolve(root, "patches/review.json"), "utf8"));
@@ -165,9 +173,29 @@ export async function dependencyPatches(
       assert.match(identities.patchedSha256, /^[a-f0-9]{64}$/);
     }
   }
+  return { patches, lock };
+}
+
+/** Declared pnpm transformations retain the authenticated upstream archive identity. */
+export async function dependencyPatches(
+  root: string,
+  installed = false,
+): Promise<Record<string, DependencyPatch>> {
+  const { patches, lock } = await reviewedPatches(root);
   if (installed) await verifyInstalledPatches(root, patches, lock);
   return patches;
 }
+
+/** Verified declared bytes with fixture-relative destinations, never installed source paths. */
+export async function installedPatchFixtureMembers(
+  root: string,
+): Promise<InstalledPatchFixtureMember[]> {
+  const { patches, lock } = await reviewedPatches(root);
+  const members: InstalledPatchFixtureMember[] = [];
+  await verifyInstalledPatches(root, patches, lock, members);
+  return members;
+}
+
 export function patchStatus(patch: DependencyPatch | undefined): string {
   return patch
     ? `Modified by FortiPi: ${patch.reason}; ${patch.path}; SHA256 ${patch.sha256}; source ${patch.source}`
