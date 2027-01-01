@@ -3524,6 +3524,8 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
       assert.equal(witness.name, name);
       assert.equal(witness.agentId, body.agentId);
       assert.equal(witness.conversationId, conversationId);
+      const proofSha256 = string(witness.proofSha256, 64);
+      assert.match(proofSha256, /^[a-f0-9]{64}$/);
       const admissions = body.admissions.slice(index * 2, index * 2 + 2);
       const exports = body.exports.slice(index * 2, index * 2 + 2);
       const dispatch = admissions[1];
@@ -3583,7 +3585,12 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
         assert.equal(outcome.refusal, refusal);
         assert.ok(witness.refusalResult);
       }
-      return { name, sha256: sha256(original), bytes: new TextEncoder().encode(original) };
+      return {
+        name,
+        proofSha256,
+        sha256: sha256(original),
+        bytes: new TextEncoder().encode(original),
+      };
     });
     assert.equal(consumedJobs.size, body.jobs.length);
     await checkCustody();
@@ -8082,6 +8089,13 @@ function originalCaseRows(
   };
 }
 
+/** Digest the exact case payload that a portable handoff must retain. */
+export function selectionCaseProofSha256(proof: SelectionCaseProof) {
+  const canonical = canonicalJson(proof);
+  assert.ok(Buffer.byteLength(canonical) <= 2 * 1024 * 1024);
+  return sha256(canonical);
+}
+
 /** Compare original saved ownership with the single unsaved progress update at case return. */
 export function selectionCaseSavedOwnershipSha256(
   ownership: SelectionOwnership,
@@ -8291,10 +8305,12 @@ function prepareOriginalSelectionCaseReturn(input: {
     assert.ok(terminalEvent && job.execution);
     assert.deepEqual(job.execution.lease.credential, role.credential);
   }
+  const proofSha256 = selectionCaseProofSha256(proof);
   const witness = {
     name,
     agentId,
     conversationId,
+    proofSha256,
     ...saved,
     ...rows,
     artifacts,
@@ -8325,7 +8341,7 @@ function prepareOriginalSelectionCaseReturn(input: {
   sanitizeSelectionIntent.call(capture.roles, witness, [...journal.tokens, journal.key]);
   const bytes = canonicalJson(witness);
   assert.ok(Buffer.byteLength(bytes) <= 131_072);
-  return { bytes, ownershipSha256: saved.ownershipSha256 };
+  return { bytes, ownershipSha256: saved.ownershipSha256, proof, proofSha256 };
 }
 
 async function runCase(input: {
@@ -8884,6 +8900,7 @@ async function runCase(input: {
           selectionCaseSavedOwnershipSha256(journal.ownership, name, "snapshot-peers"),
           pending.ownershipSha256,
         );
+        assert.equal(selectionCaseProofSha256(pending.proof), pending.proofSha256);
         capture.witnesses.push(pending.bytes);
       } catch {
         // Unsaved ownership drift prevents retention without changing the legacy result.
