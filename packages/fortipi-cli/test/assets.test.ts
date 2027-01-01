@@ -183,16 +183,38 @@ test("actual emitted asset closure is reproducible and preserves independent Fre
   await reproduce();
   assert.deepEqual(await readFile(join(reproduction, "asset-manifest.json")), manifestBytes);
   const patches = await dependencyPatches(root, true);
-  assert.deepEqual(Object.keys(patches), ["wrangler@4.172.1"]);
-  const patchSha256 = "075997a47f323a3f09450b9189944766156b746fd430c60a96202a468a05f7c4";
-  assert.equal(patches["wrangler@4.172.1"]?.sha256, patchSha256);
-  assert.deepEqual(patches["wrangler@4.172.1"]?.files, {
-    "wrangler-dist/cli.js": {
-      originalSha256: "9a559f8763733255770bd4496b9d1a38da2bec3bcc8369e9d24a9d05dc3736ce",
-      patchedSha256: "6dfcd09b0924340f437ade8e1fe7ad1d608b8e10476640ab3f34e577deb4c287",
-    },
+  const expectedPatches = [
+    [
+      "@cloudflare/workers-utils@0.63.0",
+      "c2cb6ad188e5f394da0f89651649d1959fa8c43bf406831124e289736920da66",
+      ["package.json"],
+    ],
+    [
+      "miniflare@5.20261207.1",
+      "58fe22f361a64324ba38d1f3865f142281eb5d5a61653e1f4cb6411a581edeec",
+      ["package.json"],
+    ],
+    [
+      "wrangler@4.172.1",
+      "a6103449bb45369d79495ade95a2316252ee34c688b844a858c040d6b33e10d6",
+      ["package.json", "wrangler-dist/cli.js"],
+    ],
+  ] as const;
+  assert.deepEqual(
+    Object.keys(patches).sort(),
+    expectedPatches.map(([id]) => id),
+  );
+  for (const [id, patchSha256, files] of expectedPatches) {
+    const patch = patches[id];
+    assert.ok(patch, id);
+    assert.equal(patch.sha256, patchSha256, id);
+    assert.deepEqual(Object.keys(patch.files).sort(), files, id);
+  }
+  assert.deepEqual(patches["wrangler@4.172.1"]?.files["wrangler-dist/cli.js"], {
+    originalSha256: "9a559f8763733255770bd4496b9d1a38da2bec3bcc8369e9d24a9d05dc3736ce",
+    patchedSha256: "6dfcd09b0924340f437ade8e1fe7ad1d608b8e10476640ab3f34e577deb4c287",
   });
-  // Wrangler is a deployment tool; only Worker dependencies contribute these notices.
+  // CLI and local runtime patch notices stay out of deployed Worker assets.
   assert.deepEqual(
     first.manifest.files
       .filter((file) => file.kind === "license" && file.path.includes("/patches/"))
