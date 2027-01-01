@@ -187,8 +187,11 @@ export function parseSelectionExport(
     requireValue(
       conversation.conversationId === conversationId && conversation.agentId === agentId,
     );
-    const through = integer(cut.through, 0),
-      piEntryThrough = integer(cut.piEntryThrough);
+    const through = integer(cut.through, 0);
+    const bookmark = text(cut.piEntryThrough, 16);
+    requireValue(/^[1-9][0-9]*$/.test(bookmark));
+    const piEntryThrough = integer(Number(bookmark));
+    requireValue(String(piEntryThrough) === bookmark);
     const calls: SelectionCall[] = [],
       pending = new Map<
         string,

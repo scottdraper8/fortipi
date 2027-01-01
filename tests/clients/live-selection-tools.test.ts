@@ -121,7 +121,7 @@ function fixture() {
       type: "conversation",
       conversation: { agentId: "agent", conversationId: "conversation" },
       through: 6,
-      piEntryThrough: 4,
+      piEntryThrough: "4",
     },
     {
       type: "message",
@@ -247,6 +247,18 @@ test("an original export counts only scoped approval rows without projecting the
   }
 });
 
+test("selection export requires a canonical positive safe decimal Pi bookmark from the Worker", () => {
+  const f = fixture();
+  const cut = f.rows[1];
+  assert.ok(cut);
+  const parse = () => parseSelectionExport(f.bytes(), "agent", "conversation", []);
+  assert.equal(parse().piEntryThrough, 4);
+  for (const malformed of [4, null, "04", "4e0", "4\n", " 4", "+4", "4.0", "9007199254740992"]) {
+    cut.piEntryThrough = malformed;
+    assert.throws(parse);
+  }
+});
+
 test("actual installed SDK public binary path verifies complete scoped export bytes, hash and cut", async () => {
   let fault = "",
     observedScope: unknown;
@@ -290,7 +302,7 @@ test("actual installed SDK public binary path verifies complete scoped export by
     assert.equal(request.url, "/v1/admin/artifacts/artifact");
     const bytes =
       fault === "cut"
-        ? Buffer.from(f.bytes().toString().replace('"piEntryThrough":4', '"piEntryThrough":2'))
+        ? Buffer.from(f.bytes().toString().replace('"piEntryThrough":"4"', '"piEntryThrough":"2"'))
         : f.bytes();
     response.setHeader("content-type", "application/octet-stream");
     response.setHeader("content-length", bytes.length);

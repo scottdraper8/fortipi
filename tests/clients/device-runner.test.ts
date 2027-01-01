@@ -292,7 +292,7 @@ async function selectionFixture(): Promise<{
         type: "conversation",
         conversation: { agentId: "agent", conversationId: task.conversationId },
         through: 1,
-        piEntryThrough: 4,
+        piEntryThrough: "4",
       },
       ...entries.map((entry) => ({ type: "entry", conversationId: task.conversationId, entry })),
       ...(job ? [{ type: "job", job }] : []),
