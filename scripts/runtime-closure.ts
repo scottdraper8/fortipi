@@ -21,6 +21,7 @@ import { parseAllDocuments } from "yaml";
 import { archive } from "../tools/unstale/review-supply-chain.ts";
 import { type DependencyPatch, dependencyPatches } from "./dependency-patches.ts";
 import { pnpmExecutable, verifyPnpmExecutable } from "./pnpm-executable.ts";
+import { projectRegistryLinuxSelection } from "./registry-linux-projection.ts";
 
 /** Source data, not authorization to read an unverified candidate archive. */
 export interface RuntimeFileRecord {
@@ -290,13 +291,21 @@ function nativeFilePaths(files: readonly RuntimeFileRecord[]) {
     .map(({ path }) => path);
 }
 
-/** Authenticates supplied native bytes; neither imports code nor observes an installed host. */
-export async function readReviewedRuntimePlatformMembers(
+/** A selected glibc archive inventory, not installed bytes or host admission. */
+export async function readRegistryLinuxSharpMembers(
   closure: RuntimeClosure,
+  sourceName: string,
   contextKey: string,
   bytes: Uint8Array,
 ) {
   assertTrustedRuntimeClosure(closure);
+  const selection = projectRegistryLinuxSelection(closure, sourceName);
+  assert.ok(
+    selection.sharp.some(
+      ({ binding, libvips }) => contextKey === binding || contextKey === libvips,
+    ),
+    "Expected a retained Linux Sharp archive context",
+  );
   const context = closure.contexts.find(({ key }) => key === contextKey);
   assert.ok(context, "Unknown reviewed runtime platform context");
   const source = closure.archives.find(({ id }) => id === context.archiveId);
@@ -329,6 +338,10 @@ export async function readReviewedRuntimePlatformMembers(
   const nativeFiles = nativeFilePaths(files.records);
   assert.ok(nativeFiles.length > 0, "Reviewed platform archive has no native members");
   const inventory = {
+    sourceCommit: closure.sourceCommit,
+    lockSha256: closure.inputs.lockSha256,
+    reviewSha256: closure.inputs.reviewSha256,
+    sourceName,
     context: contextKey,
     archiveId: source.id,
     archiveSha256: source.archiveSha256,

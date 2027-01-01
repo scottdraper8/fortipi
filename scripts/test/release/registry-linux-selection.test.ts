@@ -8,6 +8,7 @@ import type { RuntimeArchiveSource, RuntimeClosure } from "../../runtime-closure
 const repository = new URL("../../../", import.meta.url);
 const passiveImports = new Set([
   "scripts/registry-linux-selection.ts",
+  "scripts/registry-linux-projection.ts",
   "scripts/runtime-closure.ts",
   "scripts/dependency-patches.ts",
   "scripts/pnpm-executable.ts",

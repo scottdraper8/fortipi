@@ -4,7 +4,10 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { repository } from "../../build-workspaces.ts";
 import { readRegistryLinuxSharpMembers } from "../../registry-linux-selection.ts";
-import { collectRuntimeClosure } from "../../runtime-closure.ts";
+import {
+  collectRuntimeClosure,
+  readRegistryLinuxSharpMembers as runtimeReadSharpMembers,
+} from "../../runtime-closure.ts";
 
 const glibc = "@img/sharp-linux-x64@0.35.5";
 const libvips = "@img/sharp-libvips-linux-x64@1.3.4";
@@ -88,8 +91,9 @@ test("pinned Linux Sharp and libvips archive bytes yield the exact native member
     readRegistryLinuxSharpMembers(closure, "fortipi-client", glibc, sharpBytes),
     /retained Linux Sharp/,
   );
+  assert.equal(readRegistryLinuxSharpMembers, runtimeReadSharpMembers);
   await assert.rejects(
-    readRegistryLinuxSharpMembers(closure, owner, musl, muslBytes),
+    runtimeReadSharpMembers(closure, owner, musl, muslBytes),
     /retained Linux Sharp/,
   );
   await assert.rejects(
