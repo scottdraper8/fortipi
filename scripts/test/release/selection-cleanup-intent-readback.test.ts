@@ -36,6 +36,7 @@ import {
   fileSelectionJournal,
   persistFileSelectionCleanupIntent,
   persistFileSelectionStaleExecutorIntent,
+  readFileSelectionCaseIntent,
   readFileSelectionNativeSettlement,
   readFileSelectionRevocationArchiveMembers,
   readFileSelectionWriterReleases,
@@ -384,6 +385,25 @@ test(
     assert.deepEqual(await readFile(path), saved);
   },
 );
+
+test("synced and reopened intents do not supply missing original cases", posix, async (t) => {
+  const { directory, path, owned, roles, journal, custody, reservation } =
+    await fileWriterFixture(t);
+  await persistFileSelectionCleanupIntent(journal);
+  const reopened = fileSelectionJournal(directory, structuredClone(owned), roles, journal.key);
+  const records = [path, custody, reservation];
+  const before = await Promise.all(records.map((path) => readFile(path)));
+  const inodes = await Promise.all(records.map(async (path) => (await lstat(path)).ino));
+  assert.equal(owned.body.admissions.length, 2);
+  assert.equal(owned.body.jobs.length, 1);
+  for (const candidate of [journal, reopened]) {
+    await assert.rejects(readFileSelectionCaseIntent(candidate), {
+      message: "File-backed selection case intent refused",
+    });
+  }
+  assert.deepEqual(await Promise.all(records.map((path) => readFile(path))), before);
+  assert.deepEqual(await Promise.all(records.map(async (path) => (await lstat(path)).ino)), inodes);
+});
 
 test("an in-flight legacy file save cannot become a new durable intent", posix, async (t) => {
   const { directory, owned, journal } = await fileWriterFixture(t);

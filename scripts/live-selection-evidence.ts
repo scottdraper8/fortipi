@@ -264,6 +264,17 @@ const selectionAdmissionLimit = selectionEvidenceCases.length * 2,
 export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
   return `printf '%s\\n' '${name}-verified' >> notes.txt && cat notes.txt`;
 }
+function selectionCaseRefusal(name: SelectionCase): SelectionCaseProof["expected"]["refusal"] {
+  switch (name) {
+    case "stale-revision":
+      return "Workspace base changed";
+    case "expired-grant":
+    case "stale-executor":
+      return "No currently eligible configured target accepts these tool arguments";
+    default:
+      return undefined;
+  }
+}
 export function selectionCasePrompts(_name: SelectionCase) {
   return {
     inspect:
@@ -2874,6 +2885,12 @@ const readWriterCommitReceipt = RoleContext.prototype.readCommitReceiptObservati
 
 class SharedSelectionIntentFailure extends Error {}
 
+function selectionCaseLineageSha256(snapshot: SelectionOwnership) {
+  return sha256(
+    canonicalJson({ ...selectionRevocationLineage(snapshot), phases: snapshot.body.phases }),
+  );
+}
+
 function selectionRevocationLineage(snapshot: SelectionOwnership) {
   const { sourceCommit, candidateSha256, scope, producer, jobId, body } = snapshot;
   assert.ok(body.issuanceDeployment);
@@ -3380,6 +3397,126 @@ function observeFileSelectionCleanupIntent(journal: SelectionJournal) {
       checkIdle();
     },
   };
+}
+
+/** Read same-writer case observations against the original intent, without effects. */
+export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
+  try {
+    const writer = fileSelectionWriters.get(journal);
+    const capture = writer?.originalCases;
+    const count = originalSelectionCaseOrder.length;
+    assert.ok(writer && capture && capture.witnesses.length === count);
+    const originals = [...capture.witnesses];
+    const { intent, checkIntent, checkMemory } = observeFileSelectionCleanupIntent(journal);
+    const { bytes, snapshot } = selectionIntentSnapshot(journal.ownership);
+    assert.ok(
+      bytes.equals(intent.ownershipBytes) && bytes.equals(selectionCleanupIntentBytes(snapshot)),
+    );
+    const lineage = selectionRevocationLineage(snapshot);
+    assert.equal(selectionCaseLineageSha256(snapshot), capture.lineageSha256);
+    assert.equal(capture.roles, intent.roles);
+    assertSelectionRevocationOrigin.call(intent.roles, lineage.deployment.origin);
+    const { body } = snapshot;
+    assert.equal(body.admissions.length, count * 2);
+    assert.equal(body.exports.length, count * 2);
+    const custodyPath = selectionJournalPaths(writer.directory).custody;
+    const currentCustody = () =>
+      `${canonicalJson(selectionCustodyDocument(snapshot, journal.custody))}\n`;
+    const custody = currentCustody();
+    assert.ok(Buffer.byteLength(custody) <= 1_048_576);
+    const checkCustody = () =>
+      assertPrivateSelectionRecordBytes(writer.directory, custodyPath, Buffer.from(custody));
+    await checkIntent();
+    await checkCustody();
+    const consumedJobs = new Set<string>();
+    const cases = originalSelectionCaseOrder.map((name, index) => {
+      const original = originals[index];
+      assert.ok(original && Buffer.byteLength(original) <= 131_072);
+      const witness = object(JSON.parse(original));
+      assert.equal(canonicalJson(witness), original);
+      const conversationId = body.conversations[name];
+      assert.equal(witness.name, name);
+      assert.equal(witness.agentId, body.agentId);
+      assert.equal(witness.conversationId, conversationId);
+      const admissions = body.admissions.slice(index * 2, index * 2 + 2);
+      const exports = body.exports.slice(index * 2, index * 2 + 2);
+      const dispatch = admissions[1];
+      const client = originalSelectionMint(journal, `${name}-client`);
+      const exporter = originalSelectionMint(journal, `${name}-export`);
+      assert.ok(client?.role === "client" && exporter?.role === "admin");
+      assert.ok(dispatch?.task);
+      for (const [turn, admission] of admissions.entries()) {
+        const exported = exports[turn];
+        assert.equal(admission.name, name);
+        assert.equal(admission.turn, turn === 0 ? "inspect" : "dispatch");
+        assert.equal(admission.conversationId, conversationId);
+        assert.equal(admission.state, "known");
+        assert.deepEqual(admission.clientCredential, client.credential);
+        assert.ok(exported?.operationId);
+        assert.equal(exported.conversationId, conversationId);
+        assert.deepEqual(exported.exportCredential, exporter.credential);
+      }
+      assert.deepEqual(witness.admissions, admissions);
+      assert.deepEqual(witness.exports, exports);
+      assert.equal(witness.rowsSha256, sha256(canonicalJson({ admissions, exports })));
+      const workspace = object(witness.workspace);
+      assert.ok(body.workspaceId);
+      for (const snapshot of [workspace.before, workspace.after])
+        assert.equal(object(object(snapshot).binding).workspaceId, body.workspaceId);
+      const window = object(witness.window);
+      assert.equal(window.deploymentId, capture.logical);
+      const outcome = object(witness.outcome);
+      const ownedJobs = body.jobs.filter((job) => job.conversationId === conversationId);
+      const refusal = selectionCaseRefusal(name);
+      if (!refusal) {
+        const [owned] = ownedJobs;
+        assert.ok(ownedJobs.length === 1 && owned && !consumedJobs.has(owned.jobId));
+        assert.equal(owned.taskId, dispatch.task.taskId);
+        assert.equal(owned.cancelRequestId, dispatch.cancelRequestId);
+        wire("Job", witness.job);
+        wire("CommitReceipt", witness.receipt);
+        const job = witness.job as Job;
+        const receipt = witness.receipt as CommitReceipt;
+        const committed = object(window.committed);
+        assert.equal(job.jobId, owned.jobId);
+        assert.equal(job.taskId, owned.taskId);
+        assert.equal(job.state, "completed");
+        assert.equal(committed.jobId, owned.jobId);
+        assert.equal(committed.eventSeq, object(witness.terminalEvent).eventSeq);
+        assert.equal(committed.terminalVersion, job.version);
+        assert.equal(outcome.jobId, owned.jobId);
+        assert.equal(receipt.jobId, owned.jobId);
+        assert.equal(outcome.receiptSha256, sha256(canonicalJson(receipt)));
+        consumedJobs.add(owned.jobId);
+      } else {
+        assert.equal(ownedJobs.length, 0);
+        assert.equal(window.committed, undefined);
+        assert.equal(witness.job, undefined);
+        assert.equal(witness.receipt, undefined);
+        assert.equal(witness.terminalEvent, undefined);
+        assert.equal(outcome.refusal, refusal);
+        assert.ok(witness.refusalResult && workspace.intervention);
+      }
+      return { name, sha256: sha256(original), bytes: new TextEncoder().encode(original) };
+    });
+    assert.equal(consumedJobs.size, body.jobs.length);
+    await checkCustody();
+    await checkIntent();
+    checkMemory();
+    assert.equal(currentCustody(), custody);
+    assert.equal(writer.originalCases, capture);
+    assert.deepEqual(capture.witnesses, originals);
+    return {
+      lineage,
+      context: capture.context,
+      logical: capture.logical,
+      ownershipSha256: sha256(bytes),
+      intentSha256: sha256(intent.reservationBytes),
+      cases,
+    };
+  } catch {
+    throw new Error("File-backed selection case intent refused");
+  }
 }
 
 type SelectionRevocationArchiveMember = { name: string; sha256: string; bytes: Uint8Array };
@@ -7657,7 +7794,7 @@ function beginOriginalSelectionCases(
       roles,
       context,
       logical,
-      lineageSha256: sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
+      lineageSha256: selectionCaseLineageSha256(journal.ownership),
       witnesses: [],
     };
   } catch {
@@ -7802,10 +7939,7 @@ function prepareOriginalSelectionCaseReturn(input: {
   assert.equal(body.phases.length, 2);
   assert.equal(body.phases[1]?.phase, "b");
   assert.equal(body.issuanceDeployment, phaseB);
-  assert.equal(
-    sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
-    capture.lineageSha256,
-  );
+  assert.equal(selectionCaseLineageSha256(journal.ownership), capture.lineageSha256);
   assert.equal(configuration.version, phaseB.publicConfigurationVersion);
   assert.equal(sha256(canonicalJson(configuration)), phaseB.runtimeConfigSha256);
   assert.deepEqual(configuration.routing, {
@@ -8099,7 +8233,8 @@ async function runCase(input: {
     previous = await publicBytes(client, before);
   progress("snapshot-peers");
   const snapshots = await Promise.all(peers.map((p) => p.snapshot()));
-  const stale = name.startsWith("stale-") || name === "expired-grant";
+  const refusal = selectionCaseRefusal(name);
+  const stale = refusal !== undefined;
   const inspectPrompt = selectionCasePrompts(name).inspect;
   let inspectAdmission: AdmissionReceipt | undefined,
     cached: SelectionTranscript | undefined,
@@ -8220,14 +8355,7 @@ async function runCase(input: {
         targets: peers.map((p) => p.target),
         ranked: configuration.routing.targetIds,
         selected,
-        ...(stale
-          ? {
-              refusal:
-                name === "stale-revision"
-                  ? "Workspace base changed"
-                  : "No currently eligible configured target accepts these tool arguments",
-            }
-          : {}),
+        ...(refusal ? { refusal } : {}),
       },
       clientCredential: role.credential,
       progress,
