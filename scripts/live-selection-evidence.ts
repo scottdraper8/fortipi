@@ -8,12 +8,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, types as utilTypes } from "node:util";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import type { FortiPiClient } from "../packages/fortipi-client/dist/node.js";
+import type {
+  ConnectionStatus,
+  FortiPiClient,
+  Subscription,
+} from "../packages/fortipi-client/dist/node.js";
 import {
   type AdmissionReceipt,
   type CommitReceipt,
   type Configuration,
   type ControlReceipt,
+  type ConversationProjection,
   type CredentialMint,
   type CredentialRef,
   type DurableEvent,
@@ -31,6 +36,7 @@ import {
   schemaRefs,
   schemaRegistry,
   type Task,
+  type TicketIdentity,
   type UploadBegin,
   type UploadCommit,
   type WorkspaceBinding,
@@ -130,6 +136,7 @@ import {
   type SelectionWorkspaceLedger,
   stableReleaseAgentRequestId,
 } from "./release-resource-identities.ts";
+import { readSelectionCaseClosureWindow } from "./selection-case-closure.ts";
 import { storeSelectionRevocationCapture } from "./selection-revocation-capture-storage.ts";
 import {
   type ArtifactReference,
@@ -251,6 +258,7 @@ export const selectionEvidenceCases: readonly SelectionCase[] = [
   "expired-grant",
   "stale-executor",
 ];
+const originalSelectionCaseOrder = [...selectionEvidenceCases];
 const selectionAdmissionLimit = selectionEvidenceCases.length * 2,
   selectionExportLimit = selectionEvidenceCases.length * 3;
 export function selectionCaseCommand(name: SelectionCase | "cached-attempt") {
@@ -1283,7 +1291,7 @@ function journalSetupFailure(error: unknown): {
     return null;
   }
 }
-const originalSelectionExecutorMints = new WeakMap<
+const originalSelectionMints = new WeakMap<
   SelectionJournal,
   Map<
     string,
@@ -1406,11 +1414,11 @@ export class SelectionJournal {
     const { mintSha256, custodySha256 } = row;
     await this.save();
     this.issued.set(name, issued);
-    if (issued.role === "executor") {
-      let mints = originalSelectionExecutorMints.get(this);
+    if (issued.role === "executor" || fileSelectionWriters.get(this)?.originalCases) {
+      let mints = originalSelectionMints.get(this);
       if (!mints) {
         mints = new Map();
-        originalSelectionExecutorMints.set(this, mints);
+        originalSelectionMints.set(this, mints);
       }
       mints.set(name, { issued, mintSha256, custodySha256 });
     }
@@ -2817,6 +2825,15 @@ type RetainedSelectionRevocationRow =
       stored: { byteLength: number; sha256: string };
     };
 
+type OriginalSelectionCases = {
+  roles: RoleContext;
+  context: Exclude<SelectionDispatchContext, "historical">;
+  logical: string;
+  lineageSha256: string;
+  // Canonical JSON in original case order; no live SDK or transcript objects.
+  witnesses: string[];
+};
+
 type FileSelectionWriter = {
   directory: string;
   persist: SelectionJournal["persist"];
@@ -2838,6 +2855,7 @@ type FileSelectionWriter = {
   };
   nativeSettlementCaptureAttempted?: boolean;
   nativeClosers?: WeakMap<object, NativeSelectionClose>;
+  originalCases?: OriginalSelectionCases;
   writerReleaseCaptureFailed?: boolean;
   writerReleases?: FileSelectionWriterRelease[];
   writerSettlementCaptureAttempted?: boolean;
@@ -4902,6 +4920,8 @@ export async function operateSelection(input: {
     const pair = peers as [NativePeer, NativePeer];
     await setSetupStage("exercise-routing");
     const dispatchContext = recovery ? "recovery" : staged ? "staged" : "historical";
+    if (!resumedCustody && dispatchContext !== "historical")
+      beginOriginalSelectionCases(journal, roles, dispatchContext, issuance.deployment, logical);
     async function perform(name: SelectionCase, configuration: Configuration) {
       const proof = await runCase({
         journal,
@@ -7423,15 +7443,15 @@ const clientActions = [
 ];
 type NativePeer = Awaited<ReturnType<typeof openSelectionNativePeer>>;
 
-function originalSelectionExecutorMint(journal: SelectionJournal, name: string) {
-  const original = originalSelectionExecutorMints.get(journal)?.get(name);
+function originalSelectionMint(journal: SelectionJournal, name: string) {
+  const original = originalSelectionMints.get(journal)?.get(name);
   const owned = journal.ownership.body.roles.find((role) => role.name === name);
   const envelope = journal.custody[name];
   if (
     !original ||
     original.issued !== journal.issued.get(name) ||
     owned?.issuance !== "known" ||
-    owned.mint?.role !== "executor" ||
+    owned.mint?.role !== original.issued.role ||
     owned.mintSha256 !== original.mintSha256 ||
     owned.custodySha256 !== original.custodySha256 ||
     !envelope ||
@@ -7440,6 +7460,11 @@ function originalSelectionExecutorMint(journal: SelectionJournal, name: string) 
   )
     return undefined;
   return original.issued;
+}
+
+function originalSelectionExecutorMint(journal: SelectionJournal, name: string) {
+  const role = originalSelectionMint(journal, name);
+  return role?.role === "executor" ? role : undefined;
 }
 
 function openJournaledSelectionNativePeer(
@@ -7491,6 +7516,7 @@ async function exported(
   journal: SelectionJournal,
   exporter: { client: FortiPiClient; credential: CredentialRef },
   name: SelectionCase,
+  source?: Pick<Subscription, "cursor">,
 ) {
   const { body } = journal.ownership;
   const owned = body.roles.find((row) => row.name === `${name}-export`);
@@ -7510,9 +7536,16 @@ async function exported(
     [journal.key, ...journal.tokens, ...[process.env.GITHUB_TOKEN].filter((s): s is string => !!s)],
     requestId,
   );
+  // Sample the original subscription before the journal save or later legacy awaits.
+  let cursor: number | undefined;
+  try {
+    cursor = source?.cursor;
+  } catch {
+    // An unavailable cursor does not change export or journal behavior.
+  }
   row.operationId = selected.operationId;
   await journal.save();
-  return selected;
+  return { ...selected, row, cursor };
 }
 function caseGrants(
   resources: ResourceScope,
@@ -7563,6 +7596,7 @@ async function caseClient(
       client: await installedClient(installed, journal.roles.endpoint, reader.token),
       credential: reader.credential,
     },
+    exportRole: reader,
     expiry,
   };
 }
@@ -7592,6 +7626,339 @@ async function publicBytes(client: FortiPiClient, workspace: RecoveryWorkspaceCa
   assert.equal(sha256(bytes), workspace.files[0]!.sha256);
   return bytes;
 }
+function beginOriginalSelectionCases(
+  journal: SelectionJournal,
+  roles: RoleContext,
+  context: OriginalSelectionCases["context"],
+  deployment: DeploymentIdentity,
+  logical: string,
+) {
+  const writer = fileSelectionWriters.get(journal);
+  if (
+    !writer ||
+    writer.originalCases ||
+    writer.activeSaves ||
+    writer.intentInFlight ||
+    writer.intentAttempted
+  )
+    return;
+  try {
+    const { body } = journal.ownership;
+    assert.equal(body.mode, "perform");
+    assert.equal(body.setupStage, "exercise-routing");
+    assert.equal(body.phases.length, 2);
+    assert.equal(body.phases[1]?.phase, "b");
+    assert.equal(body.phases[1]?.deployment, deployment);
+    assert.equal(body.issuanceDeployment, deployment);
+    assert.equal(journal.roles, roles);
+    assertSelectionRevocationOrigin.call(roles, deployment.origin);
+    assert.ok(logical && body.admissions.length === 0 && body.exports.length === 0);
+    writer.originalCases = {
+      roles,
+      context,
+      logical,
+      lineageSha256: sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
+      witnesses: [],
+    };
+  } catch {
+    // Original source retention is not a prerequisite for the legacy operation.
+  }
+}
+
+function emptySelectionCaseProjection({
+  conversation: { agentId, conversationId },
+  messages,
+  projectionRevision,
+  lastEventSeq,
+  retainedFloor,
+}: ConversationProjection) {
+  assert.equal(messages.length, 0);
+  return {
+    conversation: { agentId, conversationId },
+    messages: [],
+    projectionRevision,
+    lastEventSeq,
+    retainedFloor,
+  };
+}
+
+type OriginalCaseSubscription = {
+  invalid: boolean;
+  closing: boolean;
+  snapshot?: ReturnType<typeof emptySelectionCaseProjection>;
+  identity?: TicketIdentity;
+};
+type CaseExport = Awaited<ReturnType<typeof exported>>;
+
+function originalCaseRows(
+  journal: SelectionJournal,
+  capture: OriginalSelectionCases,
+  name: SelectionCase,
+) {
+  const index = capture.witnesses.length;
+  assert.equal(originalSelectionCaseOrder[index], name);
+  const { admissions, exports } = journal.ownership.body;
+  const offset = index * 2;
+  assert.equal(admissions.length, offset + 2);
+  assert.equal(exports.length, offset + 2);
+  const [inspect, dispatch] = admissions.slice(offset);
+  const [inspectExport, dispatchExport] = exports.slice(offset);
+  assert.ok(inspect && dispatch && inspectExport && dispatchExport);
+  return {
+    admissions: [inspect, dispatch] as const,
+    exports: [inspectExport, dispatchExport] as const,
+  };
+}
+
+/** Compare original saved ownership with the single unsaved progress update at case return. */
+export function selectionCaseSavedOwnershipSha256(
+  ownership: SelectionOwnership,
+  name: SelectionCase,
+  step: "export-transcript" | "snapshot-peers",
+) {
+  const { body } = ownership;
+  assert.equal(body.mode, "perform");
+  assert.equal(body.setupStage, "exercise-routing");
+  assert.equal(body.setupCase, name);
+  assert.equal(body.setupStep, step);
+  const snapshot = { ...ownership, body: { ...body, setupStep: "export-transcript" } };
+  const bytes = `${canonicalJson(snapshot)}\n`;
+  assert.ok(Buffer.byteLength(bytes) <= 1_048_576);
+  return sha256(bytes);
+}
+
+function originalCaseSave(
+  journal: SelectionJournal,
+  capture: OriginalSelectionCases,
+  name: SelectionCase,
+) {
+  const writer = fileSelectionWriters.get(journal);
+  try {
+    assert.ok(
+      writer?.originalCases === capture && writer.activeSaves === 0 && !writer.intentInFlight,
+    );
+    const ownershipSha256 = selectionCaseSavedOwnershipSha256(
+      journal.ownership,
+      name,
+      "export-transcript",
+    );
+    assert.equal(writer.savedOwnershipSha256, ownershipSha256);
+    return {
+      ownershipSha256,
+      rowsSha256: sha256(canonicalJson(originalCaseRows(journal, capture, name))),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function prepareOriginalSelectionCaseReturn(input: {
+  journal: SelectionJournal;
+  capture: OriginalSelectionCases;
+  configuration: Configuration;
+  context: SelectionDispatchContext;
+  source: OriginalCaseSubscription;
+  stream: Subscription;
+  fresh: ConversationProjection;
+  events: readonly DurableEvent[];
+  role: IssuedRole;
+  exportRole: IssuedRole;
+  expiry?: number;
+  inspected: Awaited<ReturnType<typeof sendSelectionTurn>>;
+  dispatched: Awaited<ReturnType<typeof sendSelectionTurn>>;
+  inspectExport: CaseExport;
+  dispatchExport: CaseExport;
+  saved: ReturnType<typeof originalCaseSave>;
+  proof: SelectionCaseProof;
+}) {
+  const {
+    journal,
+    capture,
+    configuration,
+    context,
+    source,
+    stream,
+    fresh,
+    events,
+    role,
+    exportRole,
+    expiry,
+    inspected,
+    dispatched,
+    inspectExport,
+    dispatchExport,
+    saved,
+    proof,
+  } = input;
+  const { name, agentId, conversationId, job, receipt, before, after, intervention } = proof;
+  const { body } = journal.ownership;
+  const { identity, snapshot } = source;
+  const phaseB = body.phases[1]?.deployment;
+  assert.ok(!source.invalid && identity && snapshot && saved && phaseB);
+  assert.equal(capture.context, context);
+  assert.equal(journal.roles, capture.roles);
+  assert.equal(body.setupStage, "exercise-routing");
+  assert.equal(body.setupCase, name);
+  assert.equal(body.phases.length, 2);
+  assert.equal(body.phases[1]?.phase, "b");
+  assert.equal(body.issuanceDeployment, phaseB);
+  assert.equal(
+    sha256(canonicalJson(selectionRevocationLineage(journal.ownership))),
+    capture.lineageSha256,
+  );
+  assert.equal(configuration.version, phaseB.publicConfigurationVersion);
+  assert.equal(sha256(canonicalJson(configuration)), phaseB.runtimeConfigSha256);
+  assert.deepEqual(configuration.routing, {
+    kind: "prefer-local",
+    targetIds: [...body.executorIds].reverse(),
+  });
+  assert.equal(proof.expected.mode, selectionDispatchMode(name, context));
+  assert.equal(body.agentId, agentId);
+  assert.equal(body.conversations[name], conversationId);
+  assert.equal(originalSelectionMint(journal, `${name}-client`), role);
+  assert.equal(originalSelectionMint(journal, `${name}-export`), exportRole);
+  assert.equal(role.role, "client");
+  assert.equal(exportRole.role, "admin");
+  const resources = caseScope(body, name);
+  const grants = (roleName: string) => {
+    const owned = body.roles.find(({ name }) => name === roleName);
+    assert.ok(owned?.mint);
+    assert.equal(sha256(canonicalJson(owned.mint)), owned.mintSha256);
+    return owned.mint.grants.map(({ grantId: _id, ...grant }) => grant);
+  };
+  assert.deepEqual(grants(`${name}-client`), caseGrants(resources, expiry));
+  assert.deepEqual(grants(`${name}-export`), [
+    { version: 1, resources: selectionExportScope(agentId, conversationId) },
+  ]);
+  assert.equal(identity.role, "client");
+  assert.equal(identity.deploymentId, capture.logical);
+  assert.deepEqual(identity.credential, role.credential);
+  assert.equal(identity.credentialExpiresAt, role.expiresAt);
+  assert.deepEqual(stream.scope, { origin: phaseB.origin, agentId, conversationId, identity });
+
+  const rows = originalCaseRows(journal, capture, name);
+  assert.equal(sha256(canonicalJson(rows)), saved.rowsSha256);
+  const [inspectRow, dispatchRow] = rows.admissions;
+  assert.ok(inspectRow.task && dispatchRow.task);
+  for (const [index, sent] of [inspected, dispatched].entries()) {
+    const row = rows.admissions[index];
+    assert.ok(row && row === sent.row);
+    assert.equal(row.name, name);
+    assert.equal(row.turn, index === 0 ? "inspect" : "dispatch");
+    assert.equal(row.conversationId, conversationId);
+    assert.equal(row.state, "known");
+    assert.deepEqual(row.receipt, sent.receipt);
+    assert.deepEqual(row.clientCredential, role.credential);
+  }
+  const artifacts = [inspectExport, dispatchExport].map(
+    ({ row, artifact, operationId, transcript, cursor }, index) => {
+      assert.equal(row, rows.exports[index]);
+      assert.equal(row.operationId, operationId);
+      assert.equal(row.conversationId, conversationId);
+      assert.deepEqual(row.exportCredential, exportRole.credential);
+      const { artifactId, size, sha256, scope } = artifact;
+      const { through, piEntryThrough } = transcript;
+      assert.ok(cursor !== undefined && cursor >= through);
+      return { artifactId, size, sha256, scope, through, piEntryThrough, observedThrough: cursor };
+    },
+  );
+  assert.notEqual(inspectExport.operationId, dispatchExport.operationId);
+  assert.equal(dispatchExport.operationId, proof.exportOperationId);
+
+  const initial = emptySelectionCaseProjection(fresh);
+  const window = readSelectionCaseClosureWindow({
+    name,
+    agentId,
+    conversationId,
+    fresh: initial,
+    subscription: snapshot,
+    events,
+    inspect: {
+      receipt: inspected.receipt,
+      task: inspectRow.task,
+      content: inspectRow.input.content,
+      transcript: inspectExport.transcript,
+    },
+    dispatch: {
+      receipt: dispatched.receipt,
+      task: dispatchRow.task,
+      content: dispatchRow.input.content,
+      transcript: dispatchExport.transcript,
+    },
+    ...(job ? { job } : {}),
+  });
+  assert.equal(window.deploymentId, capture.logical);
+  assert.equal(window.observedThrough, stream.cursor);
+  assert.ok(artifacts.every(({ observedThrough }) => observedThrough <= window.observedThrough));
+  assert.equal(proof.admittedEventSeq, dispatched.receipt.eventSeq);
+  const jobRows = body.jobs.filter((row) => row.conversationId === conversationId);
+  assert.deepEqual(
+    jobRows,
+    job
+      ? [
+          {
+            conversationId,
+            taskId: dispatchRow.task.taskId,
+            jobId: job.jobId,
+            cancelRequestId: dispatchRow.cancelRequestId,
+          },
+        ]
+      : [],
+  );
+  assert.equal(before.binding.workspaceId, body.workspaceId);
+  assert.equal(after.binding.workspaceId, body.workspaceId);
+  assert.equal(proof.expected.workspaceId, before.binding.workspaceId);
+  assert.equal(proof.expected.baseRevision, before.binding.revision);
+  if (intervention?.kind === "revision") {
+    assert.equal(intervention.receipt.workspaceId, after.binding.workspaceId);
+    assert.equal(intervention.receipt.baseRevision, before.binding.revision);
+    assert.equal(intervention.receipt.revision, after.binding.revision);
+    assert.equal(intervention.receipt.manifestHash, after.binding.manifestHash);
+  } else if (!job) assert.deepEqual(after, before);
+  const outcome = selectionCaseOutcome(proof, receipt);
+  const terminalEvent =
+    window.committed && events[window.committed.eventSeq - window.initialAfter - 1];
+  if (job) {
+    assert.ok(terminalEvent && job.execution);
+    assert.deepEqual(job.execution.lease.credential, role.credential);
+  }
+  const witness = {
+    name,
+    agentId,
+    conversationId,
+    ...saved,
+    ...rows,
+    artifacts,
+    initial,
+    snapshot,
+    identity,
+    window,
+    workspace: { before, after, ...(intervention ? { intervention } : {}) },
+    admittedAt: proof.admittedAt,
+    outcome,
+    ...(job && terminalEvent
+      ? {
+          job,
+          receipt,
+          terminalEvent: {
+            eventId: terminalEvent.eventId,
+            eventSeq: terminalEvent.eventSeq,
+            timestamp: terminalEvent.timestamp,
+          },
+        }
+      : {
+          refusalResult: {
+            sha256: proof.calls.dispatch.resultSha256,
+            timestamp: proof.calls.dispatch.resultTimestamp,
+          },
+        }),
+  };
+  sanitizeSelectionIntent.call(capture.roles, witness, [...journal.tokens, journal.key]);
+  const bytes = canonicalJson(witness);
+  assert.ok(Buffer.byteLength(bytes) <= 131_072);
+  return { bytes, ownershipSha256: saved.ownershipSha256 };
+}
+
 async function runCase(input: {
   journal: SelectionJournal;
   installed: Installed;
@@ -7615,7 +7982,18 @@ async function runCase(input: {
       dispatchContext,
     } = input,
     body = journal.ownership.body;
-  const { client, exporter, expiry, role } = await caseClient(journal, installed, name, progress);
+  const fileWriter = fileSelectionWriters.get(journal);
+  const capture = fileWriter?.originalCases;
+  const source: OriginalCaseSubscription | undefined =
+    capture && originalSelectionCaseOrder[capture.witnesses.length] === name
+      ? { invalid: false, closing: false }
+      : undefined;
+  const { client, exporter, expiry, role, exportRole } = await caseClient(
+    journal,
+    installed,
+    name,
+    progress,
+  );
   const request = deviceReadRequests(),
     cid = body.conversations[name]!,
     agentId = body.agentId!;
@@ -7657,7 +8035,31 @@ async function runCase(input: {
   const stream = client.conversations.subscribe(cid, {
     agentId,
     maxReconnects: 0,
-    onSnapshot() {},
+    onSnapshot(snapshot) {
+      if (!source || source.invalid) return;
+      try {
+        assert.ok(!source.snapshot && source.identity);
+        source.snapshot = emptySelectionCaseProjection(snapshot);
+      } catch {
+        source.invalid = true;
+      }
+    },
+    ...(source
+      ? {
+          onIdentity(identity: TicketIdentity) {
+            if (source.identity) source.invalid = true;
+            else source.identity = identity;
+          },
+          onStatus(status: ConnectionStatus) {
+            if (
+              status !== "connecting" &&
+              status !== "online" &&
+              !(source.closing && status === "closed")
+            )
+              source.invalid = true;
+          },
+        }
+      : {}),
     onEvent(event) {
       if (event.durability === "durable") events.push(structuredClone(event));
     },
@@ -7706,6 +8108,7 @@ async function runCase(input: {
   let after = before;
   const observationAbort = new AbortController();
   let nativeWrite: SelectionCaseProof["nativeWrite"];
+  let pending: ReturnType<typeof prepareOriginalSelectionCaseReturn> | undefined;
   try {
     progress("inspect-turn");
     const inspected = await sendSelectionTurn(
@@ -7722,7 +8125,8 @@ async function runCase(input: {
     await journal.save();
     assert.equal(inspectedTask.status.state, "completed");
     await projectedTools(1);
-    cached = (await exported(journal, exporter, name)).transcript;
+    const inspectExport = await exported(journal, exporter, name, source ? stream : undefined);
+    cached = inspectExport.transcript;
     assert.equal(cached.calls.length, 1);
     assert.equal(cached.calls[0]!.name, "fortipi_context");
     assert.equal(cached.calls[0]!.result.isError, false);
@@ -7984,8 +8388,9 @@ async function runCase(input: {
     progress("project-tools");
     await projectedTools(2);
     progress("export-transcript");
-    const exportedCase = await exported(journal, exporter, name),
+    const exportedCase = await exported(journal, exporter, name, source ? stream : undefined),
       transcript = exportedCase.transcript;
+    const saved = source && capture && originalCaseSave(journal, capture, name);
     assert.deepEqual(
       transcript.messages.map((m) => m.content),
       [inspectPrompt, dispatchPrompt],
@@ -8065,11 +8470,62 @@ async function runCase(input: {
       ...(nativeWrite ? { nativeWrite } : {}),
     };
     journal.roles.assertSanitized(proof, journal.tokens);
+    if (source && capture && saved) {
+      try {
+        pending = prepareOriginalSelectionCaseReturn({
+          journal,
+          capture,
+          configuration,
+          context: dispatchContext,
+          source,
+          stream,
+          fresh,
+          events,
+          role,
+          exportRole,
+          ...(expiry === undefined ? {} : { expiry }),
+          inspected,
+          dispatched: sent,
+          inspectExport,
+          dispatchExport: exportedCase,
+          saved,
+          proof,
+        });
+      } catch {
+        // A missing original observation cannot change the legacy proof or its cleanup.
+      }
+    }
     return proof;
   } finally {
     observationAbort.abort();
+    if (source) source.closing = true;
     stream.close();
-    await stream.done.catch(() => {});
+    await stream.done.catch(() => {
+      pending = undefined;
+    });
+    if (
+      pending &&
+      source &&
+      !source.invalid &&
+      capture &&
+      fileWriter?.originalCases === capture &&
+      journal.roles === capture.roles &&
+      fileWriter.activeSaves === 0 &&
+      !fileWriter.intentAttempted &&
+      !fileWriter.intentInFlight &&
+      fileWriter.savedOwnershipSha256 === pending.ownershipSha256 &&
+      originalSelectionCaseOrder[capture.witnesses.length] === name
+    ) {
+      try {
+        assert.equal(
+          selectionCaseSavedOwnershipSha256(journal.ownership, name, "snapshot-peers"),
+          pending.ownershipSha256,
+        );
+        capture.witnesses.push(pending.bytes);
+      } catch {
+        // Unsaved ownership drift prevents retention without changing the legacy result.
+      }
+    }
   }
 }
 

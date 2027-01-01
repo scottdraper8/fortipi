@@ -43,6 +43,7 @@ import {
   SelectionJournal,
   type SelectionOwnership,
   type SelectionStage,
+  selectionCaseSavedOwnershipSha256,
   selectionTarget,
 } from "../../live-selection-evidence.ts";
 import {
@@ -348,6 +349,39 @@ test(
     await assertLocalSelectionCleanupIntentReadback(directory, owned);
     await assert.rejects(persistFileSelectionCleanupIntent(journal), writerRefusal);
     assert.equal((await lstat(path)).ino, done.ino);
+  },
+);
+
+test(
+  "case return matches exact synced ownership across only its unsaved progress update",
+  posix,
+  async (t) => {
+    const { journal, owned, path } = await fileWriterFixture(t);
+    const { body } = owned;
+    body.setupStage = "exercise-routing";
+    body.setupCase = "preferred-a";
+    body.setupStep = "export-transcript";
+    await journal.save();
+    const saved = await readFile(path);
+    const digest = sha256(saved);
+    assert.equal(
+      selectionCaseSavedOwnershipSha256(owned, "preferred-a", "export-transcript"),
+      digest,
+    );
+    body.setupStep = "snapshot-peers";
+    assert.equal(selectionCaseSavedOwnershipSha256(owned, "preferred-a", "snapshot-peers"), digest);
+    assert.throws(() =>
+      selectionCaseSavedOwnershipSha256(owned, "preferred-a", "export-transcript"),
+    );
+    assert.throws(() => selectionCaseSavedOwnershipSha256(owned, "preferred-b", "snapshot-peers"));
+    const first = body.admissions[0];
+    assert.ok(first);
+    first.cancelRequestId = randomUUID();
+    assert.notEqual(
+      selectionCaseSavedOwnershipSha256(owned, "preferred-a", "snapshot-peers"),
+      digest,
+    );
+    assert.deepEqual(await readFile(path), saved);
   },
 );
 
