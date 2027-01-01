@@ -4,6 +4,7 @@ import {
   type RuntimeArchiveSource,
   type RuntimeClosure,
   type RuntimeContext,
+  readReviewedRuntimePlatformMembers,
 } from "./runtime-closure.ts";
 
 const profile = Object.freeze({ os: "linux", cpu: "x64", libc: "glibc" } as const);
@@ -298,4 +299,20 @@ export function deriveRegistryLinuxSelection(closure: RuntimeClosure, sourceName
     reviewSha256: closure.inputs.reviewSha256,
     selection: projectRegistryLinuxSelection(closure, sourceName),
   };
+}
+
+/** A reviewed glibc archive inventory, not installed bytes or host admission. */
+export async function readRegistryLinuxSharpMembers(
+  closure: RuntimeClosure,
+  sourceName: string,
+  context: string,
+  bytes: Uint8Array,
+) {
+  const { selection, ...source } = deriveRegistryLinuxSelection(closure, sourceName);
+  assert.ok(
+    selection.sharp.some(({ binding, libvips }) => context === binding || context === libvips),
+    "Expected a retained Linux Sharp archive context",
+  );
+  const inventory = await readReviewedRuntimePlatformMembers(closure, context, bytes);
+  return Object.freeze({ ...source, sourceName, ...inventory });
 }

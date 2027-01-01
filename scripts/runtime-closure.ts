@@ -271,6 +271,76 @@ async function reviewedFiles(raw: Buffer): Promise<{
   return { records: records.sort((a, b) => a.path.localeCompare(b.path, "en")), bytes, aliases };
 }
 
+function reviewedManifest(
+  { bytes }: Awaited<ReturnType<typeof reviewedFiles>>,
+  fact: Pick<RuntimeArchiveSource, "name" | "version" | "manifestSha256">,
+) {
+  const manifestBytes = bytes.get("package.json");
+  assert.ok(manifestBytes);
+  assert.equal(hash(manifestBytes), fact.manifestSha256);
+  const manifest = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
+  assert.equal(manifest.name, fact.name);
+  assert.equal(manifest.version, fact.version);
+  return manifest;
+}
+
+function nativeFilePaths(files: readonly RuntimeFileRecord[]) {
+  return files
+    .filter(({ path }) => /\.(?:node(?:\.wasm)?|dylib|dll|so(?:\.\d+)*|exe)$/i.test(path))
+    .map(({ path }) => path);
+}
+
+/** Authenticates supplied native bytes; neither imports code nor observes an installed host. */
+export async function readReviewedRuntimePlatformMembers(
+  closure: RuntimeClosure,
+  contextKey: string,
+  bytes: Uint8Array,
+) {
+  assertTrustedRuntimeClosure(closure);
+  const context = closure.contexts.find(({ key }) => key === contextKey);
+  assert.ok(context, "Unknown reviewed runtime platform context");
+  const source = closure.archives.find(({ id }) => id === context.archiveId);
+  assert.ok(
+    source?.platform && source.externalNative && !source.patch,
+    "Expected an unpatched reviewed platform archive",
+  );
+  assert.ok(
+    bytes.byteLength > 0 && bytes.byteLength <= 128 * 1024 * 1024,
+    "Invalid reviewed platform archive length",
+  );
+  const raw = Buffer.from(bytes);
+  assert.equal(hash(raw), source.archiveSha256, "Reviewed platform archive SHA-256 changed");
+  assert.equal(
+    `sha512-${createHash("sha512").update(raw).digest("base64")}`,
+    source.integrity,
+    "Reviewed platform archive SRI changed",
+  );
+  const files = await reviewedFiles(raw);
+  const manifest = reviewedManifest(files, source);
+  for (const axis of ["os", "cpu", "libc"] as const) {
+    const declared = manifest[axis] ?? [];
+    assert.ok(Array.isArray(declared) && declared.every((item) => typeof item === "string"));
+    assert.deepEqual(
+      [...declared].sort(),
+      [...source.platform[axis]].sort(),
+      "Reviewed platform selectors changed",
+    );
+  }
+  const nativeFiles = nativeFilePaths(files.records);
+  assert.ok(nativeFiles.length > 0, "Reviewed platform archive has no native members");
+  const inventory = {
+    context: contextKey,
+    archiveId: source.id,
+    archiveSha256: source.archiveSha256,
+    manifestSha256: source.manifestSha256,
+    platform: source.platform,
+    files: files.records,
+    nativeFiles,
+  };
+  freeze(inventory);
+  return inventory;
+}
+
 async function applyReviewedPatch(
   patch: DependencyPatch,
   root: string,
@@ -432,17 +502,10 @@ export async function collectRuntimeClosure(root: string): Promise<RuntimeClosur
     const files = await reviewedFiles(raw).catch((cause: unknown) => {
       throw new Error(`Runtime source archive rejected: ${id}`, { cause });
     });
-    const manifestBytes = files.bytes.get("package.json");
-    assert.ok(manifestBytes);
-    assert.equal(hash(manifestBytes), fact.manifestSha256);
-    const manifest = JSON.parse(manifestBytes.toString("utf8")) as Record<string, unknown>;
-    assert.equal(manifest.name, fact.name);
-    assert.equal(manifest.version, fact.version);
+    const manifest = reviewedManifest(files, fact);
     const patch = patches[id] ?? null;
     if (patch) await applyReviewedPatch(patch, root, files);
-    const nativeFiles = files.records
-      .filter((file) => /\.(?:node(?:\.wasm)?|dylib|dll|so(?:\.\d+)*|exe)$/i.test(file.path))
-      .map((file) => file.path);
+    const nativeFiles = nativeFilePaths(files.records);
     archives.push({
       id,
       name: fact.name,
