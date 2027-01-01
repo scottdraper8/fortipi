@@ -8,6 +8,7 @@ import {
 import { deviceTargetIdentitySha256 } from "../../device-phase-artifacts.ts";
 import { createSelectionOwnership, selectionTarget } from "../../live-selection-evidence.ts";
 import {
+  encodeSelectionSettlementEnvelope,
   type SelectionSettlementEnvelope,
   type SelectionSettlementIdentity,
   verifySelectionSettlementEnvelope,
@@ -408,6 +409,29 @@ for (const mode of ["staged", "recovery"] as const) {
     );
   });
 }
+
+test("encoding fixes synthetic member order and detaches the payload without granting authority", async () => {
+  const { members, identity, envelope } = await fixture();
+  const reversed = new Map([...members].reverse());
+  const encoded = encodeSelectionSettlementEnvelope(identity, reversed);
+  const expected = encode(envelope());
+  assert.deepEqual(Buffer.from(encoded.bytes), expected);
+  assert.equal(encoded.envelopeSha256, sha256(expected));
+  assert.deepEqual([...encoded.members.keys()], [...members.keys()]);
+  const source = present(members.get(ownerPath));
+  assert.notEqual(present(encoded.members.get(ownerPath)).buffer, source.buffer);
+  source.fill(0);
+  assert.equal(sha256(present(encoded.members.get(ownerPath))), identity.ownershipSha256);
+  verifySelectionSettlementEnvelope(
+    encoded.bytes,
+    { identity, envelopeSha256: sha256(expected) },
+    encoded.members,
+  );
+  assert.throws(
+    () => encodeSelectionSettlementEnvelope(identity, reversed),
+    /Member digest|Ownership|Invalid|Reservation/,
+  );
+});
 
 test("requires the independent digest, origin, producer attempt, job and mode", async () => {
   const { verify, identity, envelope } = await fixture();

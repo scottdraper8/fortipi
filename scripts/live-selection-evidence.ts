@@ -3478,8 +3478,7 @@ export function assertSelectionCaseIntervention(
   }
 }
 
-/** Read same-writer case observations against the original intent, without effects. */
-export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
+async function readFileSelectionCaseIntentRecords(journal: SelectionJournal) {
   try {
     const writer = fileSelectionWriters.get(journal);
     const capture = writer?.originalCases;
@@ -3601,17 +3600,32 @@ export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
     assert.deepEqual(capture.witnesses, originals);
     for (const [name, issued] of issuedRoles)
       assert.equal(originalSelectionMint(journal, name), issued);
+    const phaseA = snapshot.body.phases[0]?.deployment;
+    assert.ok(phaseA);
     return {
-      lineage,
-      context: capture.context,
-      logical: capture.logical,
-      ownershipSha256: sha256(bytes),
-      intentSha256: sha256(intent.reservationBytes),
-      cases,
+      selection: {
+        lineage,
+        context: capture.context,
+        logical: capture.logical,
+        ownershipSha256: sha256(bytes),
+        intentSha256: sha256(intent.reservationBytes),
+        cases,
+      },
+      phaseA,
+      documents: {
+        ownership: Uint8Array.from(bytes),
+        custody: new TextEncoder().encode(custody),
+        intent: Uint8Array.from(intent.reservationBytes),
+      },
     };
   } catch {
     throw new Error("File-backed selection case intent refused");
   }
+}
+
+/** Read same-writer case observations against the original intent, without effects. */
+export async function readFileSelectionCaseIntent(journal: SelectionJournal) {
+  return (await readFileSelectionCaseIntentRecords(journal)).selection;
 }
 
 type SelectionRevocationArchiveMember = { name: string; sha256: string; bytes: Uint8Array };
@@ -4074,7 +4088,7 @@ export async function readFileSelectionOriginalSettlement(journal: SelectionJour
     assert.ok(native.intent === intent && writerCapture.intent === intent);
     const revocations = await readFileSelectionRevocationArchiveMembers(journal);
     // Case readback finishes by checking the currently issued mints and exact custody bytes.
-    const selection = await readFileSelectionCaseIntent(journal);
+    const { selection, phaseA, documents } = await readFileSelectionCaseIntentRecords(journal);
     checkMemory();
     assert.equal(writer.nativeSettlement, native);
     assert.equal(writer.writerSettlement, writerCapture);
@@ -4150,6 +4164,8 @@ export async function readFileSelectionOriginalSettlement(journal: SelectionJour
     assert.equal(jobs.length, 3);
     return {
       selection,
+      phaseA,
+      documents,
       revocations,
       jobs: structuredClone(jobs),
       writer: structuredClone(writerFacts),
@@ -6489,6 +6505,7 @@ type SelectionWriterObservation = {
     response: WorkspaceLeaseReleaseReceipt;
   };
   readback: {
+    startedAt?: string;
     checkedAt: string;
     request: OperationRequest<"getCommitReceipt">;
     response: CommitReceipt;

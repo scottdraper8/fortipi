@@ -54,6 +54,7 @@ import {
   releaseWorkspaceRequestId,
   type SelectionWorkspaceLedger,
 } from "../../release-resource-identities.ts";
+import { readFileSelectionSettlementPayload } from "../../selection-settlement-envelope.ts";
 import type { TargetDescriptor } from "../../target-descriptor.ts";
 import {
   canonicalJson,
@@ -402,6 +403,9 @@ test("synced and reopened intents do not supply missing original cases", posix, 
   for (const candidate of [journal, reopened]) {
     await assert.rejects(readFileSelectionCaseIntent(candidate), {
       message: "File-backed selection case intent refused",
+    });
+    await assert.rejects(readFileSelectionSettlementPayload(candidate, []), {
+      message: "File-backed selection settlement payload refused",
     });
   }
   assert.deepEqual(await Promise.all(records.map((path) => readFile(path))), before);

@@ -13,7 +13,9 @@ import { deviceTargetIdentitySha256 } from "./device-phase-artifacts.ts";
 import {
   assertSelectionCleanupIntent,
   assertSelectionOwnership,
-  type readFileSelectionOriginalSettlement,
+  readFileSelectionOriginalSettlement,
+  type SelectionCaseProof,
+  type SelectionJournal,
   type SelectionOwnership,
   selectionEvidenceCases,
 } from "./live-selection-evidence.ts";
@@ -99,6 +101,108 @@ const limits = new Map<string, number>([
     16 * KiB,
   ]),
 ]);
+
+const memberBytes = (value: unknown, newline = "\n") =>
+  new TextEncoder().encode(canonicalJson(value) + newline);
+
+/** Encode a closed byte inventory; a matching result does not authenticate its inputs. */
+export function encodeSelectionSettlementEnvelope(
+  identity: SelectionSettlementIdentity,
+  input: ReadonlyMap<string, Uint8Array>,
+) {
+  assert.equal(input.size, limits.size, "Payload count differs");
+  const members = new Map<string, Uint8Array>();
+  let total = 0;
+  const files: FileRecord[] = Array.from(limits, ([path, limit]) => {
+    const source = input.get(path);
+    assert.ok(
+      source && source.byteLength > 0 && source.byteLength <= limit,
+      "Member missing or size limit",
+    );
+    total += source.byteLength;
+    assert.ok(total <= 16 * MiB, "Aggregate member size limit");
+    const bytes = Uint8Array.from(source);
+    members.set(path, bytes);
+    return { path, mode: 0o600, size: bytes.byteLength, sha256: sha256(bytes) };
+  });
+  const bytes = memberBytes({
+    schemaVersion: 1,
+    identity,
+    files,
+  } satisfies SelectionSettlementEnvelope);
+  const envelopeSha256 = sha256(bytes);
+  verifySelectionSettlementEnvelope(bytes, { identity, envelopeSha256 }, members);
+  return { bytes, envelopeSha256, members };
+}
+
+function portableWriter(writer: Original["writer"]): SelectionSettlementWriterMember {
+  return {
+    ...writer,
+    stages: writer.stages.map(({ release, readback }) => ({
+      release: {
+        checkedAt: release.checkedAt,
+        request: release.request,
+        response: release.response,
+      },
+      readback: {
+        startedAt: string(readback.startedAt, 24),
+        checkedAt: readback.checkedAt,
+        request: {
+          operationId: readback.request.operationId,
+          path: readback.request.path,
+          query: readback.request.query,
+        },
+        response: readback.response,
+      },
+    })),
+  };
+}
+
+/** Assemble detached bytes from the original local producer, without archive or F admission. */
+export async function readFileSelectionSettlementPayload(
+  journal: SelectionJournal,
+  proofs: readonly SelectionCaseProof[],
+) {
+  try {
+    assert.ok(proofs.length <= cases.length);
+    const supplied = proofs.map((proof) => {
+      const bytes = memberBytes(proof, "");
+      assert.ok(bytes.byteLength <= 2 * MiB);
+      return { name: proof.name, sha256: sha256(bytes), bytes };
+    });
+    const original = await readFileSelectionOriginalSettlement(journal);
+    const { selection, phaseA, documents, jobs, peers, writer, revocations } = original;
+    const { deployment: phaseB, ...producer } = selection.lineage;
+    const identity: SelectionSettlementIdentity = {
+      ...producer,
+      mode: selection.context,
+      phaseA,
+      phaseB,
+      ownershipSha256: selection.ownershipSha256,
+      intentSha256: selection.intentSha256,
+    };
+    const members = new Map<string, Uint8Array>([
+      [ownershipName, documents.ownership],
+      [custodyName, documents.custody],
+      [intentName, documents.intent],
+      [nativeName, memberBytes({ jobs, peers } satisfies SelectionSettlementNativeMember)],
+      [writerName, memberBytes(portableWriter(writer))],
+      ...revocations.members.map(({ name, bytes }): [string, Uint8Array] => [name, bytes]),
+    ]);
+    assert.equal(supplied.length, cases.length);
+    for (const [index, { name, witness, proof }] of cases.entries()) {
+      const captured = selection.cases[index];
+      const suppliedProof = supplied[index];
+      assert.ok(captured?.name === name && suppliedProof?.name === name);
+      assert.equal(suppliedProof.sha256, captured.proofSha256);
+      members.set(witness, captured.bytes);
+      members.set(proof, suppliedProof.bytes);
+    }
+    return encodeSelectionSettlementEnvelope(identity, members);
+  } catch {
+    throw new Error("File-backed selection settlement payload refused");
+  }
+}
 
 const ajv = new Ajv2020({ strict: true, validateFormats: false });
 for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema);
@@ -468,8 +572,12 @@ export function verifySelectionSettlementEnvelope(
     assert.equal(sha256(copy), record.sha256, "Member digest differs");
     return json(copy, newline);
   };
-  assert.equal(payload(ownershipName).record.sha256, binding.ownershipSha256);
-  assert.equal(payload(intentName).record.sha256, binding.intentSha256);
+  assert.equal(
+    payload(ownershipName).record.sha256,
+    binding.ownershipSha256,
+    "Ownership digest differs",
+  );
+  assert.equal(payload(intentName).record.sha256, binding.intentSha256, "Intent digest differs");
   const ownership = bindOwnership(read(ownershipName), binding);
   bindCustody(read(custodyName), ownership, binding.phaseB);
   const reservation = rawObject(read(intentName), [
