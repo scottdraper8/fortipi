@@ -52,6 +52,33 @@ void test("real HTTP redirect never delivers credentials to the redirect target"
     ]);
   }
 });
+void test("successive clients validate current responses on their own transports", async () => {
+  const requests: string[] = [];
+  function setup(host: string, responses: unknown[]) {
+    return new FortiPiClient({
+      endpoint: `https://${host}.example.test`,
+      credentials: async () => `synthetic-${host}`,
+      fetch: async (url, init) => {
+        const target = new URL(String(url));
+        assert.equal(target.hostname, `${host}.example.test`);
+        if (target.pathname === "/v1/protocol") return json(protocol);
+        assert.equal(target.pathname, "/v1/agents");
+        assert.equal(new Headers(init?.headers).get("authorization"), `Bearer synthetic-${host}`);
+        assert.ok(responses.length);
+        requests.push(host);
+        return json(responses.shift());
+      },
+    });
+  }
+  const first = setup("first", [{ items: [], extra: true }, { items: [] }]);
+  const next = setup("next", [{ items: [] }, { items: null }]);
+  await assert.rejects(first.agents.list(), { code: "invalid_wire" });
+  assert.deepEqual(await next.agents.list(), { items: [] });
+  await assert.rejects(next.agents.list(), { code: "invalid_wire" });
+  assert.deepEqual(await first.agents.list(), { items: [] });
+  assert.deepEqual(requests, ["first", "next", "next", "first"]);
+});
+
 void test("endpoint and descriptor rejection precedes credential acquisition", async () => {
   let acquisitions = 0;
   const credentials = async () => {

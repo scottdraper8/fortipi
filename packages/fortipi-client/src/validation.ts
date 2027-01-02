@@ -20,37 +20,49 @@ import {
 import { FortiPiError } from "./errors.js";
 
 export type ServerFrame = ClientEvent | ClientAck | ClientError | ResyncRequired;
-/** Each client owns one fixed registry. Remote schemas are data, never compiled. */
-export class Validation {
-  private readonly ajv = new Ajv2020({ strict: true, allErrors: false, validateFormats: false });
-  private readonly fixed = new Map<string, ValidateFunction>();
-  constructor() {
-    for (const schema of Object.values(schemaRegistry)) this.ajv.addSchema(schema as AnySchema);
-    const names = new Set<string>([
-      "ClientEvent",
-      "ClientAck",
-      "ClientError",
-      "ResyncRequired",
-      "ClientCommand",
-      "ErrorBody",
-      "ByteReference",
-      "Protocol",
-      "TicketIdentity",
-      "TreeNode",
-      "TreePendingRequest",
-      "TreeRequestResolution",
-    ]);
-    for (const route of routeCatalog) {
-      if ("successSchemas" in route)
-        for (const name of Object.values(route.successSchemas)) names.add(name);
-      for (const name of [route.query, route.body, route.response]) if (name) names.add(name);
-    }
-    for (const name of names)
-      this.fixed.set(name, this.ajv.compile({ $ref: schemaRefs[name as keyof typeof schemaRefs] }));
+/** Only bundled schemas are compiled; remote schemas are data. */
+const fixedNames = (() => {
+  const names = new Set<string>([
+    "ClientEvent",
+    "ClientAck",
+    "ClientError",
+    "ResyncRequired",
+    "ClientCommand",
+    "ErrorBody",
+    "ByteReference",
+    "Protocol",
+    "TicketIdentity",
+    "TreeNode",
+    "TreePendingRequest",
+    "TreeRequestResolution",
+  ]);
+  for (const route of routeCatalog) {
+    if ("successSchemas" in route)
+      for (const name of Object.values(route.successSchemas)) names.add(name);
+    for (const name of [route.query, route.body, route.response]) if (name) names.add(name);
   }
+  return names;
+})();
+
+function createRegistry() {
+  const ajv = new Ajv2020({ strict: true, allErrors: false, validateFormats: false });
+  for (const schema of Object.values(schemaRegistry)) ajv.addSchema(schema as AnySchema);
+  return ajv;
+}
+
+export class Validation {
+  #registry: Ajv2020 | undefined;
+  readonly #compiled = new Map<string, ValidateFunction>();
+
   assert(name: string, value: unknown): void {
-    const validate = this.fixed.get(name);
-    if (!validate?.(value)) throw new FortiPiError("invalid_wire");
+    if (!fixedNames.has(name)) throw new FortiPiError("invalid_wire");
+    let validate = this.#compiled.get(name);
+    if (!validate) {
+      this.#registry ??= createRegistry();
+      validate = this.#registry.compile({ $ref: schemaRefs[name as keyof typeof schemaRefs] });
+      this.#compiled.set(name, validate);
+    }
+    if (!validate(value)) throw new FortiPiError("invalid_wire");
   }
   frame(value: unknown): ServerFrame {
     if (!value || typeof value !== "object") throw new FortiPiError("invalid_wire");

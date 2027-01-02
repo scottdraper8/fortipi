@@ -63,6 +63,7 @@ import {
   string,
   trustedMain,
   verifyPayload,
+  verifyReadonlyRegularFile,
 } from "./verify-release-gates.ts";
 
 export interface LiveRecoveryEvidenceInput {
@@ -302,8 +303,34 @@ async function canonicalFile(path: string, limit = maximum) {
   return { bytes, value };
 }
 
+async function verifyInstalledMembers(root: string, entries: readonly FileRecord[]) {
+  const smallFileLimit = 256 * 1024;
+  const batchLimit = 8;
+  const batch: Promise<void>[] = [];
+  const drain = async () => {
+    const results = await Promise.allSettled(batch);
+    batch.length = 0;
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  };
+  const verify = async (file: FileRecord) => {
+    const path = resolve(root, file.path);
+    within(root, path);
+    await verifyReadonlyRegularFile(path, file);
+  };
+  for (const file of entries) {
+    if (file.size > smallFileLimit) {
+      if (batch.length) await drain();
+      await verify(file);
+    } else {
+      batch.push(verify(file));
+      if (batch.length === batchLimit) await drain();
+    }
+  }
+  if (batch.length) await drain();
+}
+
 /** Import only the authenticated, readonly installed closure, never checkout Wrangler. */
-async function installedWrangler(
+export async function installedWrangler(
   installed: Record<string, unknown>,
   candidate: CandidateManifest,
 ): Promise<WranglerPort> {
@@ -324,16 +351,7 @@ async function installedWrangler(
     assert.equal(pkg.length, 1);
     const entries = pkg[0]?.entries;
     assert.ok(entries);
-    for (const file of entries) {
-      const path = resolve(root, file.path);
-      within(root, path);
-      const stat = await lstat(path);
-      assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1);
-      assert.equal(stat.mode & 0o222, 0);
-      assert.equal(Boolean(stat.mode & 0o111), Boolean(file.mode & 0o111));
-      assert.equal(stat.size, file.size);
-      assert.equal(sha256(await regularBytes(path, file.size)), file.sha256);
-    }
+    await verifyInstalledMembers(root, entries);
     return { root, entries };
   };
   // Wrangler imports profiles/config, which imports this separate public package.

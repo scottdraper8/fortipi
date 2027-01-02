@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type * as D from "../../src/boundary/dto.js";
 import type { Env } from "../../src/boundary/env.js";
@@ -15,9 +16,17 @@ import {
 
 export { HostProbe } from "../backends/host-rpc-worker.js";
 
-/** Actual binding application plus a test-only post-transaction response barrier. */
+const realNow = Date.now;
+const retirementClock = new AsyncLocalStorage<number>();
+// Scope the projected time across the retirement mutex await, not across other RPCs or alarms.
+Date.now = () => retirementClock.getStore() ?? realNow();
+
+/** Actual binding application plus test-only controls. */
 export class WorkspaceObject extends WorkspaceBase {
   #releaseSnapshot: (() => void) | undefined;
+  async retireStoreAt(ctx: D.AuthContext, input: D.StoreLookup, now: number) {
+    return retirementClock.run(now, () => super.retireStore(ctx, input));
+  }
   override stub(name: string): ReturnType<WorkspaceBase["stub"]> {
     if (name.startsWith("fortipi:child:") && this.state.get("test-storage-track"))
       this.state.put(`test-storage-activation:${name}`, true);
@@ -572,6 +581,7 @@ type Call =
   | { kind: "store"; input: D.StoreLookup }
   | { kind: "initialize"; input: D.StoreAllocation }
   | { kind: "retire"; input: D.StoreLookup }
+  | { kind: "retire-at"; input: D.StoreLookup; now: number }
   | {
       kind: "capacity";
       input: {
@@ -971,7 +981,7 @@ export default {
         headers.set(internalHeader, JSON.stringify({ auth: ctx }));
       return authority.fetch(new Request(request, { headers }));
     }
-    const call = (await request.json()) as Call;
+    const call = await request.json<Call>();
     switch (call.kind) {
       case "export":
         return Response.json(await authority.exportData(ctx, call.input));
@@ -1093,6 +1103,21 @@ export default {
         );
       case "retire":
         return Response.json(await authority.retireStore(ctx, call.input));
+      case "retire-at": {
+        if (url.pathname !== "/rpc" || !Number.isSafeInteger(call.now))
+          throw new Error("Invalid fixture retirement RPC");
+        // Preserve the deadline and credential age in the projected clock domain.
+        const offset = call.now - ctx.authenticatedAt;
+        const projected: D.AuthContext = {
+          ...ctx,
+          authenticatedAt: call.now,
+          deadline: ctx.deadline + offset,
+          credentialExpiresAt:
+            ctx.credentialExpiresAt === null ? null : ctx.credentialExpiresAt + offset,
+        };
+        const fixture = authority as typeof authority & Pick<WorkspaceObject, "retireStoreAt">;
+        return Response.json(await fixture.retireStoreAt(projected, call.input, call.now));
+      }
       case "delete":
         return Response.json(await authority.deleteStore(ctx, call.input));
     }
