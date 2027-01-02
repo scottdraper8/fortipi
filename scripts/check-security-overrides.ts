@@ -166,28 +166,84 @@ function rangeAllows(version: string, range: string): boolean {
     return current[0] === 0 && current[1] === 0 && current[2] === base[2];
   });
 }
-export function advisoryRangeAllows(version: string, range: string): boolean {
-  return range.split("||").some((alternative) =>
-    alternative.split(",").every((condition) => {
-      const match = /^(<=|>=|<|>)?\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(condition.trim());
-      assert.ok(match, `Unsupported advisory dependency range: ${range}`);
-      const boundary = match[2];
-      assert.ok(boundary);
-      const comparison = compareVersions(version, boundary);
-      switch (match[1]) {
-        case "<":
-          return comparison < 0;
-        case "<=":
-          return comparison <= 0;
-        case ">":
-          return comparison > 0;
-        case ">=":
-          return comparison >= 0;
-        default:
-          return comparison === 0;
-      }
-    }),
+function advisoryComparison(version: string, match: RegExpExecArray): boolean {
+  const boundary = match[2];
+  assert.ok(boundary);
+  const comparison = compareVersions(version, boundary);
+  switch (match[1]) {
+    case "<":
+      return comparison < 0;
+    case "<=":
+      return comparison <= 0;
+    case ">":
+      return comparison > 0;
+    case ">=":
+      return comparison >= 0;
+    default:
+      return comparison === 0;
+  }
+}
+function advisoryIntervalVersion(value: string): boolean {
+  return (
+    /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(value) &&
+    value.split(".").every((part) => Number.isSafeInteger(Number(part)))
   );
+}
+interface AdvisoryAlternative {
+  stableOnly: boolean;
+  stableBounds: boolean;
+  allows(version: string): boolean;
+}
+function advisoryAlternative(alternative: string, range: string): AdvisoryAlternative {
+  const conditions = alternative.split(",").map((condition) => condition.trim());
+  const comparisons = conditions.map((condition) =>
+    /^(<=|>=|<|>)?\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(condition),
+  );
+  if (comparisons.every((match) => match !== null))
+    return {
+      stableOnly: false,
+      stableBounds: comparisons.every((match) => advisoryIntervalVersion(match[2] ?? "")),
+      allows: (version) => comparisons.every((match) => advisoryComparison(version, match)),
+    };
+
+  // GitHub also publishes ordered, disjoint intervals with an optional open lower bound.
+  const unsupported = `Unsupported advisory dependency range: ${range}`;
+  let previousUpper: string | undefined;
+  const intervals = conditions.map((condition, index) => {
+    const pair = /^>=\s*(\d+\.\d+\.\d+)\s+<\s*(\d+\.\d+\.\d+)$/.exec(condition);
+    const lower = pair?.[1];
+    const upper =
+      pair?.[2] ?? (index === 0 ? /^<\s*(\d+\.\d+\.\d+)$/.exec(condition)?.[1] : undefined);
+    assert.ok(upper && advisoryIntervalVersion(upper), unsupported);
+    assert.ok(lower === undefined || advisoryIntervalVersion(lower), unsupported);
+    assert.ok(compareVersions(lower ?? "0.0.0", upper) < 0, unsupported);
+    if (previousUpper !== undefined) {
+      assert.ok(lower && compareVersions(previousUpper, lower) <= 0, unsupported);
+    }
+    previousUpper = upper;
+    return { lower, upper };
+  });
+  return {
+    stableOnly: true,
+    stableBounds: true,
+    allows: (version) =>
+      intervals.some(
+        ({ lower, upper }) =>
+          (lower === undefined || compareVersions(version, lower) >= 0) &&
+          compareVersions(version, upper) < 0,
+      ),
+  };
+}
+export function advisoryRangeAllows(version: string, range: string): boolean {
+  const alternatives = range
+    .split("||")
+    .map((alternative) => advisoryAlternative(alternative, range));
+  if (alternatives.some(({ stableOnly }) => stableOnly))
+    assert.ok(
+      advisoryIntervalVersion(version) && alternatives.every(({ stableBounds }) => stableBounds),
+      `Unsupported advisory dependency range: ${range}`,
+    );
+  return alternatives.some(({ allows }) => allows(version));
 }
 function exactSet(actual: string[], expected: string[], label: string): void {
   assert.deepEqual(sorted(actual), sorted(expected), label);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { createTestHarness } from "wrangler";
 import type * as D from "../../src/boundary/dto.js";
 import { root } from "../workspace/harness.ts";
@@ -62,16 +62,19 @@ test("host stopped receipt survives actual managed Wrangler SIGKILL before succe
     await rm(directory, { recursive: true, force: true });
   }
 });
-function harness() {
+async function harness(t: TestContext) {
+  const scratch = await mkdtemp(join(tmpdir(), "fortipi-quiescence-harness-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
   const common = {
-    main:
-      process.env.FORTIPI_QUIESCE_TEST_ENTRY ??
-      resolve(root, "apps/worker/test/backends/host-rpc-worker.ts"),
+    main: resolve(
+      root,
+      process.env.FORTIPI_QUIESCE_TEST_ENTRY ?? "apps/worker/test/backends/host-rpc-worker.ts",
+    ),
     compatibility_date: "2026-11-10",
     compatibility_flags: ["nodejs_compat", "enable_request_signal", "request_signal_passthrough"],
   };
   return createTestHarness({
-    root,
+    root: scratch,
     workers: [
       {
         config: {
@@ -111,10 +114,64 @@ async function stats(host: DurableObjectStub<HostProbe>) {
   return value as Awaited<ReturnType<HostProbe["lifecycleStats"]>>;
 }
 
+test("native launch and stop require the SQLite intent sync to succeed", {
+  timeout: 30_000,
+}, async (t) => {
+  const server = await harness(t);
+  try {
+    await server.listen();
+    const env = await server.getWorker<{ HOST: DurableObjectNamespace<HostProbe> }>().getEnv();
+    const launch = await fixtureHost(env.HOST, "intent-sync-launch");
+    await launch.setConfiguration(true, image);
+    const api = await launch.getWorkspaceContainer();
+    const spec = await launch.launchSpec();
+    await launch.setFault("intent-sync-fail");
+    await assert.rejects(async () => {
+      await api.start(spec);
+    }, /Controlled intent sync failed/);
+    assert.equal((await stats(launch)).startCalls, 0);
+    await launch.setFault("none");
+    assert.equal(await launch.launchAllowed(spec), false);
+    assert.equal((await stats(launch)).startCalls, 0);
+
+    const running = await fixtureHost(env.HOST, "intent-sync-stop");
+    await running.setConfiguration(true, image);
+    const runtime = await (await running.getWorkspaceContainer()).start(await running.launchSpec());
+    const intent: D.RuntimeQuiesceRequest = {
+      requestId: "stop-owned",
+      runtimeId: runtime.runtimeId,
+      imageDigest: digest,
+    };
+    await running.setFault("intent-sync-fail");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refused = await stop(running, intent);
+      assert.notEqual(refused.status, 200);
+      const { code } = (await refused.json()) as { code?: string };
+      assert.equal(code, "interrupted");
+      const before = await stats(running);
+      assert.ok(before.stopping);
+      assert.equal(before.destroys, 0);
+      assert.equal(before.receipt, false);
+    }
+
+    await running.setFault("none");
+    assert.notEqual((await stop(running, { ...intent, requestId: "wrong-intent" })).status, 200);
+    assert.equal((await stats(running)).destroys, 0);
+    const settled = await stop(running, intent);
+    assert.equal(settled.status, 200);
+    const receipt = await settled.json();
+    assert.equal((await stats(running)).destroys, 1);
+    assert.deepEqual(await (await stop(running, intent)).json(), receipt);
+    assert.equal((await stats(running)).destroys, 1);
+  } finally {
+    await server.close();
+  }
+});
+
 test("production private host quiescence persists before effect and recovers immutable receipts after loss and eviction", {
   timeout: 30_000,
-}, async () => {
-  const server = harness();
+}, async (t) => {
+  const server = await harness(t);
   try {
     await server.listen();
     const env = await server.getWorker<{ HOST: DurableObjectNamespace<HostProbe> }>().getEnv();
@@ -227,8 +284,8 @@ test("production private host quiescence persists before effect and recovers imm
 
 test("private stop rejects replaced or ambiguous ownership and failed destruction never earns stopped evidence", {
   timeout: 30_000,
-}, async () => {
-  const server = harness();
+}, async (t) => {
+  const server = await harness(t);
   try {
     await server.listen();
     const env = await server.getWorker<{ HOST: DurableObjectNamespace<HostProbe> }>().getEnv();

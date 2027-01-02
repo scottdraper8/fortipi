@@ -62,6 +62,27 @@
       ]
     },
     {
+      "selector": "miniflare@5.20261207.1>ws",
+      "target": "8.23.4",
+      "affectedIdentities": ["ws@8.23.1"],
+      "advisories": [
+        "GHSA-25qv-j4h4-x525",
+        "GHSA-8862-65x6-997w",
+        "GHSA-rx28-c24h-x234",
+        "GHSA-w7p6-25gg-jppr"
+      ],
+      "advisoryRepository": "websockets/ws",
+      "reason": "Miniflare pins affected ws 8.23.1 exactly. Use the reviewed 8.23.4 archive until an upstream parent release carries a safe pin. The linked upstream PR documents the previous bump, not a fix for these advisories.",
+      "upstreamTracking": ["https://github.com/cloudflare/workers-sdk/pull/17346"],
+      "localTracking": "https://github.com/scottdraper8/fortipi/issues/102",
+      "created": "2026-12-31",
+      "expires": "2027-01-30",
+      "verification": [
+        "node scripts/check-security-overrides.ts --check --live --stale",
+        "node tools/unstale/review-supply-chain.ts --locks --check"
+      ]
+    },
+    {
       "selector": "wrangler@4.172.1>undici",
       "target": "7.30.5",
       "affectedIdentities": ["undici@7.30.2"],
@@ -95,12 +116,16 @@
   "exceptions": [],
   "resolutions": [
     {
+      "identity": "js-yaml@4.3.3",
+      "parents": ["@apidevtools/json-schema-ref-parser@11.9.3"]
+    },
+    {
       "identity": "tar@8.2.3",
       "importers": ["."],
       "parents": ["node-gyp@13.2.0"]
     },
     {
-      "identity": "ws@8.23.1",
+      "identity": "ws@8.23.4",
       "parents": [
         "@earendil-works/chord@1.6.0",
         "@google/genai@2.32.0",

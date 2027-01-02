@@ -578,13 +578,12 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   const raw = JSON.parse(
     await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
   ) as unknown;
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
+  const policyTime = new Date("2026-12-31T12:00:00Z");
+  const policy = parseSecurityPolicy(raw, policyTime);
+  assert.throws(() => parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z")), /not active yet/);
   const unknownTopField = structuredClone(raw) as Record<string, unknown>;
   unknownTopField.unreviewed = true;
-  assert.throws(
-    () => parseSecurityPolicy(unknownTopField, new Date("2026-12-09T12:00:00Z")),
-    /unknown fields/,
-  );
+  assert.throws(() => parseSecurityPolicy(unknownTopField, policyTime), /unknown fields/);
   const syntheticOverride = structuredClone(raw) as { overrides: Array<Record<string, unknown>> };
   syntheticOverride.overrides.push({
     selector: "miniflare@5.20261123.1-beta>ws",
@@ -599,10 +598,7 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
     verification: ["node scripts/check-security-overrides.ts --check"],
     unreviewed: true,
   });
-  assert.throws(
-    () => parseSecurityPolicy(syntheticOverride, new Date("2026-12-09T12:00:00Z")),
-    /unknown fields/,
-  );
+  assert.throws(() => parseSecurityPolicy(syntheticOverride, policyTime), /unknown fields/);
   const parsedFindings = parseSupplyChainFindings({ advisory: { findings: [] } });
   assert.deepEqual(parsedFindings, {});
   checkGovernedFindings(policy, parsedFindings);
@@ -612,7 +608,7 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   );
   const lock = await readFile(resolve(repository, "pnpm-lock.yaml"), "utf8");
   checkSecurityLock(policy, lock);
-  assert.deepEqual(await loadSecurityPolicy(repository, new Date("2026-12-09T12:00:00Z")), policy);
+  assert.deepEqual(await loadSecurityPolicy(repository, policyTime), policy);
   assert.deepEqual(githubRequestHeaders(undefined), {
     accept: "application/vnd.github+json",
     "user-agent": "fortipi-security-policy",
@@ -625,6 +621,78 @@ test("security policy rejects unknown fields and ungoverned findings", async () 
   assert.equal(advisoryRangeAllows("7.30.2", ">= 7.0.0, < 7.30.4"), true);
   assert.equal(advisoryRangeAllows("7.30.5", ">= 7.0.0, < 7.30.4"), false);
   assert.throws(() => advisoryRangeAllows("7.30.2", "workspace:*"), /Unsupported advisory/);
+});
+
+test("published advisory interval lists distinguish affected versions from fixed releases", () => {
+  const ranges = ">= 2.0.0 < 5.2.10, >= 6.0.0 < 6.2.9, >= 7.0.0 < 7.5.16, >= 8.0.0 < 8.23.4";
+  for (const [version, affected] of [
+    ["1.9.9", false],
+    ["2.0.0", true],
+    ["5.2.9", true],
+    ["5.2.10", false],
+    ["5.9.0", false],
+    ["6.0.0", true],
+    ["6.2.9", false],
+    ["7.0.0", true],
+    ["7.5.16", false],
+    ["8.0.0", true],
+    ["8.23.1", true],
+    ["8.23.3", true],
+    ["8.23.4", false],
+    ["9.0.0", false],
+  ] as const) {
+    assert.equal(advisoryRangeAllows(version, ranges), affected, version);
+  }
+  const open = "< 5.2.9, >= 6.0.0 < 6.2.8, >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2";
+  assert.equal(advisoryRangeAllows("0.0.0", open), true);
+  assert.equal(advisoryRangeAllows("5.2.9", open), false);
+  assert.equal(advisoryRangeAllows("8.23.1", open), true);
+  assert.equal(advisoryRangeAllows("8.23.2", open), false);
+  const lower = ">= 5.0.0 < 5.2.9, >= 6.0.0 < 6.2.8, >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2";
+  assert.equal(advisoryRangeAllows("4.9.0", lower), false);
+  assert.equal(advisoryRangeAllows("5.0.0", lower), true);
+  assert.equal(advisoryRangeAllows("8.23.1", lower), true);
+  assert.equal(advisoryRangeAllows("8.23.2", lower), false);
+  const legacy = ">= 7.0.0, < 7.30.4 || 8.0.1";
+  assert.equal(advisoryRangeAllows("7.30.2", legacy), true);
+  assert.equal(advisoryRangeAllows("8.0.1", legacy), true);
+  assert.equal(advisoryRangeAllows("7.30.5", legacy), false);
+});
+
+test("advisory matching validates every branch before deciding range membership", () => {
+  for (const range of [
+    "8.23.1 || workspace:*",
+    ">= 9.0.0, invalid",
+    ">= 8.0.0 < 8.23.4,",
+    ">= 8.0.0 < 8.23.4, < 9.0.0",
+    ">= 8.0.0 < 8.23.4, >= 8.22.0 < 9.0.0",
+    ">= 8.0.0 < 9.0.0, >= 7.0.0 < 8.0.0",
+    ">= 8.0.0 < 8.0.0, >= 9.0.0 < 10.0.0",
+    ">= 8.0.0 <= 8.23.4, >= 9.0.0 < 10.0.0",
+    ">= 08.0.0 < 8.23.4, >= 9.0.0 < 10.0.0",
+    "< 0.0.0, >= 2.0.0 < 3.0.0",
+  ]) {
+    assert.throws(() => advisoryRangeAllows("8.23.1", range), /Unsupported advisory/);
+  }
+  const prerelease = "1.2.3-rc.1";
+  const stableInterval = ">= 2.0.0 < 3.0.0";
+  for (const range of [
+    stableInterval,
+    `${prerelease} || ${stableInterval}`,
+    `${stableInterval} || ${prerelease}`,
+  ]) {
+    assert.throws(() => advisoryRangeAllows(prerelease, range), /Unsupported advisory/);
+  }
+  assert.equal(advisoryRangeAllows(prerelease, prerelease), true);
+  for (const bound of [`> ${prerelease}`, ">= 01.2.3", "< 9007199254740992.0.0"]) {
+    for (const range of [`${bound} || ${stableInterval}`, `${stableInterval} || ${bound}`]) {
+      assert.throws(() => advisoryRangeAllows("1.2.3", range), /Unsupported advisory/);
+    }
+  }
+  const mixed = `1.2.3 || ${stableInterval}`;
+  assert.equal(advisoryRangeAllows("1.2.3", mixed), true);
+  assert.equal(advisoryRangeAllows("2.0.0", mixed), true);
+  assert.equal(advisoryRangeAllows("3.0.0", mixed), false);
 });
 
 test("release-age stale probe distinguishes required and unnecessary exemptions", async () => {
@@ -972,28 +1040,34 @@ test("only exact recurring Zod finding shapes qualify for live authority validat
     assert.equal(rejectedZodFindingShape(output), false);
 });
 
-test("unstale summaries require exact checked governed finding evidence", async () => {
-  const raw = JSON.parse(
-    await readFile(resolve(repository, "tools/unstale/security-overrides.json"), "utf8"),
-  ) as { exceptions: unknown[] };
-  raw.exceptions.push({
-    identity: "tar@7.5.23",
-    allowedEdges: ["node-gyp@13.1.0>tar@7.5.23"],
-    advisories: ["GHSA-25mm-r35j-6hgm"],
-    reason: "Synthetic exact exception used only to exercise governed Unstale summaries.",
-    upstreamTracking: ["https://github.com/nodejs/node-gyp/issues/3395"],
-    localTracking: "https://github.com/scottdraper8/fortipi/issues/37",
-    created: "2026-12-03",
-    expires: "2027-01-31",
-    replacement: {
-      package: "node-gyp",
-      current: "13.1.0",
-      dependency: "tar",
-      safeVersion: "8.1.0",
+test("unstale summaries require exact checked governed finding evidence", () => {
+  const policy = parseSecurityPolicy(
+    {
+      format: 1,
+      overrides: [],
+      resolutions: [],
+      exceptions: [
+        {
+          identity: "tar@7.5.23",
+          allowedEdges: ["node-gyp@13.1.0>tar@7.5.23"],
+          advisories: ["GHSA-25mm-r35j-6hgm"],
+          reason: "Synthetic exact exception used only to exercise governed Unstale summaries.",
+          upstreamTracking: ["https://github.com/nodejs/node-gyp/issues/3395"],
+          localTracking: "https://github.com/scottdraper8/fortipi/issues/37",
+          created: "2026-12-03",
+          expires: "2027-01-31",
+          replacement: {
+            package: "node-gyp",
+            current: "13.1.0",
+            dependency: "tar",
+            safeVersion: "8.1.0",
+          },
+          verification: ["node scripts/check-security-overrides.ts --check"],
+        },
+      ],
     },
-    verification: ["node scripts/check-security-overrides.ts --check"],
-  });
-  const policy = parseSecurityPolicy(raw, new Date("2026-12-09T12:00:00Z"));
+    new Date("2026-12-09T12:00:00Z"),
+  );
   const exception = policy.exceptions[0];
   assert.ok(exception);
   const evidence = Object.fromEntries(
