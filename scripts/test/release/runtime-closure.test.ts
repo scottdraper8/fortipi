@@ -131,7 +131,9 @@ test("real frozen archives/patches and supported deploy preserve all owners and 
         `Conflated actual addresses: ${name}`,
       );
     }
-    assert.ok(actualCli.instances.some((instance) => instance.context.startsWith("ws@8.23.1")));
+    assert.ok(
+      actualCli.instances.some((instance) => instance.context.split("(")[0] === "ws@8.23.4"),
+    );
     const patched = closure.archives.find((value) => value.name === "@earendil-works/pi-ai");
     assert.ok(patched);
     assert.equal(patched.id, "@earendil-works/pi-ai@1.6.0");
@@ -281,7 +283,7 @@ test("supported ordinary packs authenticate final dependency paths and preserve 
           assert.notEqual(paths[0], paths[1]);
         }
         assert.ok(
-          plan.addresses.some((address) => address.context.startsWith("ws@8.23.1")),
+          plan.addresses.some((address) => address.context.split("(")[0] === "ws@8.23.4"),
           "The ordinary CLI plan must retain the reviewed ws resolution",
         );
         assert.ok(

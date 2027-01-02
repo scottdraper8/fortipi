@@ -177,6 +177,8 @@ export class ContainerHostTransport {
         "Existing native runtime does not match retained launch/image/ownership; replacement is forbidden",
       );
       await this.storage.put(pendingKey, { image, ownershipDigest, context, launchDigest });
+      // SQLite put can resolve before the pending launch is durable.
+      await this.storage.sync();
       requireThat(
         this.configuredImage() === image,
         "interrupted",
@@ -426,6 +428,7 @@ export class ContainerHostTransport {
         // This permanent tombstone precedes destroy and prevents all later acquisition/reopen.
         const stop: Stop = prior ?? { request: intent, allocation: current };
         await this.storage.put(stopKey, stop);
+        await this.storage.sync();
         if (before !== null) await lifecycle.destroy();
         const after = await lifecycle.inspect();
         const stopped = await this.native.status();

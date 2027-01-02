@@ -138,9 +138,19 @@ test("supported child deleteAll reduces observed storage and permanent registry 
   timeout: 90_000,
 }, async () => {
   const server = harness();
+  async function rpc<T>(
+    input: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<D.Outcome<T>> {
+    const response = await server.fetch("/rpc", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(input),
+    });
+    return (await response.json()) as D.Outcome<T>;
+  }
   async function call<T>(input: unknown): Promise<T> {
-    const response = await server.fetch("/rpc", { method: "POST", body: JSON.stringify(input) });
-    const result = (await response.json()) as D.Outcome<T>;
+    const result = await rpc<T>(input);
     if (!result.ok) assert.fail(JSON.stringify(result));
     return result.value;
   }
@@ -232,8 +242,41 @@ test("supported child deleteAll reduces observed storage and permanent registry 
     };
     const before = await call<D.StoreState>({ kind: "child-state", input });
     assert.ok((before.measuredBytes ?? 0) > 0);
-    await delay(Math.max(0, allocation.deadline + 60_000 - Date.now() + 10));
-    const retirement = await call<D.StoreRetirement>({ kind: "retire", input });
+    const storage = await server
+      .getWorker()
+      .getDurableObjectStorage("WORKSPACES", { name: "workspace" });
+    const retained = () =>
+      storage.exec(
+        "SELECT key,value FROM fp_ws_record WHERE key IN (?,?) ORDER BY key",
+        "authority",
+        `allocation:${allocation.allocationId}`,
+      );
+    const original = await retained();
+    assert.equal(original.length, 2, "Missing durable authority or allocation record");
+    const cleanupAt = allocation.deadline + 60_000;
+    const early = await rpc<D.StoreRetirement>({ kind: "retire-at", input, now: cleanupAt - 1 });
+    assert.equal(early.ok, false, "Retirement was accepted before the cleanup boundary");
+    assert.equal(early.code, "conflict");
+    assert.match(early.message, /within cleanup grace/);
+    assert.deepEqual(
+      await retained(),
+      original,
+      "Refused retirement changed authority or registry",
+    );
+
+    const expired = await rpc<D.StoreRetirement>(
+      { kind: "retire-at", input, now: cleanupAt },
+      { "x-test-expired": "1" },
+    );
+    assert.equal(expired.ok, false, "Expired fixture authority retired the allocation");
+    assert.equal(expired.code, "unauthenticated");
+    assert.deepEqual(await retained(), original);
+
+    const retirement = await call<D.StoreRetirement>({ kind: "retire-at", input, now: cleanupAt });
+    const retiring = await call<D.StoreState>({ kind: "store", input });
+    assert.equal(retiring.state, "retiring");
+    assert.equal(retiring.tombstoneId, retirement.tombstoneId);
+    assert.equal(retiring.version, retirement.registryVersion);
     const deleted = await call<D.CleanupReceipt>({ kind: "delete", input: retirement });
     assert.equal(deleted.deallocated, true);
     const after = await call<D.StoreState>({ kind: "child-state", input });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before } from "node:test";
 import { failedWorkspaceReclaimDigest, freeInfrastructurePolicy } from "fortipi-contract";
 import type { ControlPlaneRpc } from "../../src/boundary/control-plane.js";
 import type * as D from "../../src/boundary/dto.js";
@@ -12,6 +12,19 @@ import type { TestWorkspace } from "./fixtures/local-authority.js";
 import { bootstrap, harness, request, uuid, value } from "./harness.ts";
 
 const fixture = "apps/worker/test/control/fixtures/local-authority.ts";
+let historicalIdentity: Readonly<{ deploymentId: string; principalId: string }>;
+before(async () => {
+  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
+  try {
+    historicalIdentity = {
+      deploymentId: probe.deploymentId,
+      principalId: (await probe.auth()).principalId,
+    };
+  } finally {
+    await probe.close();
+  }
+});
+
 const createRequest: D.WorkspaceBindingCreate = {
   requestId: "failed_workspace_create",
   config: { kind: "computer" },
@@ -118,10 +131,7 @@ function workspaceSample(sampleId: string): StorageSampleInput {
 }
 
 test("one pinned recovery supports absent, pending, applied, and published empty states", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
 
   for (const state of ["absent", "pending-absent", "pending-applied", "published-empty"] as const) {
     const workspaceId = `failed_${state.replaceAll("-", "_")}`;
@@ -209,11 +219,8 @@ test("one pinned recovery supports absent, pending, applied, and published empty
 });
 
 test("a minted alternate administrator cannot finalize an absent historical request", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const historical = await probe.auth();
-  await probe.close();
-  const input = reclaimInput(deploymentId, historical.principalId, null, "reclaim_absent_admin");
+  const { deploymentId, principalId } = historicalIdentity;
+  const input = reclaimInput(deploymentId, principalId, null, "reclaim_absent_admin");
   const h = await pinnedHarness(input);
   try {
     const issued = await h.mint({
@@ -236,7 +243,7 @@ test("a minted alternate administrator cannot finalize an absent historical requ
       ],
     });
     const alternate = await h.auth(issued.token);
-    assert.notEqual(alternate.principalId, historical.principalId);
+    assert.notEqual(alternate.principalId, principalId);
     refused(
       await apiOf(h.cp).handleApi(
         alternate,
@@ -253,18 +260,15 @@ test("a minted alternate administrator cannot finalize an absent historical requ
     );
     assert.equal(receipt.status, 200);
     assert.equal(receipt.body.observation, "absent");
-    assert.equal(receipt.body.historicalPrincipalId, historical.principalId);
-    assert.equal(receipt.body.requestKey, requestKey(historical.principalId));
+    assert.equal(receipt.body.historicalPrincipalId, principalId);
+    assert.equal(receipt.body.requestKey, requestKey(principalId));
   } finally {
     await h.close();
   }
 });
 
 test("alternate-admin request poisoning and ambiguous historical rows fail closed", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
 
   for (const mode of ["mismatched", "ambiguous"] as const) {
     const input = reclaimInput(deploymentId, principalId, null, `reclaim_${mode}_rows`);
@@ -333,10 +337,7 @@ test("alternate-admin request poisoning and ambiguous historical rows fail close
 });
 
 test("the deployed digest rejects substitutions and non-admin callers before reclaim", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_substitution";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -396,10 +397,7 @@ test("the deployed digest rejects substitutions and non-admin callers before rec
 });
 
 test("Workspace HMAC rejects reuse of one deployed digest with changed authority fields", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_hmac_binding";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const deployedDigest = await failedWorkspaceReclaimDigest(input);
@@ -455,10 +453,7 @@ test("Workspace HMAC rejects reuse of one deployed digest with changed authority
 });
 
 test("nonempty, secondary, unknown, and extra ControlPlane state fail closed", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
 
   for (const fault of [
     "unknown",
@@ -516,10 +511,7 @@ test("nonempty, secondary, unknown, and extra ControlPlane state fail closed", a
 });
 
 test("a preexisting Workspace storage sample is discovered by key and fails closed before tombstoning", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_preexisting_sample";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -557,10 +549,7 @@ test("a preexisting Workspace storage sample is discovered by key and fails clos
 });
 
 test("missing, pending, or malformed allocation fails before the Workspace tombstone", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   for (const fault of ["missing", "pending", "malformed"] as const) {
     const workspaceId = `failed_allocation_${fault}`;
     const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
@@ -582,10 +571,7 @@ test("missing, pending, or malformed allocation fails before the Workspace tombs
 });
 
 test("repair holds and request-key-only unknown rows fail closed before tombstoning", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   for (const fault of ["repair-hold", "unknown"] as const) {
     const workspaceId = `failed_request_row_${fault.replace("-", "_")}`;
     const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
@@ -607,10 +593,7 @@ test("repair holds and request-key-only unknown rows fail closed before tombston
 });
 
 test("a crash after the Workspace tombstone resumes without losing applied-state evidence", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_tombstone_crash";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -649,10 +632,7 @@ test("a crash after the Workspace tombstone resumes without losing applied-state
 });
 
 test("an expired persisted reclaim authority is refreshed while replaying the exact tombstone", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_expired_reclaim_authority";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -743,10 +723,7 @@ test("an expired persisted reclaim authority is refreshed while replaying the ex
 });
 
 test("final reclaim refuses changed ControlPlane topology after the Workspace tombstone", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const cases = [
     { state: "pending-absent", fault: "change-request" },
     { state: "pending-absent", fault: "change-pending" },
@@ -806,10 +783,7 @@ test("final reclaim refuses changed ControlPlane topology after the Workspace to
 });
 
 test("published-empty retry replays the exact Workspace tombstone after request deletion", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_published_tombstone_crash";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -843,10 +817,7 @@ test("published-empty retry replays the exact Workspace tombstone after request 
 });
 
 test("a gated alarm cannot write after reclaim intent and the Workspace tombstone", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_alarm_reclaim_race";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -931,10 +902,7 @@ test("a gated alarm cannot write after reclaim intent and the Workspace tombston
 });
 
 test("a successful late alarm acknowledgement cannot publish after reclaim tombstoning", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_alarm_ack_reclaim_race";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -1020,10 +988,7 @@ test("a successful late alarm acknowledgement cannot publish after reclaim tombs
 });
 
 test("a late Workspace sample is fenced after reclaim intent and cannot change exact capacity", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_sample_reclaim_race";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);
@@ -1082,10 +1047,7 @@ test("a late Workspace sample is fenced after reclaim intent and cannot change e
 });
 
 test("held Workspace mutations cannot resurrect state after the permanent reclaim tombstone", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
 
   for (const kind of ["reserve", "storage", "export", "execution"] as const) {
     const workspaceId = `failed_mutation_${kind}`;
@@ -1174,10 +1136,7 @@ test("held Workspace mutations cannot resurrect state after the permanent reclai
 });
 
 test("reclaim converges with stale apply and alarm replay without resurrection", async () => {
-  const probe = await harness({ fixturePath: fixture, workspaceClass: "TestWorkspace" });
-  const deploymentId = probe.deploymentId;
-  const principalId = (await probe.auth()).principalId;
-  await probe.close();
+  const { deploymentId, principalId } = historicalIdentity;
   const workspaceId = "failed_race";
   const input = reclaimInput(deploymentId, principalId, workspaceId, `reclaim_${workspaceId}`);
   const h = await pinnedHarness(input);

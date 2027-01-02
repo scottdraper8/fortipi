@@ -2049,14 +2049,14 @@
         }
       ]
     },
-    "tar@8.1.0": {
-      "source": "https://github.com/isaacs/node-tar/tree/d91968321ecaed7a2d014465a919a16898beb627",
-      "evidence": "Official pacote and Sigstore verify npm publish/SLSA, trusted roots, Fulcio/SCT and Merkle inclusion/signed checkpoint. Exact compressed subject, certificate/source commit and original legal texts reviewed for the fixed cutoff; no reproducible-build or native-image claim.",
+    "tar@8.2.3": {
+      "source": "https://github.com/isaacs/node-tar/tree/25e6983ca08a87a91b7500945848e73a97128073",
+      "evidence": "Registry signature and archive SRI verified. The published SLSA subject matches the archive; the license at the claimed source commit matches the archive and existing tracked copy byte for byte. Sigstore transparency verification remains a release gate.",
       "files": [
         {
           "path": "tools/unstale/licenses/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md",
           "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004",
-          "url": "https://raw.githubusercontent.com/isaacs/node-tar/d91968321ecaed7a2d014465a919a16898beb627/LICENSE.md"
+          "url": "https://raw.githubusercontent.com/isaacs/node-tar/25e6983ca08a87a91b7500945848e73a97128073/LICENSE.md"
         }
       ]
     },

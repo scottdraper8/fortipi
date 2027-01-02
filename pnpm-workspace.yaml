@@ -27,6 +27,7 @@ allowBuilds:
 overrides:
   "@cloudflare/workers-utils@0.63.0>undici": 7.30.5
   "miniflare@5.20261207.1>undici": 7.30.5
+  "miniflare@5.20261207.1>ws": 8.23.4
   "wrangler@4.172.1>undici": 7.30.5
 patchedDependencies:
   wrangler@4.172.1: patches/wrangler@4.172.1.patch

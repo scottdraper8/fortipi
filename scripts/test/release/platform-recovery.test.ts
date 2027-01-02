@@ -1,7 +1,7 @@
 // Unit-only provider protocol fixtures; real staged packages/prepared modules, no CF operation.
 import assert from "node:assert/strict";
-import { copyFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { copyFile, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
 import { repository } from "../../build-workspaces.ts";
 import { observeDeployment, type TargetDescriptor } from "../../deploy-smoke.ts";
@@ -524,6 +524,49 @@ test("historical transition and digest share one snapshot across provider awaits
     } finally {
       await f.close();
     }
+  }
+});
+
+test("candidate bytes replaced across a provider read deny the next deployment effect", {
+  timeout: 120000,
+}, async (t) => {
+  const f = await fixture(t);
+  const pkg = retainedCandidate.packages.find((entry) => entry.sourceName === "fortipi-contract");
+  assert.ok(pkg);
+  const archive = resolve(dirname(manifestPath), pkg.tarball);
+  const original = await regularBytes(archive);
+  const previous = resolve(root, "original-contract-archive");
+  const replacement = resolve(root, "replacement-contract-archive");
+  await copyFile(archive, previous, 1);
+  await writeFile(replacement, Buffer.alloc(original.length, 1), { flag: "wx", mode: 0o600 });
+  let replaced = false;
+  try {
+    const ports: RecoveryPorts = {
+      ...f.ports,
+      async read(request) {
+        const result = await f.ports.read(request);
+        if (!replaced && f.calls.length === 1 && request.endsWith("/versions?per_page=100")) {
+          await rename(replacement, archive);
+          replaced = true;
+        }
+        return result;
+      },
+    };
+    await assert.rejects(recoverProvider({ ...f.input, mode: "perform" }, ports), {
+      message: "Platform recovery unavailable or inconsistent; no recovery claim qualified",
+    });
+    assert.ok(replaced);
+    assert.deepEqual(
+      f.calls.map((args) => args[1]),
+      ["upload"],
+    );
+    assert.deepEqual((await readdir(f.input.journalDirectory)).sort(), [
+      "intent.json",
+      "upload-attempt.json",
+    ]);
+  } finally {
+    if (replaced) await rename(previous, archive);
+    await f.close();
   }
 });
 

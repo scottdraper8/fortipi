@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
+import { createReadStream, type ReadStream } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -79,6 +79,7 @@ import {
   type Producer,
   packageEntryPath,
   packageOrder,
+  parseJsonText,
   privilegedCheckout,
   REPOSITORY,
   REPOSITORY_ID,
@@ -96,6 +97,7 @@ import {
   verifyPayload,
   verifyProducer,
   versionPattern,
+  withCheckedPayloadFile,
 } from "./verify-release-gates.ts";
 
 /** Explicit child roles. No application, provider, CF or npm credential is inherited by builds/installers. */
@@ -332,23 +334,9 @@ async function boundedArchive(path: string, authority: object): Promise<void> {
   assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1);
   assert.ok(info.size <= plan.compressedLimit, "Archive compressed input bound");
 }
-export async function archiveInventory(
-  path: string,
-  expected?: ArchivePackage,
-  authority?: object,
-): Promise<{ entries: FileRecord[]; manifest: Record<string, unknown> }> {
-  authority ??= expected ? producedPackages.get(expected) : undefined;
-  const plan = authority ? archivePlans.get(authority) : undefined;
-  if (authority) assert.ok(plan, "Unrecognized archive authority");
-  if (plan) {
-    assert.equal(expected?.name, plan.name);
-    assert.equal(expected?.sourceName, plan.sourceName);
-    await boundedArchive(path, authority as object);
-  }
-  const byteLimit = plan?.sourceName === "fortipi-cli" ? plan.total : 200_000_000;
-  // Expected inventory comes from verified staging or the retained candidate, never tar headers.
+const seaPath = "worker-assets/linux/container/computerd";
+async function checkArchiveSea(expected?: ArchivePackage) {
   // The source freeze independently pins the only payload eligible for a larger member.
-  const seaPath = "worker-assets/linux/container/computerd";
   const sea =
     expected?.sourceName === "fortipi-cli"
       ? expected.entries.find((entry) => entry.path === seaPath)
@@ -361,24 +349,83 @@ export async function archiveInventory(
     assert.equal(sea.sha256, digest(frozen.binarySha256), "Unreviewed archive SEA identity");
     assert.ok(Number.isSafeInteger(sea.size) && sea.size > 0 && sea.size <= 200_000_000);
   }
+  return sea;
+}
+
+type CompressedArchive = { size: number; sha256: string; integrity: string };
+export async function archiveInventory(
+  path: string,
+  expected?: ArchivePackage,
+  authority?: object,
+): Promise<{ entries: FileRecord[]; manifest: Record<string, unknown> }> {
+  return readArchive(path, expected, authority);
+}
+
+async function readArchive(
+  path: string,
+  expected?: ArchivePackage,
+  authority?: object,
+  compressed?: CompressedArchive,
+) {
+  authority ??= expected ? producedPackages.get(expected) : undefined;
+  const plan = authority ? archivePlans.get(authority) : undefined;
+  if (authority) {
+    assert.ok(plan, "Unrecognized archive authority");
+    assert.equal(expected?.name, plan.name);
+    assert.equal(expected?.sourceName, plan.sourceName);
+    if (compressed)
+      assert.ok(compressed.size <= plan.compressedLimit, "Archive compressed input bound");
+    else await boundedArchive(path, authority);
+  }
+  const sea = await checkArchiveSea(expected);
+  return compressed
+    ? withCheckedPayloadFile(path, compressed.size, (file) =>
+        parseArchive(
+          file.createReadStream({ highWaterMark: 64 * 1024, autoClose: false }),
+          expected,
+          plan,
+          sea,
+          compressed,
+        ),
+      )
+    : parseArchive(createReadStream(path, { highWaterMark: 64 * 1024 }), expected, plan, sea);
+}
+
+async function parseArchive(
+  input: ReadStream,
+  expected: ArchivePackage | undefined,
+  plan: ArchivePlan | undefined,
+  sea: FileRecord | undefined,
+  compressed: CompressedArchive | undefined = undefined,
+) {
+  const byteLimit = plan?.sourceName === "fortipi-cli" ? plan.total : 200_000_000;
   const entries: FileRecord[] = [];
   const seen = new Set<string>();
   let manifest: Record<string, unknown> | undefined;
   let total = 0;
   let headers = 0;
-  const input = createReadStream(path, { highWaterMark: 64 * 1024 });
-  let compressed = 0;
-  const boundedInput = async function* () {
+  let compressedSize = 0;
+  const sha = compressed && createHash("sha256");
+  const integrity = compressed && createHash("sha512");
+  const limit = compressed?.size ?? plan?.compressedLimit;
+  const compressedChunks = (async function* () {
     for await (const chunk of input) {
-      compressed += chunk.length;
-      if (plan) assert.ok(compressed <= plan.compressedLimit, "Archive compressed input bound");
+      compressedSize += chunk.length;
+      if (limit !== undefined) assert.ok(compressedSize <= limit, "Archive compressed input bound");
+      sha?.update(chunk);
+      integrity?.update(chunk);
       yield chunk;
     }
-  };
+  })();
+  // Tar completion may cancel its input before physical EOF. Keep sole ownership of
+  // the iterator for the digest pass, but do not drain rejected archives.
+  const source = compressed
+    ? { [Symbol.asyncIterator]: () => ({ next: () => compressedChunks.next() }) }
+    : compressedChunks;
   const timer = setTimeout(() => input.destroy(new Error("Archive verification timeout")), 120000);
   timer.unref();
   try {
-    for await (const entry of tarEntries(boundedInput(), {
+    for await (const entry of tarEntries(source, {
       strict: true,
       maxMetaEntrySize: 1024 * 1024,
       maxDecompressionRatio: 1000,
@@ -436,17 +483,30 @@ export async function archiveInventory(
       entries.push({ path: local, size, mode, sha256 });
       if (chunks) manifest = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     }
+    if (plan) {
+      assert.equal(total, plan.total, "Authorized archive total differs");
+      assert.equal(entries.length, plan.files.size, "Incomplete authorized archive");
+    }
+    assert.ok(manifest, "Missing package manifest");
+    if (expected) assert.equal(manifest.name, expected.name, "Archive package role differs");
+    if (compressed) {
+      while (!(await compressedChunks.next()).done) {
+        // Hash and count the rest of the descriptor, including tar padding.
+      }
+      assert.ok(input.readableEnded, "Archive input did not reach EOF");
+      assert.equal(compressedSize, compressed.size, "Archive compressed byte count");
+      assert.equal(sha?.digest("hex"), compressed.sha256, "Archive compressed SHA-256 differs");
+      assert.equal(
+        `sha512-${integrity?.digest("base64")}`,
+        compressed.integrity,
+        "Archive compressed SHA-512 differs",
+      );
+    }
+    return { entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")), manifest };
   } finally {
     clearTimeout(timer);
-    input.destroy();
+    if (!compressed || !input.readableEnded) input.destroy();
   }
-  if (plan) {
-    assert.equal(total, plan.total, "Authorized archive total differs");
-    assert.equal(entries.length, plan.files.size, "Incomplete authorized archive");
-  }
-  assert.ok(manifest, "Missing package manifest");
-  if (expected) assert.equal(manifest.name, expected.name, "Archive package role differs");
-  return { entries: entries.sort((a, b) => a.path.localeCompare(b.path, "en")), manifest };
 }
 export async function stageAndPack(
   root: string,
@@ -1334,11 +1394,8 @@ export async function prepareCandidate(
     throw error;
   }
 }
-/** Derive expected bodies from the current clean checkout, independently of candidate entries. */
-async function sourceCandidatePlans(
-  candidate: CandidateManifest,
-): Promise<CandidatePackage[] | undefined> {
-  if (candidate.sourceCommit !== (await git("rev-parse", "HEAD"))) return undefined;
+async function checkCandidateSourceInputs(candidate: CandidateManifest): Promise<boolean> {
+  if (candidate.sourceCommit !== (await git("rev-parse", "HEAD"))) return false;
   assert.equal(
     await git("status", "--porcelain"),
     "",
@@ -1364,6 +1421,12 @@ async function sourceCandidatePlans(
     ),
     candidate.hashes.publishNames,
   );
+  return true;
+}
+
+/** Derive expected bodies from the current clean checkout, independently of candidate entries. */
+async function sourceCandidatePlans(candidate: CandidateManifest) {
+  if (!(await checkCandidateSourceInputs(candidate))) return undefined;
   const key = `${candidate.sourceCommit}:${candidate.scope}:${candidate.version}:${candidate.assetManifestSha256}`;
   let pending = sourcePlans.get(key);
   if (!pending) {
@@ -1392,10 +1455,7 @@ export type CandidateReadContext =
   | { kind: "authenticated-digest"; candidateSha256: string }
   | { kind?: undefined; reference: ArtifactReference; request: GitHubRequest };
 
-/** Metadata is data only; this function grants no package archive authority. */
-export async function candidateMetadata(
-  path: string,
-): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
+async function readCandidateMetadata(path: string) {
   const data = await regularBytes(path, 8_000_000);
   const candidate: unknown = JSON.parse(data.toString("utf8"));
   assertCandidate(candidate);
@@ -1405,7 +1465,18 @@ export async function candidateMetadata(
     "Noncanonical candidate bytes",
   );
   const hash = sha256(data);
-  return { candidate, hash, directory: dirname(resolve(path)) };
+  return {
+    candidate,
+    hash,
+    directory: dirname(path),
+    metadata: { path: basename(path), size: data.length, sha256: hash, mode: 0o600 },
+  };
+}
+
+/** Metadata is data only; this function grants no package archive authority. */
+export async function candidateMetadata(path: string) {
+  const { candidate, hash, directory } = await readCandidateMetadata(resolve(path));
+  return { candidate, hash, directory };
 }
 
 /** Only trusted setup callers construct a live API request; serialized references are data. */
@@ -1447,13 +1518,60 @@ export async function resolveCandidateReadContext(
   return undefined;
 }
 
-/** Workflow operation callers require an explicit authenticated artifact context.
- * Local source qualification continues to use the independent clean-source plan. */
-export async function loadWorkflowCandidate(path: string) {
+async function workflowCandidateContext(path: string) {
   const context = await resolveCandidateReadContext(path);
   if (process.env.GITHUB_ACTIONS === "true")
     assert.ok(context, "Workflow candidate artifact reference required before payload access");
-  return loadCandidate(path, context);
+  return context;
+}
+
+/** Workflow operation callers require an explicit authenticated artifact context.
+ * Local source qualification continues to use the independent clean-source plan. */
+export async function loadWorkflowCandidate(path: string) {
+  const absolute = resolve(path);
+  return loadCandidate(absolute, await workflowCandidateContext(absolute));
+}
+
+function recoveryCandidateContextKey(context: CandidateReadContext | undefined) {
+  if (!context) return "local";
+  assert.ok(
+    context.kind === "current" || context.kind === "retained",
+    "Live candidate authority required",
+  );
+  return canonicalJson({ kind: context.kind, reference: context.reference });
+}
+
+/** Platform recovery may reuse tar interpretation, never producer or filesystem authority. */
+export async function openPlatformRecoveryCandidate(path: string, expectedHash: string) {
+  const absolute = resolve(path);
+  const context = await workflowCandidateContext(absolute);
+  const contextKey = recoveryCandidateContextKey(context);
+  const loaded = await readCandidateMetadata(absolute);
+  assert.equal(loaded.hash, digest(expectedHash), "Recovery candidate digest differs");
+  const usesSourcePlan = await verifyCandidate(loaded, context);
+  return {
+    candidate: loaded.candidate,
+    hash: loaded.hash,
+    async recheck() {
+      const current = await readCandidateMetadata(absolute);
+      assert.equal(current.hash, expectedHash, "Recovery candidate digest differs");
+      const freshContext = await workflowCandidateContext(absolute);
+      assert.equal(
+        recoveryCandidateContextKey(freshContext),
+        contextKey,
+        "Recovery candidate context differs",
+      );
+      await observeCandidateRead(freshContext, "candidate-producer-authentication", () =>
+        authenticateCandidateRead(current, freshContext),
+      );
+      if (usesSourcePlan) assert.ok(await checkCandidateSourceInputs(current.candidate));
+      await observeCandidateRead(freshContext, "candidate-package-archive", () =>
+        checkArchiveSea(current.candidate.packages.find((pkg) => pkg.sourceName === "fortipi-cli")),
+      );
+      // assertCandidate binds every tarball digest to this freshly checked inventory.
+      await verifyCandidatePayload(current, freshContext);
+    },
+  };
 }
 
 async function authenticateCandidateRead(
@@ -1506,24 +1624,48 @@ export async function loadCandidate(
   path: string,
   context?: CandidateReadContext,
 ): Promise<{ candidate: CandidateManifest; hash: string; directory: string }> {
-  const loaded = await candidateMetadata(path);
-  const { candidate, hash, directory } = loaded;
-  const observed = async <T>(phase: string, action: () => Promise<T>): Promise<T> => {
-    try {
-      return await action();
-    } catch (error) {
-      if (
-        context?.kind === "current" ||
-        context?.kind === "preauthenticated" ||
-        context?.kind === "authenticated-digest"
-      )
+  const loaded = await readCandidateMetadata(resolve(path));
+  await verifyCandidate(loaded, context);
+  return { candidate: loaded.candidate, hash: loaded.hash, directory: loaded.directory };
+}
+
+type CandidateMetadata = Awaited<ReturnType<typeof readCandidateMetadata>>;
+async function verifyCandidatePayload(loaded: CandidateMetadata, context?: CandidateReadContext) {
+  assert.equal(loaded.metadata.path, "candidate.json");
+  await verifyPayload(
+    loaded.directory,
+    [...loaded.candidate.files, loaded.metadata],
+    [],
+    (phase, error) => {
+      if (context?.kind === "current" || context?.kind === "preauthenticated")
         observeNativeEvidenceFailure(phase, error);
-      throw error;
-    }
-  };
+    },
+  );
+}
+
+async function observeCandidateRead<T>(
+  context: CandidateReadContext | undefined,
+  phase: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (
+      context?.kind === "current" ||
+      context?.kind === "preauthenticated" ||
+      context?.kind === "authenticated-digest"
+    )
+      observeNativeEvidenceFailure(phase, error);
+    throw error;
+  }
+}
+
+async function verifyCandidate(loaded: CandidateMetadata, context?: CandidateReadContext) {
+  const { candidate, directory } = loaded;
   // Authenticate metadata through the actual producer archive before touching payloads.
   // A candidate's inventory is data, never its own source of producer authority.
-  await observed("candidate-producer-authentication", () =>
+  await observeCandidateRead(context, "candidate-producer-authentication", () =>
     authenticateCandidateRead(loaded, context),
   );
   const needsSource =
@@ -1536,7 +1678,7 @@ export async function loadCandidate(
     );
   const source = needsSource ? await sourceCandidatePlans(candidate) : undefined;
   const authorities = new Map<string, object>();
-  await observed("candidate-package-archive", async () => {
+  await observeCandidateRead(context, "candidate-package-archive", async () => {
     for (const pkg of candidate.packages) {
       const independentlyProduced = source?.find((entry) => entry.name === pkg.name);
       if (independentlyProduced)
@@ -1566,24 +1708,17 @@ export async function loadCandidate(
       await boundedArchive(resolve(directory, pkg.tarball), authority);
     }
   });
-  await verifyPayload(directory, candidate.files, ["candidate.json"], (phase, error) => {
-    if (context?.kind === "current" || context?.kind === "preauthenticated")
-      observeNativeEvidenceFailure(phase, error);
-  });
-  await observed("candidate-package-archive", async () => {
+  await verifyCandidatePayload(loaded, context);
+  const files = new Map(candidate.files.map((file) => [file.path, file]));
+  await observeCandidateRead(context, "candidate-package-archive", async () => {
     for (const p of candidate.packages) {
-      const authority = authorities.get(p.name);
-      const bytes = await regularBytes(
-        resolve(directory, p.tarball),
-        authority ? archivePlans.get(authority)?.compressedLimit : undefined,
-      );
-      assert.equal(sha256(bytes), p.sha256);
-      assert.equal(sha512(bytes), p.integrity);
-      const packed = await archiveInventory(
-        resolve(directory, p.tarball),
-        p,
-        authorities.get(p.name),
-      );
+      const file = files.get(p.tarball);
+      assert.ok(file);
+      const packed = await readArchive(resolve(directory, p.tarball), p, authorities.get(p.name), {
+        size: file.size,
+        sha256: p.sha256,
+        integrity: p.integrity,
+      });
       assert.deepEqual(packed.entries, p.entries);
       assert.equal(packed.manifest.name, p.name);
       assert.equal(packed.manifest.version, p.version);
@@ -1602,7 +1737,7 @@ export async function loadCandidate(
         );
     }
   });
-  return { candidate, hash, directory };
+  return source !== undefined;
 }
 export type PublicationState =
   | "never-attempted"
@@ -3076,9 +3211,7 @@ if (import.meta.main) {
                     ? "CANDIDATE_REFERENCE"
                     : undefined;
       assert.ok(variable);
-      const value = JSON.parse(string(process.env[variable], 60000));
-      if (args.kind === "targets") assert.ok(Array.isArray(value));
-      else object(value);
+      const value = parseJsonText(process.env[variable], 60_000);
       const scan = (item: unknown) => {
         if (Array.isArray(item)) item.forEach(scan);
         else if (item && typeof item === "object")
@@ -3093,17 +3226,20 @@ if (import.meta.main) {
           }
       };
       scan(value);
-      if (args.kind === "target") {
-        const module: typeof import("./target-descriptor.ts") = await import(
-          "./target-descriptor.ts"
-        );
-        module.assertTarget(value);
-      }
       if (args.kind === "targets") {
+        assert.ok(Array.isArray(value));
         const module: typeof import("./target-descriptor.ts") = await import(
           "./target-descriptor.ts"
         );
         for (const descriptor of value) module.assertTarget(object(descriptor).target);
+      } else {
+        const descriptor = object(value);
+        if (args.kind === "target") {
+          const module: typeof import("./target-descriptor.ts") = await import(
+            "./target-descriptor.ts"
+          );
+          module.assertTarget(descriptor);
+        }
       }
       await saveJson(string(args.out), value);
     } else if (operation === "outputs") {

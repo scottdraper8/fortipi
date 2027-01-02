@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import fs, {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { safePath } from "../../scripts/verify-release-gates.ts";
 import { installedPackageInventory } from "./installed-inventory.ts";
 import { windowsBinEntrypoints } from "./windows-bin-entrypoints.ts";
@@ -95,6 +106,128 @@ test("installed inventory accepts authenticated bundled dependencies while rejec
   } finally {
     await rm(hardlink, { force: true });
     for (const directory of directories) await chmod(directory, 0o700);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("installed inventory drains small-file reads and reports the first member failure", async () => {
+  const root = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-installed-batch-"));
+  const expected = ["a", "b", "c", "d", "e"].map((path) => ({
+    path,
+    mode: 0o644,
+    size: 1,
+    sha256: createHash("sha256").update(path).digest("hex"),
+  }));
+  try {
+    for (const { path } of expected) await writeFile(resolve(root, path), path, { mode: 0o444 });
+    await chmod(root, 0o555);
+    const original = await installedPackageInventory(root, expected);
+    const first = resolve(root, "a");
+    const second = resolve(root, "b");
+    await chmod(first, 0o644);
+    await writeFile(first, "z");
+    await chmod(first, 0o444);
+    await chmod(second, 0o644);
+    await assert.rejects(installedPackageInventory(root, expected), /bytes changed/);
+    await chmod(first, 0o644);
+    await writeFile(first, "a");
+    await chmod(first, 0o444);
+    await assert.rejects(installedPackageInventory(root, expected), /read-only/);
+    await chmod(second, 0o444);
+    assert.deepEqual(await installedPackageInventory(root, expected), original);
+  } finally {
+    await chmod(root, 0o700);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("installed inventory caps active small-member reads and closes each group before the next", async (t) => {
+  const root = await mkdtemp(resolve(await realpath(tmpdir()), "fortipi-installed-lanes-"));
+  const expected = ["a", "b", "c", "d", "e", "f"].map((path) => ({
+    path,
+    mode: 0o644,
+    size: 1,
+    sha256: createHash("sha256").update(path).digest("hex"),
+  }));
+  const members = new Set(expected.map(({ path }) => resolve(root, path)));
+  const open = fs.open;
+  const firstGroup = Promise.withResolvers<void>();
+  const secondGroup = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const releaseSecond = Promise.withResolvers<void>();
+  const refused = new Error("Synthetic small-member read refusal");
+  let active = 0,
+    peak = 0,
+    dispatched = 0,
+    closes = 0;
+  const mocked = t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    if (typeof args[0] !== "string" || !members.has(args[0])) return open(...args);
+    const ordinal = ++dispatched;
+    if (ordinal > 4) assert.ok(closes >= 4, "Next group dispatched before the first closed");
+    if (ordinal === 5) throw refused;
+    const handle = await open(...args);
+    peak = Math.max(peak, ++active);
+    const close = handle.close.bind(handle);
+    handle.close = async () => {
+      await close();
+      active--;
+      closes++;
+    };
+    if (ordinal <= 4) {
+      if (active === 4) firstGroup.resolve();
+      await releaseFirst.promise;
+    } else {
+      secondGroup.resolve();
+      await releaseSecond.promise;
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let pending: ReturnType<typeof installedPackageInventory> | undefined;
+  try {
+    for (const { path } of expected) await writeFile(resolve(root, path), path, { mode: 0o444 });
+    await chmod(root, 0o555);
+    pending = installedPackageInventory(root, expected);
+    const premature = pending.then(
+      () => assert.fail("Expected a member refusal"),
+      (error: unknown) => {
+        throw error;
+      },
+    );
+    const timedOut = new Promise<never>((_, reject) => {
+      deadline = setTimeout(
+        () => reject(new Error("Reads did not enter the expected groups")),
+        10_000,
+      );
+    });
+    await Promise.race([firstGroup.promise, premature, timedOut]);
+    assert.equal(dispatched, 4);
+    assert.equal(closes, 0);
+    releaseFirst.resolve();
+    await Promise.race([secondGroup.promise, premature, timedOut]);
+    let settled = false;
+    const rejection = assert
+      .rejects(pending, (error) => error === refused)
+      .finally(() => {
+        settled = true;
+      });
+    await nextTurn();
+    assert.equal(settled, false, "A member refusal must wait for its peer to close");
+    assert.equal(active, 1);
+    releaseSecond.resolve();
+    await rejection;
+    assert.equal(peak, 4);
+    assert.equal(closes, 5);
+    assert.equal(active, 0);
+  } finally {
+    clearTimeout(deadline);
+    releaseFirst.resolve();
+    releaseSecond.resolve();
+    await pending?.catch(() => {});
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+    await chmod(root, 0o700);
     await rm(root, { recursive: true, force: true });
   }
 });

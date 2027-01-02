@@ -138,6 +138,10 @@ export class HostProbe extends DurableObject<ProbeEnv> {
     this.#storageView ??= new Proxy({} as DurableObjectStorage, {
       get: (_target, key) => {
         const value = Reflect.get(storage, key, storage);
+        if (key === "sync" && this.#native?.fault === "intent-sync-fail")
+          return async () => {
+            throw new Error("Controlled intent sync failed");
+          };
         if (key === "get" && this.#permuteStopReads)
           return async (...args: unknown[]) => {
             const result: unknown = await Reflect.apply(value, storage, args);

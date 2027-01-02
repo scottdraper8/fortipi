@@ -21,19 +21,19 @@
     "durable-objects-policy": {
       "catalogSha256": "e52b1c5413be096047c376cb5ace58a42ad00fd5fdcdbd6e67e812921b23c586",
       "snapshot": {
-        "commit": "f49b5fc508f04a2397764b2a5e27b3d723f01464",
+        "commit": "a4608d876c804d303c9addf85f91ea62153e679d",
         "version": null,
         "paths": {
-          "src/content/docs/durable-objects/platform": "5d5a22699ca36da54d0ce155beed2c42ea0694132343fd025200570baca778c5",
-          "src/content/partials/durable-objects": "f1f33ff34f201647d664fd941045435927ddd9300b9acb5770f7c01512eb4e03",
+          "src/content/docs/durable-objects/platform": "528f3af670f302bdef9c5e1cee8034db4c2b4a6a2c0ee86869f89ceccf4766bd",
+          "src/content/partials/durable-objects": "a0ae6665f0f638ce1142ccf2673455481bd1639c5706c80a1de8a30214397ff3",
           "src/content/docs/durable-objects/deployments/durable-objects-code-updates.mdx": "41ed62a336bf4421e146934d0e341fe4f5b95d9e769f109cdc092b06e0e3c726",
           "src/content/docs/durable-objects/concepts/durable-object-lifecycle.mdx": "e684ecbd16fa36973dc848fd1635dc5a951434368e0846ff6834c2d277505b71"
         },
-        "sha256": "1e861f0488fdfd3bbead2f7d1b607949457abf5e38ba9593ea592a8ae889a596"
+        "sha256": "4d8c0cc41e1524aa2a545a7ce2f4d7536c9ef427c1ab1b72b5a58813b46cdc69"
       },
       "pins": {},
-      "reviewedAt": "2026-12-25T19:27:42.049Z",
-      "reviewNote": "Reviewed cloudflare-docs 6cdcdb14..f49b5fc5 across every watched Durable Objects policy path. The sole byte change replaces the expired SQLite billing-start notice with current policy: Workers Paid bills rows read, rows written and stored data after included usage, while Workers Free has separate storage limits and the pricing page remains authoritative. No allowance, rate, row-exhaustion/reset, lifecycle, alarm, code-update, storage interruption, WebSocket or deletion semantics changed in the watched corpus. FortiPi remains on conservative Free defaults, assumes no paid included usage, fails closed on unavailable Durable Objects and retains explicit recovery. SAFE_RETAIN; paid pricing does not grant Free capacity or deployment authority."
+      "reviewedAt": "2026-12-31T07:56:08.000Z",
+      "reviewNote": "Reviewed cloudflare-docs 3cdd23a3..a4608d87 across the four watched Durable Objects policy paths. The changed storage partials clarify async KV undefined handling, SQLite flush semantics, cursor-backed synchronous list and the columnNames accessor. The paid Linux Host now explicitly awaits SQLite storage sync before native start and destroy; local Wrangler fixtures cover failed sync and repeated stop, plus SQLite reopen after abrupt process termination. Limits, pricing, object lifecycle documentation, conservative Free defaults and explicit paid gates are unchanged. SAFE_RETAIN with the explicit intent fence; local fixture evidence does not qualify physical managed container behavior."
     },
     "containers-policy": {
       "catalogSha256": "5efd8e57a15eefe48dc59f02503378485bd81a151367e1aadb31aa0b324a2979",
@@ -172,16 +172,16 @@
     "workerd": {
       "catalogSha256": "799b583e58411f067b507cd4af7a7ade7a32b89a3c7bcbec38334f28cbe66f9b",
       "snapshot": {
-        "commit": "d414dccaea47e4ce00b4e9019739efab0c1120f6",
-        "version": "v1.20261223.1",
-        "sha256": "51868500d2048eb7c2df7a885a85a21a56a35c2111a432cac7928db1b592921d",
+        "commit": "8163594ee5ed57aa893f56ef5609473600e993f0",
+        "version": "v1.20261229.1",
+        "sha256": "11f786bbf8beb77059767498edcb69c723ecd599e293b4af3388324901698280",
         "paths": {}
       },
       "pins": {
         "apps/worker/package.json#devDependencies/@cloudflare/workers-types": "5.20261124.2"
       },
-      "reviewedAt": "2026-12-25T04:38:58.000Z",
-      "reviewNote": "Reviewed workerd v1.20261219.1..v1.20261223.1 (4e3dfb4d..d414dcca; 84 commits). Fixes cover reentrant JS-RPC cancellation/input locks, hibernatable WebSocket acceptance/close, SQL rollback and cursor errors, stream rejection handling, stale IoContext calls, Buffer/MIME bounds and internal unsafe-eval access. V8, SQLite and zlib move; TypeScript event/AbortSignal, SQL storage and AsyncLocalStorage implementations are gated, and node:dgram remains behind experimental udp_egress. No CVE is disclosed. FortiPi's 2026-11-10 date enables none of these new gates; production is Cloudflare-managed and the exact local cohort remains Wrangler 4.172.1 / Miniflare/workerd 1.20261207.1 with no_web_socket_compression. SAFE_RETAIN as a reference only; adoption requires coherent RPC, DO, WebSocket, stream, SQL, memory and recovery qualification."
+      "reviewedAt": "2026-12-31T07:35:34.000Z",
+      "reviewNote": "SAFE_RETAIN, reference only. Reviewed workerd v1.20261227.1..v1.20261229.1: the TypeScript SQLite wrapper is now the sole SQL implementation, with stable SQL types unchanged; alarm timestamps, WebSocket handoff, stream/RPC code and the Cap’n Proto build pin also changed. The new public tag contains rollback fix 9acce5aa; the pinned local workerd 1.20261207.1 predates it. Retain Wrangler 4.172.1, Miniflare 5.20261207.1, workers-types 5.20261124.2, date 2026-11-10 and no_web_socket_compression. Local rollback/reopen evidence is not managed rollout evidence. The separate DO policy and paid native intent hold is not resolved by this reference."
     },
     "node": {
       "catalogSha256": "0a488087c41ec420785d701b374ddaec6ba80d9cc422ad935b82918978dc6869",
@@ -301,21 +301,21 @@
   "releaseReference": {
     "format": 1,
     "cohort": {
-      "rootManifest": "73947aca9cb7d62c0e2460b8930112bb38fc727a72fd8f3cf5f7abfb727bedc3",
-      "rootLock": "d32ecc10939d7e5b4d4ae8c559279ea929e13ace75629b79ad7c28ecbdb72d19",
-      "workspaceInputs": "0ffaa062132db081fcaaf708fbbb93ca7483897e0a067538a8a71f0614466050",
+      "rootManifest": "d54e7cde84b546590ec0bedc87578027472a1e148a490f8b164710830010b32d",
+      "rootLock": "88390f312a1061d353bce3987426c4c4a0b1023eb770c09c15d09199969fa66a",
+      "workspaceInputs": "13e8381c41f80bff64042a4047e97984ceb3048ecb0ce9a5f45391f40795f927",
       "toolingLock": "a733ecd060d315539cceabcc74fb16158e1fe7a8c7384f9a364c04323725a02b",
-      "sourcePolicyInputs": "832ecde4260b22625b039adb2b3fc0a31608ebcb2506d77af0d0192dc967b9d1",
+      "sourcePolicyInputs": "81a86d5305088565df59ee3582331c86f60fb536c686bc94932394d14477dba7",
       "patchReview": "40c190fd9d4f0d271bd23b69665b73d4ddf10869963f4edf361d230024b6419e",
       "patchTree": "da4833a6b33ea983b3e8d0ee70e104ece4ca00fa",
       "platformTools": "40c328395103bc442275a69d0090b0fe7031cab01e1ceea693505f459fb3da3a",
       "imageInputs": "595086ec03356174f22237b2eca51068431d234869bd6034f1b0c1c6de14c512",
       "productTrees": {
-        "worker": "836f6b5251be733701b0cfb2e68c6b762e46c950",
-        "packages": "4dd6df042ec5a97af6433898d05afeeadc8d2618"
+        "worker": "7fea2fa6eb61f56770214a145086c05140219c39",
+        "packages": "b6bc689692c856eb5b4cfd3ed90b7815a761c7ce"
       }
     },
-    "cohortSha256": "28b54a9d54c4630cdc8cbe2eb0d5a5f2de637ef595f330e5f4c7e12492e61d41",
+    "cohortSha256": "5e0d0030b8e3c0e30a5d52ec36ee83588c76a7d7044b084bdf276145f3f56f1c",
     "references": {
       "pi-runtime": {
         "sourceFactsSha256": "1900eefcab459e01c041e7f163fe05444c746212768be1804abcc09cf4362f44",

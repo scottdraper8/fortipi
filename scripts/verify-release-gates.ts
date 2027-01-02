@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import {
+  type FileHandle,
   lstat,
   mkdir,
   mkdtemp,
@@ -258,12 +259,15 @@ export function string(value: unknown, maximum = 1024): string {
   );
   return value;
 }
-export function parseJsonObject(value: unknown): Record<string, unknown> {
+export function parseJsonText(value: unknown, maximum: number): unknown {
   assert.ok(
-    typeof value === "string" && value.length > 0 && value.length <= 1024,
-    "Invalid JSON object text",
+    typeof value === "string" && value.length > 0 && value.length <= maximum,
+    "Invalid JSON text",
   );
-  return object(JSON.parse(value));
+  return JSON.parse(value);
+}
+export function parseJsonObject(value: unknown): Record<string, unknown> {
+  return object(parseJsonText(value, 1024));
 }
 export function integer(value: unknown): number {
   assert.ok(Number.isSafeInteger(value) && Number(value) > 0, "Invalid positive identity");
@@ -326,7 +330,12 @@ async function regularStat(path: string): Promise<Stats> {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1, "Nonregular artifact");
   return stat;
 }
-async function openRegularFile(path: string, stat: Stats, maximum?: number) {
+async function openRegularFile(
+  path: string,
+  stat: Stats,
+  maximum?: number,
+  attest?: (current: Stats) => void,
+) {
   if (maximum !== undefined) {
     assert.ok(Number.isSafeInteger(maximum) && maximum >= 0);
     assert.ok(stat.size <= maximum, "Artifact byte bound");
@@ -342,10 +351,42 @@ async function openRegularFile(path: string, stat: Stats, maximum?: number) {
       "Artifact changed during open",
     );
     if (maximum !== undefined) assert.ok(current.size <= maximum, "Artifact byte bound");
+    attest?.(current);
     return handle;
   } catch (error) {
     await handle.close();
     throw error;
+  }
+}
+/** Keep size, protection, and identity attached to the descriptor used by the reader. */
+export async function withCheckedPayloadFile<T>(
+  path: string,
+  size: number,
+  read: (file: FileHandle) => Promise<T>,
+): Promise<T> {
+  const before = await regularStat(path);
+  const attest = (current: Stats) => {
+    assert.equal(current.size, size, "Artifact byte count");
+    if (process.platform !== "win32")
+      assert.equal(current.mode & 0o022, 0, "Writable artifact payload");
+    assert.ok(
+      current.dev === before.dev &&
+        current.ino === before.ino &&
+        current.nlink === 1 &&
+        current.mode === before.mode &&
+        current.mtimeMs === before.mtimeMs &&
+        current.ctimeMs === before.ctimeMs,
+      "Artifact changed during verification",
+    );
+  };
+  const handle = await openRegularFile(path, before, size, attest);
+  try {
+    const result = await read(handle);
+    attest(await handle.stat());
+    attest(await regularStat(path));
+    return result;
+  } finally {
+    await handle.close();
   }
 }
 async function* regularChunks(
@@ -383,15 +424,49 @@ export async function regularBytes(path: string, maximum?: number): Promise<Buff
     await handle.close();
   }
 }
-async function regularSha256(path: string, maximum?: number): Promise<string> {
-  const handle = await openRegularFile(path, await regularStat(path), maximum);
+async function regularSha256(path: string, bound?: number | FileRecord): Promise<string> {
+  const expected = typeof bound === "number" ? undefined : bound;
+  const maximum = typeof bound === "number" ? bound : bound?.size;
+  const stat = await regularStat(path);
+  const attest =
+    expected &&
+    ((current: Stats) => {
+      assert.equal(current.mode & 0o222, 0, "Writable installed artifact");
+      assert.equal(
+        Boolean(current.mode & 0o111),
+        Boolean(expected.mode & 0o111),
+        "Installed artifact executable mode",
+      );
+      assert.equal(current.size, expected.size, "Installed artifact size");
+      assert.ok(
+        current.nlink === 1 &&
+          current.mode === stat.mode &&
+          current.mtimeMs === stat.mtimeMs &&
+          current.ctimeMs === stat.ctimeMs,
+        "Installed artifact changed during verification",
+      );
+    });
+  attest?.(stat);
+  const handle = await openRegularFile(path, stat, maximum, attest);
   try {
     const hash = createHash("sha256");
-    for await (const chunk of regularChunks(handle, maximum)) hash.update(chunk);
+    let size = 0;
+    for await (const chunk of regularChunks(handle, maximum)) {
+      hash.update(chunk);
+      size += chunk.length;
+    }
+    if (attest) {
+      assert.equal(size, maximum, "Installed artifact byte count");
+      await handle.stat().then(attest);
+    }
     return hash.digest("hex");
   } finally {
     await handle.close();
   }
+}
+
+export async function verifyReadonlyRegularFile(path: string, file: FileRecord): Promise<void> {
+  assert.equal(await regularSha256(path, file), file.sha256, "Installed artifact digest");
 }
 export async function readJson(path: string): Promise<unknown> {
   return JSON.parse((await regularBytes(path)).toString("utf8"));

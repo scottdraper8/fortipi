@@ -924,6 +924,12 @@ export async function createRuntimeBundle(
     assert.equal(hash(freezeBytes), closure.inputs.embeddedFreezeSha256);
     const frozen = JSON.parse(freezeBytes.toString("utf8")) as { binarySha256: string };
     const seaPath = "worker-assets/linux/container/computerd";
+    const archiveMembers = new Map(
+      closure.archives.map((item) => [
+        item.id,
+        new Map(item.files.map((file) => [file.path, file])),
+      ]),
+    );
     const byName = new Map<string, RuntimeArchiveSource[]>();
     for (const key of owner.contexts) {
       const item = itemFor(key);
@@ -937,11 +943,12 @@ export async function createRuntimeBundle(
       assert.ok(!expected.has(path), `Duplicate producer pack path: ${path}`);
       if (path.startsWith("node_modules/")) {
         const address = packageAddress(path);
-        const files = (byName.get(address.name) ?? []).flatMap((item) =>
-          item.files
-            .filter((file) => file.path === address.local)
-            .map((file) => ({ ...file, mode: packedMode(file, item.manifest!) })),
-        );
+        const files = (byName.get(address.name) ?? []).flatMap((item) => {
+          const members = archiveMembers.get(item.id);
+          assert.ok(members && item.manifest);
+          const file = members.get(address.local);
+          return file ? [{ ...file, mode: packedMode(file, item.manifest) }] : [];
+        });
         assert.ok(files.length, `Unknown producer packed source: ${path}`);
         expected.set(path, files);
       } else {
@@ -1064,6 +1071,7 @@ export async function createRuntimeBundle(
       control,
       manifests,
       records,
+      archiveMembers,
     );
     const files = records.sort((a, b) => a.path.localeCompare(b.path, "en"));
     const plan: RuntimePhysicalPlan = {
@@ -1100,6 +1108,7 @@ async function verifyPackedEdges(
   temporary: string,
   manifests: Map<string, Buffer>,
   files: RuntimeFileRecord[],
+  archiveMembers: ReadonlyMap<string, ReadonlyMap<string, RuntimeFileRecord>>,
 ): Promise<{ path: string; context: string }[]> {
   const root = resolve(temporary, "node-resolution");
   await mkdir(root);
@@ -1152,18 +1161,16 @@ async function verifyPackedEdges(
     await walk(context, actual);
   }
   assert.equal(addresses.size, manifests.size, "Unknown or unreachable packed dependency");
-  const recordMaps = new Map(
-    closure.archives.map((item) => [item.id, new Map(item.files.map((file) => [file.path, file]))]),
-  );
   for (const file of files) {
     const address = packageAddress(file.path);
     const context = addresses.get(address.directory);
     assert.ok(context);
-    const original = recordMaps.get(contexts.get(context)!.archiveId)!.get(address.local);
-    assert.ok(original);
+    const item = itemFor(context);
+    const original = archiveMembers.get(item.id)?.get(address.local);
+    assert.ok(original && item.manifest);
     assert.equal(file.size, original.size);
     assert.equal(file.sha256, original.sha256);
-    assert.equal(file.mode, packedMode(original, itemFor(context).manifest!));
+    assert.equal(file.mode, packedMode(original, item.manifest));
   }
   return [...addresses]
     .map(([path, context]) => ({ path, context }))
