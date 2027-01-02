@@ -929,13 +929,13 @@ export class Bindings {
     this.store.reschedule("binding_request", requestKey, null);
     this.store.remove("repair_hold", repairHoldKey(requestKey));
   }
-  private exactActiveRequest(request: BindingRequest): BindingRequest | undefined {
-    if (
-      this.store.get(reclaimIntentKind, request.key) ||
-      this.store.get(reclaimTombstoneKind, request.key)
-    )
+  private activeRequest(key: string): BindingRequest | undefined {
+    if (this.store.get(reclaimIntentKind, key) || this.store.get(reclaimTombstoneKind, key))
       return undefined;
-    const saved = this.store.get<BindingRequest>("binding_request", request.key);
+    return this.store.get<BindingRequest>("binding_request", key);
+  }
+  private exactActiveRequest(request: BindingRequest): BindingRequest | undefined {
+    const saved = this.activeRequest(request.key);
     return saved && same(saved, request) ? saved : undefined;
   }
   private assertBindingActive(key: string, digest: string): void {
@@ -1063,12 +1063,28 @@ export class Bindings {
   }
   private publish(request: BindingRequest, ack: D.WorkspaceBinding): D.WorkspaceBinding {
     return this.store.tx(() => {
-      const saved = this.exactActiveRequest(request);
-      check(saved, "conflict", "Binding request changed or entered reclaim");
+      const saved = this.activeRequest(request.key);
+      check(
+        saved && same(saved, saved.ack ? { ...request, ack } : request),
+        "conflict",
+        "Binding request changed or entered reclaim",
+      );
       this.identities.credential(request.ctx);
       const pending = this.store.get<BindingRequest>("binding_pending", ack.workspaceId);
-      check(same(pending, request), "conflict", "Binding pending identity changed");
       const current = this.current(ack.workspaceId);
+      if (saved.ack) {
+        // A concurrent publication may have added only this independently verified acknowledgement.
+        check(!pending && same(current, saved.ack), "conflict", "Binding publication changed");
+        if (request.application.expectedVersion === null)
+          requireGrant(request.ctx, "workspaces.create");
+        else
+          requireGrant(request.ctx, "workspaces.rebind", {
+            ...emptyScope(),
+            workspaceIds: [ack.workspaceId],
+          });
+        return saved.ack;
+      }
+      check(same(pending, request), "conflict", "Binding pending identity changed");
       check(
         (current?.bindingVersion ?? null) === request.application.expectedVersion,
         "conflict",
