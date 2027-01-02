@@ -37,6 +37,7 @@ import {
   evidenceProducer,
   execute,
   loadCandidate,
+  openPlatformRecoveryCandidate,
   producer as packingProducer,
   verifyRetainedCandidate,
 } from "../../prepare-release.ts";
@@ -716,10 +717,11 @@ test("descriptor CLI accepts bounded formatted image JSON without weakening data
   }
 });
 
-test("real HTTP GitHub verification binds current attempt, paginated jobs, workflow bytes and independent archive digest", async () => {
+test("real HTTP GitHub verification binds current attempt, paginated jobs, workflow bytes and independent archive digest", async (t) => {
   const c = candidate();
   const now = Date.now();
   let mutate = "";
+  let duringDownload: (() => Promise<void>) | undefined;
   const calls: string[] = [];
   let leaked = false;
   const packet = await metadataArchive(c);
@@ -733,7 +735,7 @@ test("real HTTP GitHub verification binds current attempt, paginated jobs, workf
     artifactDigest: `sha256:${sha256(packet.bytes)}`,
     candidateSha256: packet.metadataSha256,
   };
-  const server = await httpFixture((request, response) => {
+  const server = await httpFixture(async (request, response) => {
     const path = request.url ?? "";
     calls.push(path);
     let value: unknown;
@@ -759,6 +761,7 @@ test("real HTTP GitHub verification binds current attempt, paginated jobs, workf
     }
     if (path === "/retained.zip") {
       leaked = Boolean(request.headers.authorization);
+      await duringDownload?.();
       response.end(
         mutate === "bytes"
           ? Buffer.from("changed")
@@ -988,6 +991,53 @@ test("real HTTP GitHub verification binds current attempt, paginated jobs, workf
       });
       assert.deepEqual(loaded.candidate, actual);
       await assert.rejects(loadCandidate(retainedPath), /Unsafe artifact path/);
+      await t.test(
+        "recovery reauthenticates retained authority and checks metadata after the ZIP await",
+        async (scope) => {
+          fixtureEnvironment(scope, {
+            GITHUB_ACTIONS: "true",
+            GITHUB_JOB: "policy-and-integration",
+            FORTIPI_CANDIDATE_REFERENCE: canonicalJson(ref),
+          });
+          const transport = globalThis.fetch;
+          scope.mock.method(globalThis, "fetch", (input: string | URL, init: RequestInit) => {
+            const url = new URL(input);
+            return transport(`${server.origin}${url.pathname}${url.search}`, init);
+          });
+          calls.length = 0;
+          const operation = await openPlatformRecoveryCandidate(retainedPath, ref.candidateSha256);
+          await operation.recheck();
+          assert.equal(calls.filter((path) => path === "/retained.zip").length, 2);
+          mutate = "superseded";
+          try {
+            await assert.rejects(operation.recheck(), /Superseded attempt/);
+          } finally {
+            mutate = "";
+          }
+          let replaced = false;
+          duringDownload = async () => {
+            await saveJson(
+              retainedPath,
+              {
+                ...actual,
+                createdAt: new Date(Date.parse(actual.createdAt) + 1).toISOString(),
+              },
+              false,
+            );
+            replaced = true;
+          };
+          try {
+            await assert.rejects(
+              operation.recheck(),
+              /Artifact payload differs from retained inventory/,
+            );
+            assert.ok(replaced);
+          } finally {
+            duringDownload = undefined;
+            await saveJson(retainedPath, actual, false);
+          }
+        },
+      );
       const cli = actual.packages.find((pkg) => pkg.sourceName === "fortipi-cli");
       const member = cli?.entries.find((entry) => entry.path.startsWith("node_modules/"));
       assert.ok(member);

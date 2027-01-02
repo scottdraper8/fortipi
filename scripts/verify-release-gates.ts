@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import {
+  type FileHandle,
   lstat,
   mkdir,
   mkdtemp,
@@ -355,6 +356,37 @@ async function openRegularFile(
   } catch (error) {
     await handle.close();
     throw error;
+  }
+}
+/** Keep size, protection, and identity attached to the descriptor used by the reader. */
+export async function withCheckedPayloadFile<T>(
+  path: string,
+  size: number,
+  read: (file: FileHandle) => Promise<T>,
+): Promise<T> {
+  const before = await regularStat(path);
+  const attest = (current: Stats) => {
+    assert.equal(current.size, size, "Artifact byte count");
+    if (process.platform !== "win32")
+      assert.equal(current.mode & 0o022, 0, "Writable artifact payload");
+    assert.ok(
+      current.dev === before.dev &&
+        current.ino === before.ino &&
+        current.nlink === 1 &&
+        current.mode === before.mode &&
+        current.mtimeMs === before.mtimeMs &&
+        current.ctimeMs === before.ctimeMs,
+      "Artifact changed during verification",
+    );
+  };
+  const handle = await openRegularFile(path, before, size, attest);
+  try {
+    const result = await read(handle);
+    attest(await handle.stat());
+    attest(await regularStat(path));
+    return result;
+  } finally {
+    await handle.close();
   }
 }
 async function* regularChunks(
