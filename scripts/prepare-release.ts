@@ -79,6 +79,7 @@ import {
   type Producer,
   packageEntryPath,
   packageOrder,
+  parseJsonText,
   privilegedCheckout,
   REPOSITORY,
   REPOSITORY_ID,
@@ -3076,9 +3077,7 @@ if (import.meta.main) {
                     ? "CANDIDATE_REFERENCE"
                     : undefined;
       assert.ok(variable);
-      const value = JSON.parse(string(process.env[variable], 60000));
-      if (args.kind === "targets") assert.ok(Array.isArray(value));
-      else object(value);
+      const value = parseJsonText(process.env[variable], 60_000);
       const scan = (item: unknown) => {
         if (Array.isArray(item)) item.forEach(scan);
         else if (item && typeof item === "object")
@@ -3093,17 +3092,20 @@ if (import.meta.main) {
           }
       };
       scan(value);
-      if (args.kind === "target") {
-        const module: typeof import("./target-descriptor.ts") = await import(
-          "./target-descriptor.ts"
-        );
-        module.assertTarget(value);
-      }
       if (args.kind === "targets") {
+        assert.ok(Array.isArray(value));
         const module: typeof import("./target-descriptor.ts") = await import(
           "./target-descriptor.ts"
         );
         for (const descriptor of value) module.assertTarget(object(descriptor).target);
+      } else {
+        const descriptor = object(value);
+        if (args.kind === "target") {
+          const module: typeof import("./target-descriptor.ts") = await import(
+            "./target-descriptor.ts"
+          );
+          module.assertTarget(descriptor);
+        }
       }
       await saveJson(string(args.out), value);
     } else if (operation === "outputs") {

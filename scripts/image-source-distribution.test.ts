@@ -194,6 +194,7 @@ test("kit membership, payload and notices are independently bound, including neg
     packageManager: `pnpm@${pnpm}`,
     engines: { pnpm },
     fortipi: { toolchain: { node, pnpm } },
+    devDependencies: { tar: revision.tar },
   });
   const bytes = (value: unknown) => Buffer.from(JSON.stringify(value));
   for (const pnpm of ["12.22.0", "12.23.0"]) {
@@ -263,6 +264,32 @@ test("kit membership, payload and notices are independently bound, including neg
       /toolchain differs/,
     );
 });
+test("source kit binds tar to the exact authenticated manifest pin", async () => {
+  const manifestBytes = await readFile(resolve(import.meta.dirname, "../package.json"));
+  const manifest = JSON.parse(manifestBytes.toString("utf8")) as {
+    fortipi: { toolchain: { node: string; pnpm: string } };
+    devDependencies: { tar: string };
+  };
+  const revision = { ...manifest.fortipi.toolchain, tar: manifest.devDependencies.tar };
+  const archivedTar = revision.tar === "8.1.0" ? "8.2.3" : "8.1.0";
+  const archive = (tar: unknown) =>
+    Buffer.from(
+      JSON.stringify({ ...manifest, devDependencies: { ...manifest.devDependencies, tar } }),
+    );
+
+  verifySourceKitToolchain(revision, manifestBytes);
+  verifySourceKitToolchain({ ...revision, tar: archivedTar }, archive(archivedTar));
+  assert.throws(
+    () => verifySourceKitToolchain({ ...revision, tar: archivedTar }, manifestBytes),
+    /toolchain differs/,
+  );
+  for (const tar of [undefined, null, 8.2, "^8.2.3", "8.2", "8.2.3-rc.1", "08.2.3", "8.2.3\n"])
+    assert.throws(
+      () => verifySourceKitToolchain({ ...revision, tar }, archive(tar)),
+      /Archived source tar must be exact stable semver/,
+    );
+});
+
 test("source closure uses final conveyance plus actual static dependencies; old inputs do not confer obligations on absent bytes", () => {
   const main = { name: "fuse3", version: "3.18.3-1" };
   const dep = { name: "retained-static-library", version: "1.0" };
